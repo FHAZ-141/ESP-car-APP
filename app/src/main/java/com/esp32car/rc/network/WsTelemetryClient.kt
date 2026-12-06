@@ -190,7 +190,7 @@ class WsTelemetryClient(
 
     // ---- 便捷指令 -------------------------------------------------------------
 
-    /** v1.6.1 set_light：mode=0..4 / bright=0..255 / turn=0..3（关闭/左/右/双闪）/ color=#RRGGBB / pattern=0..3 / speed=1..10。 */
+    /** v3.0 set_light：mode=0..7 / bright=0..255 / turn=0..3（关闭/左/右/双闪）/ color=#RRGGBB / pattern=0..3 / speed=1..10。 */
     fun sendLight(
         mode: Int,
         bright: Int,
@@ -203,7 +203,7 @@ class WsTelemetryClient(
         sendJson(
             JSONObject()
                 .put("cmd", "set_light")
-                .put("mode", mode.coerceIn(0, 4))
+                .put("mode", mode.coerceIn(0, 7))
                 .put("bright", bright.coerceIn(0, 255))
                 .put("turn", turn.coerceIn(0, 3))
                 .put("color", cleanHex)

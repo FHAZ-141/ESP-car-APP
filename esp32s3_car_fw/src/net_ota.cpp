@@ -80,6 +80,7 @@ volatile uint32_t lastUdpRxUs      = 0;
 volatile bool     lastUdpRxPending = false;
 
 NetRuntimeConfig uiCfg = {0, 180, 0, 0, 0x00D4FFu, 1, 5};
+portMUX_TYPE gUiCfgMux = portMUX_INITIALIZER_UNLOCKED;
 uint32_t lastTelBroadcastMs = 0;
 
 void genRandomHex128(char outHex[33], uint8_t rawOut[16]) {
@@ -214,7 +215,8 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
   }
 
   if (strcmp(cmd, "set_light") == 0) {
-    uiCfg.lightMode = static_cast<uint8_t>(constrain(static_cast<int>(doc["mode"] | uiCfg.lightMode), 0, 4));
+    portENTER_CRITICAL(&gUiCfgMux);
+    uiCfg.lightMode = static_cast<uint8_t>(constrain(static_cast<int>(doc["mode"] | uiCfg.lightMode), 0, 7));
     uiCfg.lightBrightness = static_cast<uint8_t>(constrain(static_cast<int>(doc["bright"] | uiCfg.lightBrightness), 0, 255));
     uiCfg.turnSignal = static_cast<uint8_t>(constrain(static_cast<int>(doc["turn"] | uiCfg.turnSignal), 0, 3));
     if (doc["color"].is<const char*>()) {
@@ -228,9 +230,12 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     }
     uiCfg.lightPattern = static_cast<uint8_t>(constrain(static_cast<int>(doc["pattern"] | uiCfg.lightPattern), 0, 3));
     uiCfg.lightSpeed = static_cast<uint8_t>(constrain(static_cast<int>(doc["speed"] | uiCfg.lightSpeed), 1, 10));
+    portEXIT_CRITICAL(&gUiCfgMux);
   } else if (strcmp(cmd, "set_fan") == 0) {
     int d = doc["duty"] | 0;
+    portENTER_CRITICAL(&gUiCfgMux);
     uiCfg.fanDutyPct = static_cast<uint8_t>(constrain(d, 0, 100));
+    portEXIT_CRITICAL(&gUiCfgMux);
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_fan\"}");
   } else if (strcmp(cmd, "buzzer") == 0) {
     // UI v2.0: warn -> non-blocking double-beep hazard pattern, song -> melody,
@@ -650,5 +655,10 @@ void netOtaLoop() {
   }
 }
 
-NetRuntimeConfig netGetUiConfig() { return uiCfg; }
+NetRuntimeConfig netGetUiConfig() {
+  portENTER_CRITICAL(&gUiCfgMux);
+  NetRuntimeConfig snap = uiCfg;
+  portEXIT_CRITICAL(&gUiCfgMux);
+  return snap;
+}
 bool netIsApStarted() { return apStarted; }
