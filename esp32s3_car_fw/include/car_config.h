@@ -1,0 +1,95 @@
+#pragma once
+#include <stdint.h>
+
+// Single source of truth for the firmware version. platformio.ini passes the
+// identical pair as -DFW_VERSION_STR=\"1.6.0\" / -DFW_VERSION_CODE=160, so these
+// fallbacks are only used by host builds and must be bumped together.
+#ifndef FW_VERSION_STR
+#define FW_VERSION_STR "1.6.1"
+#endif
+#ifndef FW_VERSION_CODE
+#define FW_VERSION_CODE 161U
+#endif
+#define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
+
+// Per-device credentials (copy include/car_secrets.h.example -> include/car_secrets.h; gitignored!)
+#if defined(__has_include)
+#  if __has_include("car_secrets.h")
+#    include "car_secrets.h"
+#  endif
+#endif
+
+#if defined(PRODUCTION_BUILD) && !defined(CAR_SECRETS_PROVIDED)
+#  error "PRODUCTION_BUILD requires per-device credentials in include/car_secrets.h (do not ship default credentials)"
+#endif
+
+// ================= 1. Verified GPIO Pinout (Zero Conflict, Avoids GPIO 26-37) =================
+// Motor Drivers: 2x MD-AT8236 V1.0 (VCC strictly 3.3V!)
+constexpr int PIN_M1_IN1 = 6;   // FL (D1 AIN1)
+constexpr int PIN_M1_IN2 = 7;   // FL (D1 AIN2)
+constexpr int PIN_M2_IN1 = 15;  // FR (D1 BIN1)
+constexpr int PIN_M2_IN2 = 16;  // FR (D1 BIN2)
+constexpr int PIN_M3_IN1 = 17;  // RL (D2 AIN1)
+constexpr int PIN_M3_IN2 = 18;  // RL (D2 AIN2)
+constexpr int PIN_M4_IN1 = 8;   // RR (D2 BIN1)
+constexpr int PIN_M4_IN2 = 9;   // RR (D2 BIN2)
+
+// Encoders: 4x Hall AB (PCNT 4x Quadrature Hardware Counters: CH0 + CH1)
+constexpr int PIN_ENC_M1_A = 10;
+constexpr int PIN_ENC_M1_B = 11;
+constexpr int PIN_ENC_M2_A = 13;
+constexpr int PIN_ENC_M2_B = 14;
+constexpr int PIN_ENC_M3_A = 1;
+constexpr int PIN_ENC_M3_B = 2;
+constexpr int PIN_ENC_M4_A = 4;
+constexpr int PIN_ENC_M4_B = 5;   // v2.9 wiring: paired with GPIO 4 on right J1
+
+// Power Master Switch, Thermal Fan, Lighting, Audio, Sensors
+constexpr int PIN_Q1_PWR_EN  = 21; // v2.9 wiring: HW-959 #1 LR7843 (Requires external 10k pulldown!)
+constexpr int PIN_I2C_SDA    = 42; // Shared I2C: GY-521 (0x68) + INA226 (0x40)
+constexpr int PIN_I2C_SCL    = 47;
+constexpr int PIN_LED_DATA   = 39; // WS2812B 120 LEDs via 330 Ohm resistor
+constexpr int PIN_BUZZER     = 40; // Low-level passive buzzer (HIGH = off)
+constexpr int PIN_DS18B20    = 38; // v2.9 wiring: 1-Wire temperature sensor (4.7k pullup to 3.3V)
+constexpr int PIN_FAN_PWM    = 12; // v2.9 wiring: HW-959 #2 LR7843 -> 3010 5V Fan (2-wire, no FG)
+constexpr int PIN_SERVO_P2   = 41; // Phase 2 DS3218 steering servo (reserved)
+
+// ================= 2. Hardware & Safety Constants =================
+constexpr uint8_t  I2C_ADDR_MPU6050 = 0x68;
+constexpr uint8_t  I2C_ADDR_INA226  = 0x40;
+constexpr float    INA226_SHUNT_OHM = 0.010f; // R010 -> ±8.19A measurement range
+constexpr float    INA226_SAT_AMP   = 8.05f;  // Saturation warning threshold
+constexpr float    VBAT_LOW_WARN_V  = 9.90f;  // 3S software warning (3S BMS handles single-cell cutoff)
+constexpr float    ROLLOVER_DEG     = 55.0f;  // Auto-cutoff tilt threshold
+
+constexpr uint16_t LED_TOTAL_COUNT  = 120;    // 0..15 front DRL, 16..47 underglow, 48..119 rear 4x18
+constexpr uint16_t LED_MAX_MA       = 1500;   // FastLED software power limit (paired with 1.85A FU2 PPTC)
+
+constexpr uint32_t UDP_SOFT_BRAKE_MS = 200;   // Network jitter level 1 -> smooth ramp-down
+constexpr uint32_t UDP_HARD_LOCK_MS  = 1500;  // Network loss level 2 -> latch Q1 OFF
+constexpr uint32_t HANDBRAKE_LOCK_MS = 160;   // AT8236 IN1=H,IN2=H rear dynamic brake pulse
+
+constexpr float    FAN_TEMP_OFF_C   = 42.0f;
+constexpr float    FAN_TEMP_MID_C   = 45.0f;
+constexpr float    FAN_TEMP_FULL_C  = 55.0f;
+constexpr uint8_t  FAN_DUTY_MID_PCT = 55;
+
+// Nominal motor/wheel specs (PCNT 4x quadrature: 11PPR * 4 * 18.8 = 827.2 -> 828; verify on bench)
+constexpr float    WHEEL_MEC_DIAM_M   = 0.068f;
+constexpr float    WHEEL_DRIFT_DIAM_M = 0.065f;
+constexpr float    MOTOR_MAX_RPM_NOM  = 407.0f;
+constexpr float    ENC_PPR_NOM        = 828.0f;
+
+// Dev-only fallback defaults (blocked when -DPRODUCTION_BUILD is active; runtime NVS overrides)
+#ifndef DEFAULT_AP_SSID
+#define DEFAULT_AP_SSID  "ESP32-RC-Car-DEV"
+#endif
+#ifndef DEFAULT_AP_PASS
+#define DEFAULT_AP_PASS  "DevOnly#2026!"
+#endif
+#ifndef DEFAULT_PAIR_PIN
+#define DEFAULT_PAIR_PIN "202608"
+#endif
+constexpr uint16_t UDP_CTRL_PORT = 4210;
+constexpr uint16_t WS_TEL_PORT   = 81;
+constexpr uint16_t HTTP_OTA_PORT = 80;

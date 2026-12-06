@@ -1,0 +1,230 @@
+#pragma once
+#include <stdint.h>
+#include "car_protocol.h"
+
+// ============================================================================
+//  MotionSafetyEngine - cross-core concurrency contract (v2.4)
+// ----------------------------------------------------------------------------
+//  Core 0 (net/WS task)   : onValidUdpPacket(), triggerFault(), setProfile()
+//  Core 1 (100 Hz task)   : stepControl()
+//  Core 0 (telemetry/LED) : all const getters + snapshot()
+//
+//  Every public method takes an internal lock (FreeRTOS critical section on the
+//  target, a std::atomic_flag spinlock on the host unit-test build).  Callers
+//  therefore do NOT need to wrap engine calls in their own
+//  portENTER_CRITICAL(&gTelMux) section.  The engine lock is a leaf lock: it
+//  never calls back into caller-owned locks, so nesting it inside the global
+//  gTelMux section (as net_ota.cpp already does around onValidUdpPacket) is
+//  safe and cannot deadlock (lock order is always gTelMux -> engine lock).
+//
+//  Rules:
+//    - stepControl() must be called from exactly ONE task (Core 1).
+//    - No public method may be called from an ISR.
+//    - When several fields must agree with each other (state + profile + mode +
+//      gear + faultMask ...), use snapshot() instead of N separate getters.
+// ============================================================================
+
+// The lock selection MUST be identical in every translation unit, otherwise the
+// class layout (and therefore sizeof/offsets) would differ between net_ota.cpp
+// (which includes this header before Arduino.h) and main.cpp.  Use compiler /
+// SDK globals only - never a macro that depends on include order.
+#if defined(__xtensa__) || defined(ESP_PLATFORM) || defined(ARDUINO) || defined(ESP32)
+  #include <freertos/FreeRTOS.h>
+  #include <freertos/portmacro.h>
+  #define CAR_STATE_USE_FREERTOS_LOCK 1
+#else
+  #include <atomic>
+  #define CAR_STATE_USE_FREERTOS_LOCK 0
+#endif
+
+enum SafetyState : uint8_t {
+  STATE_LOCKED        = 0, // Boot default: Q1 OFF, driver inputs Hi-Z
+  STATE_ARMED         = 1, // Q1 ON, active closed-loop driving
+  STATE_SOFT_BRAKE    = 2, // Brief UDP network jitter (200ms..1500ms): controlled ramp-down
+  STATE_FAULT_LATCHED = 3  // E-STOP / Lease Lost / 1.5s timeout / Rollover: Q1 OFF, requires explicit unlock
+};
+
+enum FaultBits : uint16_t {
+  FAULT_NONE         = 0,
+  FAULT_ESTOP        = (1u << 0),
+  FAULT_UDP_TIMEOUT  = (1u << 1),
+  FAULT_ROLLOVER     = (1u << 2),
+  FAULT_LOW_VBAT     = (1u << 3),
+  FAULT_INA_SAT      = (1u << 4),
+  FAULT_IMU_OFFLINE  = (1u << 5), // Degrades TSM=0, Headless=OFF, 60% speed cap
+  FAULT_TEMP_OFFLINE = (1u << 6), // Optional DS18B20: informational only, never latches Q1
+  FAULT_INA_OFFLINE  = (1u << 7), // Current-blind protection: 50% speed cap
+  FAULT_LEASE_LOST   = (1u << 8)  // Explicit control authority loss (bg/gamepad disconnect/freeze) -> hard latch
+};
+
+// Faults that force STATE_FAULT_LATCHED and therefore need an explicit
+// zero-input rising-edge FLAG_UNLOCK_REQ before Q1 may be re-energised.
+constexpr uint16_t FAULT_LATCH_MASK =
+    FAULT_ESTOP | FAULT_UDP_TIMEOUT | FAULT_ROLLOVER | FAULT_LEASE_LOST;
+
+enum MotorBridgeMode : uint8_t {
+  BRIDGE_COAST = 0, // IN1=LOW,  IN2=LOW  (freewheel)
+  BRIDGE_DRIVE = 1, // 20kHz PWM drive
+  BRIDGE_BRAKE = 2  // IN1=HIGH, IN2=HIGH (AT8236 dynamic brake)
+};
+
+struct MotorCommand {
+  float           targetRpm[4];
+  int16_t         pwmOut[4];
+  MotorBridgeMode bridgeMode[4];
+};
+
+struct ControlParams {
+  float pidKp = 0.52f;
+  float pidKi = 0.18f;
+  float pidKd = 0.015f;
+  float tsmKp = 0.85f;
+  float tsmKd = 0.06f;
+  float tsmMaxDiffRpm = 140.0f;
+  float gearScale[4] = {0.35f, 0.58f, 0.80f, 1.00f};
+};
+
+struct CarTelemetry {
+  SafetyState safetyState = STATE_LOCKED;
+  TireProfile activeProfile = PROFILE_MECANUM;
+  DriveSubMode activeMode = MODE_MECANUM_STD;
+  uint8_t  activeGear = 2;
+  uint8_t  activePivot = PIVOT_CENTER;
+  bool     q1CmdOn = false;
+  float    vbatV = 0.0f;
+  float    currA = 0.0f;
+  bool     currSat = false;
+  float    pwrW = 0.0f;
+  float    tempC = 25.0f;
+  uint8_t  fanDutyPct = 0;
+  uint8_t  fanLevel = 0;
+  float    yawRateDps = 0.0f;
+  float    yawEstDeg = 0.0f;
+  float    slipEstDeg = 0.0f;
+  float    tiltDeg = 0.0f;
+  float    wheelRpm[4] = {0, 0, 0, 0};
+  int32_t  encCounts[4] = {0, 0, 0, 0};
+  uint32_t localLatencyUs = 0;
+  uint16_t faultMask = FAULT_NONE;
+  bool     imuOk = false;
+  bool     inaOk = false;
+  bool     tempOk = false;
+};
+
+class MotionSafetyEngine {
+public:
+  MotionSafetyEngine();
+
+  // ---- lifecycle / configuration (safe from any task) ----
+  void reset();
+  void setProfile(TireProfile prof);
+  void setParams(const ControlParams& p);
+  ControlParams getParams() const;
+
+  // Temperature supervision is OPT-IN.  v2.4 hardware drops the DS18B20, so the
+  // default (absent) guarantees FAULT_TEMP_OFFLINE is never raised, no matter
+  // what tempOk the caller reports.  A build that really fits a DS18B20 must
+  // call setTempSensorPresent(true) once after probing the 1-Wire bus.
+  void setTempSensorPresent(bool present);
+  bool isTempSensorPresent() const;
+
+  // ---- Core 0: packet ingest (locks internally) ----
+  void onValidUdpPacket(const UdpDrivePacket& pkt, uint32_t nowMs);
+  void triggerFault(uint16_t faultBit);
+
+  // ---- Core 1: 100 Hz control step (single owner task) ----
+  MotorCommand stepControl(uint32_t nowMs, float dtSec,
+                           const float measRpm[4],
+                           float yawRateDps, float yawEstDeg,
+                           float tiltDeg, float vbatV, bool currSat,
+                           bool imuOk = true, bool tempOk = true, bool inaOk = true);
+
+  // ---- coherent multi-field snapshot (one lock acquisition) ----
+  struct Snapshot {
+    SafetyState state;
+    TireProfile profile;
+    DriveSubMode mode;
+    uint8_t  gear;
+    uint8_t  pivot;
+    uint16_t faultMask;
+    bool     q1On;
+    bool     hasPkt;
+    uint32_t lastPktAgeMs;   // 0xFFFFFFFF when no packet has ever arrived
+    uint16_t lastPktSeq;
+    uint8_t  activeMacroId;
+    float    slipEstDeg;
+    bool     tempSensorPresent;
+  };
+  Snapshot snapshot(uint32_t nowMs) const;
+
+  // ---- simple getters (each locks internally) ----
+  SafetyState getSafetyState() const;
+  TireProfile getProfile() const;
+  DriveSubMode getMode() const;
+  uint8_t getGear() const;
+  uint8_t getPivot() const;
+  uint8_t getPivotCenter() const;
+  uint16_t getFaultMask() const;
+  bool getQ1Cmd() const;
+  bool isQ1CommandedOn() const;
+  float getSlipEstDeg() const;
+  uint8_t getActiveMacroId() const;
+
+private:
+  // RAII guard for the internal state lock.
+  struct StateLock {
+    const MotionSafetyEngine& eng;
+    explicit StateLock(const MotionSafetyEngine& e) : eng(e) { eng.lockState(); }
+    ~StateLock() { eng.unlockState(); }
+    StateLock(const StateLock&) = delete;
+    StateLock& operator=(const StateLock&) = delete;
+  };
+
+  void lockState() const;
+  void unlockState() const;
+
+  // Body implementations; caller must already hold the state lock.
+  void resetLocked();
+  void triggerFaultLocked(uint16_t faultBit);
+  void onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint32_t nowMs);
+  MotorCommand stepControlLocked(uint32_t nowMs, float dtSec,
+                                 const float measRpm[4],
+                                 float yawRateDps, float yawEstDeg,
+                                 float tiltDeg, float vbatV, bool currSat,
+                                 bool imuOk, bool tempOk, bool inaOk);
+
+  bool areInputsZero(const UdpDrivePacket& pkt) const;
+
+  ControlParams params_;
+  SafetyState state_ = STATE_LOCKED;
+  TireProfile profile_ = PROFILE_MECANUM;
+  DriveSubMode mode_ = MODE_MECANUM_STD;
+  uint8_t gear_ = 2;
+  uint8_t pivot_ = PIVOT_CENTER;
+  uint16_t faultMask_ = FAULT_NONE;
+
+  bool hasPkt_ = false;
+  uint32_t lastPktMs_ = 0;
+  UdpDrivePacket lastPkt_{};
+  bool prevUnlockBit_ = false;
+
+  uint8_t lastMacroSeq_ = 0;
+  uint8_t activeMacroId_ = 0;
+  uint32_t macroStartMs_ = 0;
+
+  bool handbrakeActive_ = false;
+  uint32_t handbrakeStartMs_ = 0;
+
+  bool tempSensorPresent_ = false; // v2.4: no DS18B20 fitted by default
+
+  float pidInteg_[4] = {0, 0, 0, 0};
+  float pidPrevErr_[4] = {0, 0, 0, 0};
+  float prevYawErr_ = 0.0f;
+  float slipEstDeg_ = 0.0f;
+
+#if CAR_STATE_USE_FREERTOS_LOCK
+  mutable portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
+#else
+  mutable std::atomic_flag mux_ = ATOMIC_FLAG_INIT;
+#endif
+};

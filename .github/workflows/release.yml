@@ -64,12 +64,15 @@ jobs:
           fi
           VER_STR="${TAG_NAME#v}"
           APP_CODE=$((100 + RUN_NUMBER))
-          FW_CODE=$((100 + RUN_NUMBER))
+          # 车端 v1.6.1 当前 FW_VERSION_CODE=161，使用 200+RUN_NUMBER 确保严格高于车端当前版本且单调递增
+          FW_CODE=$((200 + RUN_NUMBER))
+          FW_MIN_CODE=161
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "ver_str=${VER_STR}" >> "$GITHUB_OUTPUT"
           echo "app_code=${APP_CODE}" >> "$GITHUB_OUTPUT"
           echo "fw_code=${FW_CODE}" >> "$GITHUB_OUTPUT"
-          echo "统一发布 tag = ${TAG_NAME}；APK/固件/manifest 下载链接均使用此 tag"
+          echo "fw_min_code=${FW_MIN_CODE}" >> "$GITHUB_OUTPUT"
+          echo "统一发布 tag = ${TAG_NAME}；APP_CODE=${APP_CODE}，FW_CODE=${FW_CODE}（minAllowed=${FW_MIN_CODE}）"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -141,6 +144,22 @@ jobs:
           CAR_PAIR_PIN: ${{ secrets.CAR_PAIR_PIN }}
           PLATFORMIO_BUILD_FLAGS: "-DPRODUCTION_BUILD -DFW_VERSION_STR=\\\"${{ steps.ver.outputs.ver_str }}\\\" -DFW_VERSION_CODE=${{ steps.ver.outputs.fw_code }}"
         run: |
+          if [ -z "$OTA_PRIV_KEY_PEM" ] || ! printf "%s" "$OTA_PRIV_KEY_PEM" | grep -q "PRIVATE KEY"; then
+            echo "::error::缺少合法的 secrets.OTA_ECDSA_PRIV_PEM（必须为 ECDSA P-256 PEM 私钥）"
+            exit 1
+          fi
+          if [ -z "$CAR_AP_SSID" ]; then
+            echo "::error::缺少 secrets.CAR_AP_SSID，拒绝编译空热点名固件"
+            exit 1
+          fi
+          if [ "${#CAR_AP_PASS}" -lt 8 ]; then
+            echo "::error::secrets.CAR_AP_PASS 长度不足 8 位（WPA2 强制要求 >= 8 位），拒绝编译"
+            exit 1
+          fi
+          if [ "${#CAR_PAIR_PIN}" -lt 6 ]; then
+            echo "::error::secrets.CAR_PAIR_PIN 长度不足 6 位，拒绝编译"
+            exit 1
+          fi
           cat > include/car_secrets.h <<EOF
           #pragma once
           #define CAR_SECRETS_PROVIDED 1
@@ -148,11 +167,21 @@ jobs:
           #define DEFAULT_AP_PASS  "${CAR_AP_PASS}"
           #define DEFAULT_PAIR_PIN "${CAR_PAIR_PIN}"
           EOF
+          umask 077
           printf "%s\n" "$OTA_PRIV_KEY_PEM" > /tmp/ota_priv.pem
+          openssl ec -in /tmp/ota_priv.pem -pubout -out /tmp/ota_pub.pem
           python3 tools/sign_firmware.py export-header --key /tmp/ota_priv.pem --out include/ota_pubkey.h
-          pip install platformio
+          grep -q "BEGIN PUBLIC KEY" include/ota_pubkey.h
+          pip install --quiet platformio
           pio run -e esp32s3_car_rollback
           grep -q "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" sdkconfig.esp32s3_car_rollback
+          FW_BIN=".pio/build/esp32s3_car_rollback/firmware.bin"
+          FW_SIZE=$(stat -c%s "$FW_BIN")
+          if [ "$FW_SIZE" -lt 100000 ] || [ "$FW_SIZE" -gt 4194304 ]; then
+            echo "::error::固件大小异常: ${FW_SIZE} bytes（期望 100KB..4MB 分区上限）"
+            exit 1
+          fi
+          echo "✅ ESP32-S3 Rollback 固件编译通过，大小=${FW_SIZE} bytes"
 
       - name: Sign ESP32-S3 Firmware & Generate manifest.json (monorepo)
         if: steps.layout.outputs.has_fw == 'true'
@@ -167,17 +196,25 @@ jobs:
           APK_SHA=$(sha256sum dist/esp32s3_car_app.apk | awk '{print $1}')
           python3 esp32s3_car_fw/tools/sign_firmware.py sign \
             --key /tmp/ota_priv.pem \
+            --verify-pub /tmp/ota_pub.pem \
             --bin dist/esp32s3_car_fw.bin \
             --fw-ver "${{ steps.ver.outputs.ver_str }}" \
             --fw-code "${{ steps.ver.outputs.fw_code }}" \
-            --min-code 100 \
+            --min-code "${{ steps.ver.outputs.fw_min_code }}" \
             --bin-url "https://github.com/${REPO}/releases/download/${TAG_NAME}/esp32s3_car_fw.bin" \
             --app-ver "${{ steps.ver.outputs.ver_str }}" \
             --app-code "${{ steps.ver.outputs.app_code }}" \
             --apk-url "https://github.com/${REPO}/releases/download/${TAG_NAME}/esp32s3_car_app.apk" \
             --apk-sha256 "$APK_SHA" \
+            --changelog "Release ${TAG_NAME} (App v${{ steps.ver.outputs.ver_str }} + ESP32-S3 FW Code ${{ steps.ver.outputs.fw_code }})" \
             --out dist/manifest.json
-          rm -f /tmp/ota_priv.pem esp32s3_car_fw/include/car_secrets.h
+
+      - name: Clean sensitive temporary files
+        if: always()
+        env:
+          ANDROID_DIR: ${{ steps.layout.outputs.android_dir }}
+        run: |
+          rm -f /tmp/ota_priv.pem /tmp/ota_pub.pem esp32s3_car_fw/include/car_secrets.h "$ANDROID_DIR/app/esp32car_release.jks"
 
       - name: Generate APK-only manifest.json (Android-only repo, no firmware dir)
         if: steps.layout.outputs.has_fw != 'true'

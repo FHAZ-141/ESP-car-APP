@@ -1,0 +1,8 @@
+.pio/
+.vscode/
+include/car_secrets.h
+include/ota_pubkey.h
+keys/
+*.pem
+*.jks
+dist/
