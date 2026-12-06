@@ -68,6 +68,7 @@ class WsTelemetryClient(
         val req = Request.Builder().url("ws://$ip:$WS_PORT").build()
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== this@WsTelemetryClient.ws) return
                 onStatusMsg("已连入小车，正在验证 PIN...")
                 webSocket.send(
                     JSONObject()
@@ -79,6 +80,7 @@ class WsTelemetryClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== this@WsTelemetryClient.ws) return
                 try {
                     val obj = JSONObject(text)
                     when (obj.optString("type")) {
@@ -159,12 +161,14 @@ class WsTelemetryClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== this@WsTelemetryClient.ws) return
                 val reason = t.message ?: t::class.java.simpleName
                 onDisconnected(reason)
                 onStatusMsg("连接断开: $reason")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== this@WsTelemetryClient.ws) return
                 onDisconnected("closed($code): $reason")
                 onStatusMsg("连接已关闭 ($code): $reason")
             }

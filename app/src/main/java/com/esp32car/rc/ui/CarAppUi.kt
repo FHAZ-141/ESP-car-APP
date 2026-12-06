@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.esp32car.rc.model.FaultMask
 import com.esp32car.rc.model.SafetyState
 import com.esp32car.rc.ui.spatial.SpatialActionButton
 import com.esp32car.rc.ui.spatial.SpatialArcGauge
@@ -408,110 +409,172 @@ private fun SpatialTopInstrumentBar(
         SafetyState.FAULT_LATCHED -> palette.dangerRed
         SafetyState.SOFT_BRAKE, SafetyState.LOCKED -> palette.warningAmber
     }
+    val faultSummary = remember(tel.faultMask) {
+        val filtered = tel.faultMask and FaultMask.BIT6.inv()
+        val decoded = FaultMask.decode(filtered)
+        if (decoded.isEmpty()) {
+            "故障锁存 · Q1 断"
+        } else {
+            val shortNames = decoded.take(2).map { raw ->
+                when {
+                    raw.contains("急停") -> "急停锁存"
+                    raw.contains("UDP") -> "通信超时"
+                    raw.contains("翻车") -> "翻滚保护"
+                    raw.contains("低压") -> "电池低压"
+                    raw.contains("饱和") -> "电流饱和"
+                    raw.contains("GY-521") -> "陀螺仪离线"
+                    raw.contains("INA226") -> "INA226离线"
+                    raw.contains("租约") -> "断控锁车"
+                    else -> raw
+                }
+            }
+            shortNames.joinToString(" / ") + " · Q1 断"
+        }
+    }
     val badgeText = when {
-        !tel.connected -> "未连接 · 192.168.4.1"
+        !tel.connected -> "未连接 · ${cfg.activeProfile.carIp}"
         tel.state == SafetyState.ARMED -> "ARMED · 50Hz HMAC"
-        tel.state == SafetyState.FAULT_LATCHED -> "E-STOP 硬锁 · Q1 断"
+        tel.state == SafetyState.FAULT_LATCHED -> faultSummary
         tel.state == SafetyState.SOFT_BRAKE -> "SOFT BRAKE · 软刹"
         else -> "DISARMED · 待解锁"
     }
 
-    SpatialGlassSurface(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        elevated = true,
-        cornerRadius = if (compact) 14.dp else 18.dp
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = if (compact) 8.dp else 14.dp, vertical = if (compact) 5.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        SpatialGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            elevated = true,
+            cornerRadius = if (compact) 14.dp else 18.dp
         ) {
-            // 左侧：安全徽章 + 方案 A 并发路由状态
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                SpatialStatusChip(
-                    label = badgeText,
-                    dotColor = badgeColor,
-                    highlightBorder = true
-                )
-                if (!compact) {
-                    SpatialStatusChip(
-                        label = if (cfg.carNetworkBound) "Wi-Fi直连 + 5G并发" else "等待车端热点",
-                        dotColor = if (cfg.carNetworkBound) palette.primaryAccent else palette.textMuted
-                    )
-                }
-            }
-
-            // 中部：穹光全向 / 夜雨漂移 双主题模式胶囊（运行中自动由 ViewModel 拦截）
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.Black.copy(alpha = 0.28f))
-                    .border(1.dp, palette.glassBorder, RoundedCornerShape(999.dp))
-                    .padding(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                SpatialSelectablePill(
-                    text = if (compact) "穹光全向" else "穹光 · 全向",
-                    selected = !isDrift,
-                    onClick = { vm.setTireProfile(0) }
-                )
-                SpatialSelectablePill(
-                    text = if (compact) "夜雨漂移" else "夜雨 · 漂移",
-                    selected = isDrift,
-                    onClick = { vm.setTireProfile(1) }
-                )
-            }
-
-            // 右侧：TSM 增益环 + 解锁 Q1 + 红色急停（最高安全优先级，常驻不可遮挡）
-            Row(
-                modifier = Modifier.weight(1f),
+                    .fillMaxWidth()
+                    .padding(horizontal = if (compact) 8.dp else 14.dp, vertical = if (compact) 5.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (!compact) {
-                    SpatialArcGauge(
-                        valueText = "${drive.tsmGain}%",
-                        unitLabel = "TSM",
-                        progress = drive.tsmGain / 100f,
-                        size = 46.dp
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.armedGreen.copy(alpha = 0.20f))
-                        .border(1.dp, palette.armedGreen.copy(alpha = 0.80f), RoundedCornerShape(12.dp))
-                        .clickable { vm.requestUnlock() }
-                        .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 9.dp)
+                // 左侧：安全徽章 + 方案 A 并发路由状态
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = "解锁 Q1",
-                        style = SpatialTypography.pillTitle.copy(color = palette.armedGreen, fontWeight = FontWeight.Bold)
+                    SpatialStatusChip(
+                        label = badgeText,
+                        dotColor = badgeColor,
+                        highlightBorder = true
                     )
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.horizontalGradient(listOf(palette.estopFill, palette.estopGlow))
+                    if (!compact) {
+                        SpatialStatusChip(
+                            label = if (cfg.carNetworkBound) "Wi-Fi直连 + 5G并发" else "等待车端热点",
+                            dotColor = if (cfg.carNetworkBound) palette.primaryAccent else palette.textMuted
                         )
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                        .clickable { vm.triggerEstop() }
-                        .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 6.dp else 9.dp)
+                    }
+                }
+
+                // 中部：穹光全向 / 夜雨漂移 双主题模式胶囊（运行中自动由 ViewModel 拦截）
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.28f))
+                        .border(1.dp, palette.glassBorder, RoundedCornerShape(999.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = "急停",
-                        style = SpatialTypography.pillTitle.copy(color = Color.White, fontWeight = FontWeight.ExtraBold)
+                    SpatialSelectablePill(
+                        text = if (compact) "穹光全向" else "穹光 · 全向",
+                        selected = !isDrift,
+                        onClick = { vm.setTireProfile(0) }
+                    )
+                    SpatialSelectablePill(
+                        text = if (compact) "夜雨漂移" else "夜雨 · 漂移",
+                        selected = isDrift,
+                        onClick = { vm.setTireProfile(1) }
                     )
                 }
+
+                // 右侧：TSM 增益环 + 解锁 Q1 + 红色急停（最高安全优先级，常驻不可遮挡）
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    if (!compact) {
+                        SpatialArcGauge(
+                            valueText = "${drive.tsmGain}%",
+                            unitLabel = "TSM",
+                            progress = drive.tsmGain / 100f,
+                            size = 46.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.armedGreen.copy(alpha = 0.20f))
+                            .border(1.dp, palette.armedGreen.copy(alpha = 0.80f), RoundedCornerShape(12.dp))
+                            .clickable { vm.requestUnlock() }
+                            .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 9.dp)
+                    ) {
+                        Text(
+                            text = "解锁 Q1",
+                            style = SpatialTypography.pillTitle.copy(color = palette.armedGreen, fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.horizontalGradient(listOf(palette.estopFill, palette.estopGlow))
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .clickable { vm.triggerEstop() }
+                            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 6.dp else 9.dp)
+                    ) {
+                        Text(
+                            text = "急停",
+                            style = SpatialTypography.pillTitle.copy(color = Color.White, fontWeight = FontWeight.ExtraBold)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 实时连接状态与报错提示条（statusBanner 显式渲染，便于真机排查连不上/断控/路由原因）
+        if (cfg.statusBanner.isNotBlank()) {
+            val isAlert = cfg.statusBanner.contains("失败") ||
+                cfg.statusBanner.contains("断开") ||
+                cfg.statusBanner.contains("未识别") ||
+                cfg.statusBanner.contains("死手") ||
+                cfg.statusBanner.contains("撤销") ||
+                cfg.statusBanner.contains("拒绝")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (isAlert) palette.dangerRed.copy(alpha = 0.16f)
+                        else Color.Black.copy(alpha = 0.26f)
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (isAlert) palette.dangerRed.copy(alpha = 0.55f) else palette.glassBorder,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = cfg.statusBanner,
+                    style = SpatialTypography.telemetryCompact.copy(
+                        fontSize = 11.sp,
+                        color = if (isAlert) palette.warningAmber else palette.textSecondary
+                    ),
+                    maxLines = 1
+                )
             }
         }
     }

@@ -307,8 +307,13 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         _telemetry.update { it.copy(connected = false) }
-        banner("正在连接 ws://$ip:${WsTelemetryClient.WS_PORT} ...")
-        wsClient.connect(ip, pin, force, wifiNetwork.carSocketFactory())
+        val carFactory = wifiNetwork.carSocketFactory()
+        if (wifiNetwork.carNetwork == null) {
+            banner("未识别到车端 Wi-Fi（当前可能走 5G 路由），尝试连接 ws://$ip:${WsTelemetryClient.WS_PORT} ...")
+        } else {
+            banner("已绑定车端 Wi-Fi，正在连接 ws://$ip:${WsTelemetryClient.WS_PORT} ...")
+        }
+        wsClient.connect(ip, pin, force, carFactory)
     }
 
     fun disconnectCar() {
@@ -885,13 +890,15 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
                 // 无锁读取轴量：不分配任何 Compose 状态。
                 val axes = arbiter.currentAxes
                 val expired = arbiter.isWatchdogExpired(now)
-                // 只有“曾经有真实驾驶输入”的活跃源才做死手撤租约；NONE/时间戳 0 属正常待机。
-                val staleActive = source != ActiveInputSource.NONE &&
-                    arbiter.lastDriveAxisElapsedMs > 0L && expired
+                // 仅当存在「非零驾驶轴」且超过安全时限未刷新时才触发死手保护；正常松手全零待机绝不撤租约。
+                val staleActive = axes.hasDrive() &&
+                    source != ActiveInputSource.NONE &&
+                    arbiter.lastDriveAxisElapsedMs > 0L &&
+                    expired
                 if (staleActive) {
-                    dropLease("死手保护：${source} 输入超过安全时限未刷新，已归零并撤销控制租约")
+                    dropLease("死手保护：${source} 非零输入超时未刷新，已归零并撤销控制租约")
                 }
-                val safeAxes = if (expired) DriveAxes() else axes
+                val safeAxes = if (staleActive) DriveAxes() else axes
                 udpClient.sendFrame(
                     cfg.copy(
                         throttle = safeAxes.throttle,

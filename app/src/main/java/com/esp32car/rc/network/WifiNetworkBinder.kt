@@ -64,10 +64,21 @@ class WifiNetworkBinder(
     private var fallbackCallbackRegistered = false
 
     private fun newCallback() = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = refresh()
-        override fun onLost(network: Network) = refresh()
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refresh()
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = refresh()
+        override fun onAvailable(network: Network) {
+            evaluateCandidate(network, null, null)
+        }
+
+        override fun onLost(network: Network) {
+            onNetworkLost(network)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            evaluateCandidate(network, capabilities, null)
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            evaluateCandidate(network, null, linkProperties)
+        }
     }
 
     private val wifiCallback = newCallback()
@@ -149,12 +160,49 @@ class WifiNetworkBinder(
         _carNetworkAvailable.value = false
     }
 
+    /**
+     * 直接检查回调传入的 [network]，避免部分机型 cm.allNetworks 未收录无外网 Wi-Fi 时漏检。
+     */
+    @Synchronized
+    private fun evaluateCandidate(
+        network: Network,
+        knownCaps: NetworkCapabilities?,
+        knownLp: LinkProperties?
+    ) {
+        val caps = knownCaps ?: runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+        if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            refresh()
+            return
+        }
+        val lp = knownLp ?: runCatching { cm.getLinkProperties(network) }.getOrNull()
+        val isSubnet = lp != null && isCarSubnetLink(lp)
+        val isUnvalidated = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        if (isSubnet || isUnvalidated) {
+            carNetwork = network
+            _carNetworkAvailable.value = true
+            return
+        }
+        refresh()
+    }
+
+    @Synchronized
+    private fun onNetworkLost(network: Network) {
+        if (carNetwork == network) {
+            carNetwork = null
+            _carNetworkAvailable.value = false
+        }
+        refresh()
+    }
+
     @Synchronized
     private fun registerWifiCallback() {
         if (wifiCallbackRegistered) return
-        val request = NetworkRequest.Builder()
+        val builder = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+        val request = builder.build()
         runCatching {
             cm.registerNetworkCallback(request, wifiCallback)
             wifiCallbackRegistered = true

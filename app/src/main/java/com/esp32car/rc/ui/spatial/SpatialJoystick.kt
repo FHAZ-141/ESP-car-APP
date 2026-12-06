@@ -27,6 +27,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.esp32car.rc.ui.theme.LocalSpatialPalette
 import com.esp32car.rc.ui.theme.SpatialTypography
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -62,33 +66,51 @@ fun SpatialPrecisionJoystick(
                     val centerX = this.size.width / 2f
                     val centerY = this.size.height / 2f
 
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        fun dispatch(pos: Offset) {
-                            val dx = pos.x - centerX
-                            val dy = pos.y - centerY
-                            val dist = hypot(dx, dy)
-                            val clamped = if (dist > radiusPx) radiusPx / dist else 1f
-                            val nx = ((dx * clamped) / radiusPx).coerceIn(-1f, 1f)
-                            val ny = (-(dy * clamped) / radiusPx).coerceIn(-1f, 1f) // 向上为正
-                            normX = nx
-                            normY = ny
-                            onMove(nx, ny)
-                        }
-                        dispatch(down.position)
-                        down.consume()
+                    coroutineScope {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var curX = 0f
+                            var curY = 0f
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                            if (change == null || !change.pressed) {
+                            fun dispatch(pos: Offset) {
+                                val dx = pos.x - centerX
+                                val dy = pos.y - centerY
+                                val dist = hypot(dx, dy)
+                                val clamped = if (dist > radiusPx) radiusPx / dist else 1f
+                                val nx = ((dx * clamped) / radiusPx).coerceIn(-1f, 1f)
+                                val ny = (-(dy * clamped) / radiusPx).coerceIn(-1f, 1f) // 向上为正
+                                curX = nx
+                                curY = ny
+                                normX = nx
+                                normY = ny
+                                onMove(nx, ny)
+                            }
+                            dispatch(down.position)
+                            down.consume()
+
+                            // 按住稳住不动时每 200ms 持续刷新触控心跳，防止超过 1.2s 被死手看门狗误切断。
+                            val heartbeatJob = launch {
+                                while (isActive) {
+                                    delay(200L)
+                                    onMove(curX, curY)
+                                }
+                            }
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null || !change.pressed) {
+                                        break
+                                    }
+                                    dispatch(change.position)
+                                    change.consume()
+                                }
+                            } finally {
+                                heartbeatJob.cancel()
                                 normX = 0f
                                 normY = 0f
                                 onMove(0f, 0f)
-                                break
                             }
-                            dispatch(change.position)
-                            change.consume()
                         }
                     }
                 },

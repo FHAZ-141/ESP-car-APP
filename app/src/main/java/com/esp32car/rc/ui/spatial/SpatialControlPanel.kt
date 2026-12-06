@@ -236,6 +236,22 @@ private fun CalibrationDiagPane(vm: CarViewModel) {
         style = SpatialTypography.telemetryCompact,
         color = if (cfg.carNetworkBound) palette.armedGreen else palette.warningAmber
     )
+    if (cfg.statusBanner.isNotBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.06f))
+                .border(1.dp, palette.glassBorder, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = "状态：${cfg.statusBanner}",
+                style = SpatialTypography.telemetryCompact,
+                color = palette.textPrimary
+            )
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = ipInput,

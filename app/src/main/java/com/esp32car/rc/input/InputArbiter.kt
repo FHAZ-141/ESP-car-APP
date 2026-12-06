@@ -166,18 +166,19 @@ class InputArbiter {
 
     /**
      * 死手看门狗判定。
-     * 手柄 2500ms / 触控 1200ms / 键盘 2500ms；NONE 一律视为已过期（fail-safe）。
-     * 只有非零驾驶轴事件才会刷新 [lastDriveAxisElapsedMs]，按钮不续命。
+     * 仅当「存在非零驾驶轴输入」且超过安全时限未刷新时才判定过期；
+     * 正常松手归零（!axes.hasDrive()）待机时绝不触发死手撤租约。
      */
     fun isWatchdogExpired(nowElapsedMs: Long): Boolean {
+        if (!axesRef.get().hasDrive()) return false
         val timeout = when (sourceRef.get()) {
             ActiveInputSource.GAMEPAD -> GAMEPAD_WATCHDOG_MS
             ActiveInputSource.TOUCH -> TOUCH_WATCHDOG_MS
             ActiveInputSource.KEYBOARD -> KEYBOARD_WATCHDOG_MS
-            ActiveInputSource.NONE -> return true
+            ActiveInputSource.NONE -> return false
         }
         val last = lastDriveAxisElapsedMsRef.get()
-        if (last <= 0L) return true
+        if (last <= 0L) return false
         // 时基异常（now 回退）时不要误判过期。
         if (nowElapsedMs <= last) return false
         return (nowElapsedMs - last) > timeout
