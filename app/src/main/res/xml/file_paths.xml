@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 与 AppUpdateManager 的 filesDir/apk_updates/esp32car_update.apk 严格对应 -->
+    <files-path name="apk_updates" path="apk_updates/" />
+    <!-- 与 AppUpdateManager 的 filesDir/ota_cache/ 严格对应 -->
+    <files-path name="ota_cache" path="ota_cache/" />
+</paths>

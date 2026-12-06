@@ -1,0 +1,231 @@
+# 目标仓库：FHAZ-141/ESP-car-APP
+# 清单直链：https://github.com/FHAZ-141/ESP-car-APP/releases/latest/download/manifest.json
+# 兼容两种仓库布局：
+#   A) monorepo：esp32s3_car_android/ + esp32s3_car_fw/  -> APK + 固件 + manifest.json
+#   B) 仅 Android 工程：app/ 位于仓库根，无 esp32s3_car_fw/ -> 依然发布 APK + manifest.json
+# 关键：tag / APK 下载 URL / 固件下载 URL / 发布 tag 全部来自 steps.ver.outputs.tag_name，
+#       修复 workflow_dispatch 时 tag 与下载链接不一致造成的死链。
+name: Build & Publish ESP32-S3 RC Car Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布 tag（留空：push 用当前 tag；手动触发默认 v1.2.0-<run number>）'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  release-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect project layout (monorepo / Android-only)
+        id: layout
+        run: |
+          if [ -f esp32s3_car_android/app/build.gradle.kts ] || [ -f esp32s3_car_android/app/build.gradle ]; then
+            echo "android_dir=esp32s3_car_android" >> "$GITHUB_OUTPUT"
+          elif [ -f app/build.gradle.kts ] || [ -f app/build.gradle ]; then
+            echo "android_dir=." >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::未找到 Android 工程（既无 esp32s3_car_android/app，也无根目录 app）"
+            exit 1
+          fi
+          if [ -d esp32s3_car_fw ]; then
+            echo "has_fw=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_fw=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute Dynamic Strictly-Increasing Version Codes & Unified Tag
+        id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG_NAME="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG_NAME="$REF_NAME"
+          else
+            TAG_NAME="v1.2.0-${RUN_NUMBER}"
+          fi
+          VER_STR="${TAG_NAME#v}"
+          APP_CODE=$((100 + RUN_NUMBER))
+          FW_CODE=$((100 + RUN_NUMBER))
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "ver_str=${VER_STR}" >> "$GITHUB_OUTPUT"
+          echo "app_code=${APP_CODE}" >> "$GITHUB_OUTPUT"
+          echo "fw_code=${FW_CODE}" >> "$GITHUB_OUTPUT"
+          echo "统一发布 tag = ${TAG_NAME}；APK/固件/manifest 下载链接均使用此 tag"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle (no committed gradlew required)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Decode Fixed Android Release Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_DIR: ${{ steps.layout.outputs.android_dir }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::缺少 secrets.ANDROID_KEYSTORE_B64，Release 必须签名后才能发布"
+            exit 1
+          fi
+          mkdir -p "$ANDROID_DIR/app"
+          echo "$KEYSTORE_B64" | base64 -d > "$ANDROID_DIR/app/esp32car_release.jks"
+          ls -l "$ANDROID_DIR/app/esp32car_release.jks"
+
+      - name: Build Signed Release APK
+        working-directory: ${{ steps.layout.outputs.android_dir }}
+        env:
+          KEYSTORE_PATH: esp32car_release.jks
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          APP_VERSION_CODE: ${{ steps.ver.outputs.app_code }}
+          APP_VERSION_NAME: ${{ steps.ver.outputs.ver_str }}
+        run: |
+          gradle assembleRelease
+
+      - name: Verify Release APK is signed (fail-fast)
+        env:
+          ANDROID_DIR: ${{ steps.layout.outputs.android_dir }}
+        run: |
+          APK="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::未找到 Release APK: $APK"
+            exit 1
+          fi
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK_DIR" -path '*/build-tools/*/apksigner' -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::未在 Android SDK ($SDK_DIR) 中找到 apksigner"
+            exit 1
+          fi
+          chmod +x "$APKSIGNER" || true
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          echo "✅ apksigner verify 通过：Release APK 已正确签名（未签名则本步直接失败中止）"
+
+      - name: Inject Per-Device Secrets, ECDSA P-256 PubKey & Build Rollback-Enabled ESP32-S3 Firmware
+        if: steps.layout.outputs.has_fw == 'true'
+        working-directory: esp32s3_car_fw
+        env:
+          OTA_PRIV_KEY_PEM: ${{ secrets.OTA_ECDSA_PRIV_PEM }}
+          CAR_AP_SSID: ${{ secrets.CAR_AP_SSID }}
+          CAR_AP_PASS: ${{ secrets.CAR_AP_PASS }}
+          CAR_PAIR_PIN: ${{ secrets.CAR_PAIR_PIN }}
+          PLATFORMIO_BUILD_FLAGS: "-DPRODUCTION_BUILD -DFW_VERSION_STR=\\\"${{ steps.ver.outputs.ver_str }}\\\" -DFW_VERSION_CODE=${{ steps.ver.outputs.fw_code }}"
+        run: |
+          cat > include/car_secrets.h <<EOF
+          #pragma once
+          #define CAR_SECRETS_PROVIDED 1
+          #define DEFAULT_AP_SSID  "${CAR_AP_SSID}"
+          #define DEFAULT_AP_PASS  "${CAR_AP_PASS}"
+          #define DEFAULT_PAIR_PIN "${CAR_PAIR_PIN}"
+          EOF
+          printf "%s\n" "$OTA_PRIV_KEY_PEM" > /tmp/ota_priv.pem
+          python3 tools/sign_firmware.py export-header --key /tmp/ota_priv.pem --out include/ota_pubkey.h
+          pip install platformio
+          pio run -e esp32s3_car_rollback
+          grep -q "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" sdkconfig.esp32s3_car_rollback
+
+      - name: Sign ESP32-S3 Firmware & Generate manifest.json (monorepo)
+        if: steps.layout.outputs.has_fw == 'true'
+        env:
+          TAG_NAME: ${{ steps.ver.outputs.tag_name }}
+          REPO: ${{ github.repository }}
+          ANDROID_DIR: ${{ steps.layout.outputs.android_dir }}
+        run: |
+          mkdir -p dist
+          cp "$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk" dist/esp32s3_car_app.apk
+          cp esp32s3_car_fw/.pio/build/esp32s3_car_rollback/firmware.bin dist/esp32s3_car_fw.bin
+          APK_SHA=$(sha256sum dist/esp32s3_car_app.apk | awk '{print $1}')
+          python3 esp32s3_car_fw/tools/sign_firmware.py sign \
+            --key /tmp/ota_priv.pem \
+            --bin dist/esp32s3_car_fw.bin \
+            --fw-ver "${{ steps.ver.outputs.ver_str }}" \
+            --fw-code "${{ steps.ver.outputs.fw_code }}" \
+            --min-code 100 \
+            --bin-url "https://github.com/${REPO}/releases/download/${TAG_NAME}/esp32s3_car_fw.bin" \
+            --app-ver "${{ steps.ver.outputs.ver_str }}" \
+            --app-code "${{ steps.ver.outputs.app_code }}" \
+            --apk-url "https://github.com/${REPO}/releases/download/${TAG_NAME}/esp32s3_car_app.apk" \
+            --apk-sha256 "$APK_SHA" \
+            --out dist/manifest.json
+          rm -f /tmp/ota_priv.pem esp32s3_car_fw/include/car_secrets.h
+
+      - name: Generate APK-only manifest.json (Android-only repo, no firmware dir)
+        if: steps.layout.outputs.has_fw != 'true'
+        env:
+          TAG_NAME: ${{ steps.ver.outputs.tag_name }}
+          REPO: ${{ github.repository }}
+          ANDROID_DIR: ${{ steps.layout.outputs.android_dir }}
+          VER_STR: ${{ steps.ver.outputs.ver_str }}
+          APP_CODE: ${{ steps.ver.outputs.app_code }}
+        run: |
+          mkdir -p dist
+          cp "$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk" dist/esp32s3_car_app.apk
+          APK_SHA=$(sha256sum dist/esp32s3_car_app.apk | awk '{print $1}')
+          export APK_SHA
+          python3 - <<'PY'
+          import json, os
+          tag = os.environ["TAG_NAME"]
+          repo = os.environ["REPO"]
+          manifest = {
+              "app": {
+                  "versionCode": int(os.environ["APP_CODE"]),
+                  "versionName": os.environ["VER_STR"],
+                  "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/esp32s3_car_app.apk",
+                  "sha256": os.environ["APK_SHA"],
+                  "changelog": "Android-only release; no ESP32 firmware in this repository",
+              },
+              "firmware": {
+                  "version": "",
+                  "versionCode": 0,
+                  "minAllowedVersionCode": 100,
+                  "size": 0,
+                  "binUrl": "",
+                  "sha256": "",
+                  "sigHex": "",
+                  "changelog": "",
+              },
+          }
+          with open("dist/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag_name }}
+          name: ${{ steps.ver.outputs.tag_name }}
+          generate_release_notes: true
+          files: |
+            dist/esp32s3_car_app.apk
+            dist/manifest.json
+            ${{ steps.layout.outputs.has_fw == 'true' && 'dist/esp32s3_car_fw.bin' || '' }}

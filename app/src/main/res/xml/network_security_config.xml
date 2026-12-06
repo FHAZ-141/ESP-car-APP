@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+      安全模型（与 AppUpdateManager.requireSecureUrl 配套）：
+      * 公网默认强制 HTTPS：所有非私网 URL 在代码层强制 https://，明文直连会被直接拒绝。
+      * Android 的 <domain-config> 只支持域名/精确主机，不支持 CIDR 通配（写不了 192.168.0.0/16），
+        因此无法只靠 domain-config 放行天选 5 Pro 全部 192.168.x.x 局域网 HTTP。
+      * 为不阻断任意 192.168.x.x / 10.x / 172.16-31.x 的车机热点与局域网调试，
+        这里保留 base-config cleartextTrafficPermitted="true"；
+        公网安全由代码层“非私网必须 https”校验保证，不会因为 base-config 放宽而被降级。
+      * 若用户使用自定义局域网 IP（如 192.168.31.100），无需改本文件：base-config 已放行，
+        且代码侧 isPrivateOrLocalHost() 同样识别 192.168.* / 10.* / 172.16-31.* / localhost。
+      * 已知公网域名/镜像额外用 domain-config 显式禁止明文，形成纵深防御。
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- 公网域名与 GitHub 加速镜像：显式禁止明文（默认策略 = 公网 HTTPS） -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">ghfast.top</domain>
+        <domain includeSubdomains="true">gh-proxy.com</domain>
+    </domain-config>
+
+    <!-- 车端 AP 网关与本机回环：显式放行 HTTP（WebSocket 控制 / OTA 上传） -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain>192.168.4.1</domain>
+        <domain>localhost</domain>
+        <domain>127.0.0.1</domain>
+    </domain-config>
+</network-security-config>
