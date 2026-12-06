@@ -79,7 +79,7 @@ String   otaSignatureHex;
 volatile uint32_t lastUdpRxUs      = 0;
 volatile bool     lastUdpRxPending = false;
 
-NetRuntimeConfig uiCfg = {0, 180, 0, 0, 0x00D4FFu, 1, 5};
+NetRuntimeConfig uiCfg = {0, 180, 0, 0, 0x00D4FFu, 1, 5, TailMatrixConfig{}};
 portMUX_TYPE gUiCfgMux = portMUX_INITIALIZER_UNLOCKED;
 uint32_t lastTelBroadcastMs = 0;
 
@@ -151,13 +151,19 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
         return;
       }
       ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"SESSION_TAKEN_OVER\"}");
+      otaTokenValid = false;
     }
 
     const char* pin = doc["pin"] | "";
     if (activePairPin != String(pin)) {
       pinFailCount++;
-      if (pinFailCount >= 5) { pinLockUntilMs = now + 30000; pinFailCount = 0; }
-      ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"BAD_PIN\"}");
+      if (pinFailCount >= 5) {
+        pinLockUntilMs = now + 30000;
+        pinFailCount = 0;
+        ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"LOCKED_OUT\",\"lockSec\":30}");
+      } else {
+        ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"BAD_PIN\"}");
+      }
       return;
     }
     pinFailCount = 0;
@@ -231,6 +237,56 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     uiCfg.lightPattern = static_cast<uint8_t>(constrain(static_cast<int>(doc["pattern"] | uiCfg.lightPattern), 0, 3));
     uiCfg.lightSpeed = static_cast<uint8_t>(constrain(static_cast<int>(doc["speed"] | uiCfg.lightSpeed), 1, 10));
     portEXIT_CRITICAL(&gUiCfgMux);
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_light\"}");
+  } else if (strcmp(cmd, "set_matrix") == 0) {
+    portENTER_CRITICAL(&gUiCfgMux);
+    uiCfg.matrix.enabled = doc["enable"] | false;
+    if (doc["color"].is<const char*>()) {
+      const char* hex = doc["color"].as<const char*>();
+      if (hex) {
+        if (hex[0] == '#') hex++;
+        uiCfg.matrix.color = static_cast<uint32_t>(strtoul(hex, nullptr, 16)) & 0xFFFFFFu;
+      }
+    } else if (doc["color"].is<uint32_t>() || doc["color"].is<int>()) {
+      uiCfg.matrix.color = static_cast<uint32_t>(doc["color"].as<uint32_t>()) & 0xFFFFFFu;
+    }
+    if (doc["rows"].is<JsonArray>()) {
+      JsonArray arr = doc["rows"].as<JsonArray>();
+      for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+        const char* s = (r < arr.size()) ? (arr[r] | "") : "";
+        for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+          uiCfg.matrix.rows[r][c] = (s && s[c] == '1') ? '1' : '0';
+        }
+        uiCfg.matrix.rows[r][MATRIX_COLS] = '\0';
+      }
+    }
+    portEXIT_CRITICAL(&gUiCfgMux);
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_matrix\"}");
+  } else if (strcmp(cmd, "set_torque_bias") == 0) {
+    int fp = constrain(static_cast<int>(doc["frontPct"] | 50), 0, 100);
+    gEngine->setTorqueBias(static_cast<uint8_t>(fp));
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_torque_bias\"}");
+  } else if (strcmp(cmd, "headless_zero") == 0) {
+    float curYaw = 0.0f;
+    portENTER_CRITICAL(gMux);
+    curYaw = gTel->yawEstDeg;
+    portEXIT_CRITICAL(gMux);
+    gEngine->zeroHeadlessHeading(curYaw);
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"headless_zero\"}");
+  } else if (strcmp(cmd, "buzzer_seq") == 0) {
+    BuzzerNote notes[BUZZER_MAX_SEQ];
+    size_t cnt = 0;
+    if (doc["notes"].is<JsonArray>()) {
+      JsonArray arr = doc["notes"].as<JsonArray>();
+      for (JsonVariant v : arr) {
+        if (cnt >= BUZZER_MAX_SEQ) break;
+        int f = constrain(static_cast<int>(v["f"] | 0), 0, 8000);
+        int m = constrain(static_cast<int>(v["ms"] | 0), 0, 5000);
+        notes[cnt++] = BuzzerNote{static_cast<uint16_t>(f), static_cast<uint16_t>(m)};
+      }
+    }
+    hwBuzzerPlaySequence(notes, cnt);
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"buzzer_seq\"}");
   } else if (strcmp(cmd, "set_fan") == 0) {
     int d = doc["duty"] | 0;
     portENTER_CRITICAL(&gUiCfgMux);
@@ -238,16 +294,18 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     portEXIT_CRITICAL(&gUiCfgMux);
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_fan\"}");
   } else if (strcmp(cmd, "buzzer") == 0) {
-    // UI v2.0: warn -> non-blocking double-beep hazard pattern, song -> melody,
-    // otherwise a plain single beep.  Precedence: warn > song > freq/ms.
+    // UI v2.0+: warn -> non-blocking double-beep hazard pattern, song -> melody,
+    // otherwise a plain single beep. Precedence: warn > song > freq/ms.
     if (doc["warn"] | false) hwBuzzerWarnPulse();
     else if (doc["song"] | false) hwBuzzerPlayHaruhikage();
     else hwBuzzerBeep(doc["freq"] | 1200, doc["ms"] | 120);
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"buzzer\"}");
   } else if (strcmp(cmd, "gyro_cal") == 0) {
     if (gEngine->getSafetyState() == STATE_LOCKED || gEngine->getSafetyState() == STATE_FAULT_LATCHED) {
-      // Queue calibration safely for Core 1 so Core 0 never races on I2C!
       hwRequestImuCalibration();
       ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"gyro_cal_queued\"}");
+    } else {
+      ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"gyro_cal\",\"reason\":\"MUST_LOCK_Q1_FIRST\"}");
     }
   } else if (strcmp(cmd, "set_cred") == 0) {
     if (gEngine->getSafetyState() == STATE_LOCKED || gEngine->getSafetyState() == STATE_FAULT_LATCHED) {
@@ -258,6 +316,8 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
       if (strlen(newPass) >= 8) { nvs.putString("ap_pass", newPass); activeApPass = newPass; }
       nvs.end();
       ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_cred\"}");
+    } else {
+      ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"set_cred\",\"reason\":\"MUST_LOCK_Q1_FIRST\"}");
     }
   } else if (strcmp(cmd, "req_ota") == 0) {
     if (!OTA_PUBKEY_IS_REAL) {
@@ -578,32 +638,25 @@ void netOtaLoop() {
       UdpDrivePacket pkt;
       udp.read(reinterpret_cast<uint8_t*>(&pkt), UDP_PACKET_BYTES);
       uint32_t now = millis();
-      if (pkt.magic == UDP_MAGIC_HEADER && pkt.sessionId == sessionId) {
-        if (verifyUdpMacTag(sessionKey, pkt)) {
-          if (isSeqNewer(pkt.seq, lastUdpSeq, hasPrevSeq)) {
-            lastUdpSeq = pkt.seq;
-            hasPrevSeq = true;
-            // Stamp the instant a genuinely authenticated frame is accepted, so
-            // Core 1's post-hwApplyMotorCommand() sample covers the whole
-            // UDP-RX -> engine ingest -> PWM apply chain.
-            const uint32_t rxStampUs = micros();
-            portENTER_CRITICAL(gMux);
-            lastUdpRxUs      = rxStampUs;
-            lastUdpRxPending = true;
-            portEXIT_CRITICAL(gMux);
-            // MotionSafetyEngine::onValidUdpPacket() takes its own leaf lock, so
-            // the old outer gMux section only widened the critical path; the
-            // engine's contract explicitly allows calling it unwrapped.
-            gEngine->onValidUdpPacket(pkt, now);
-          }
-        } else {
-          // Rate-limit forged UDP packets -> invalidate session on flood
-          if (now - badMacWindowMs > 1000) { badMacWindowMs = now; badMacCount = 0; }
-          if (++badMacCount > 20) {
-            sessionActive = false;
-            hasPrevSeq = false;
-            ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"MAC_FLOOD_SESSION_RESET\"}");
-          }
+      if (pkt.magic == UDP_MAGIC_HEADER && pkt.sessionId == sessionId && verifyUdpMacTag(sessionKey, pkt)) {
+        if (isSeqNewer(pkt.seq, lastUdpSeq, hasPrevSeq)) {
+          lastUdpSeq = pkt.seq;
+          hasPrevSeq = true;
+          const uint32_t rxStampUs = micros();
+          portENTER_CRITICAL(gMux);
+          lastUdpRxUs      = rxStampUs;
+          lastUdpRxPending = true;
+          portEXIT_CRITICAL(gMux);
+          gEngine->onValidUdpPacket(pkt, now);
+        }
+      } else {
+        // Rate-limit forged/malformed UDP packets -> invalidate session on flood
+        if (now - badMacWindowMs > 1000) { badMacWindowMs = now; badMacCount = 0; }
+        if (++badMacCount > 20) {
+          sessionActive = false;
+          hasPrevSeq = false;
+          otaTokenValid = false;
+          ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"MAC_FLOOD_SESSION_RESET\"}");
         }
       }
     } else {
@@ -629,6 +682,9 @@ void netOtaLoop() {
     doc["mode"]       = static_cast<uint8_t>(snap.activeMode);
     doc["gear"]       = snap.activeGear;
     doc["pivot"]      = snap.activePivot;
+    doc["torqueBias"] = snap.torqueBiasFrontPct;
+    doc["macroId"]    = snap.activeMacroId;
+    doc["matrixEn"]   = snap.matrixEnabled;
     doc["q1Cmd"]      = snap.q1CmdOn ? 1 : 0;
     doc["vbat"]       = roundf(snap.vbatV * 100.0f) / 100.0f;
     doc["curr"]       = roundf(snap.currA * 100.0f) / 100.0f;

@@ -5,10 +5,10 @@
 // identical pair as -DFW_VERSION_STR=\"1.6.0\" / -DFW_VERSION_CODE=160, so these
 // fallbacks are only used by host builds and must be bumped together.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "1.6.1"
+#define FW_VERSION_STR "2.2.0"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 161U
+#define FW_VERSION_CODE 220U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
@@ -64,6 +64,9 @@ constexpr float    ROLLOVER_DEG     = 55.0f;  // Auto-cutoff tilt threshold
 
 constexpr uint16_t LED_TOTAL_COUNT  = 120;    // 0..15 front DRL, 16..47 underglow, 48..119 rear 4x18
 constexpr uint16_t LED_MAX_MA       = 1500;   // FastLED software power limit (paired with 1.85A FU2 PPTC)
+constexpr uint8_t  MATRIX_ROWS      = 4;
+constexpr uint8_t  MATRIX_COLS      = 18;
+constexpr uint8_t  BUZZER_MAX_SEQ   = 128;    // v2.2 custom buzzer_seq note capacity
 
 constexpr uint32_t UDP_SOFT_BRAKE_MS = 200;   // Network jitter level 1 -> smooth ramp-down
 constexpr uint32_t UDP_HARD_LOCK_MS  = 1500;  // Network loss level 2 -> latch Q1 OFF

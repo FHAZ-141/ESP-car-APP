@@ -1,39 +1,43 @@
 #include "lighting_engine.h"
 #include "car_config.h"
+#include <math.h>
+#include <string.h>
+
+#if defined(ARDUINO) || defined(ESP_PLATFORM)
 #include <Arduino.h>
 #include <FastLED.h>
-#include <math.h>
+#endif
 
 // ============================================================================
-//  ESP32-S3 4WD RC Lighting Engine v3.0 (Bounded-Phase + 8-Layer Compositor)
+//  ESP32-S3 4WD RC Lighting Engine v2.2 (Host-Testable + 8-Layer Compositor)
 //
 //  Base modes (L0):
-//    0 = 穹光呼吸 (Dome Breathing)      - Mecanum Std default
+//    0 = 穹光呼吸 (Dome Breathing)      - Mecanum Headed default
 //    1 = 星轨流光 (Star-Trail Chase)    - Drift Normal default
 //    2 = 夜雨烈焰 (Night-Rain Flame)    - Drift Forza default
 //    3 = 警灯双闪 (Police Strobe)
 //    4 = 自定义   (Custom RGB/Pattern/Speed)
-//    5 = 赛博脉冲 (Cyber Pulse)         - Mecanum Headless / Show default
+//    5 = 赛博脉冲 (Cyber Pulse)         - Mecanum Headless default
 //    6 = 极光波浪 (Aurora Wave)         - Dual-wave interference
 //    7 = 赛道遥测 (Track Telemetry)     - Live RPM / Yaw / Slip visualizer
 //
-//  Strict State-Condition Priority (L0 -> L7, mutually exclusive masks):
-//    L0: Base mode (0..7), capped to 40% brightness on low-battery warning
+//  v2.2 Extension:
+//    Tail 4x18 Pixel Sign (`set_matrix`) renders above L0 and below L3/L4/L6/L7
+//
+//  Strict State-Condition Priority (L0 -> L7):
+//    L0: Base mode (0..7)
+//    L0.5: Tail 4x18 pixel sign (`set_matrix`, when enabled)
 //    L1: Forza Drift Slip Chevrons (ARMED + DRIFT_FORZA + |yaw|>25 or |slip|>8)
-//    L2: Reverse Lamps (ARMED + debounced mean wheelRpm < -20)
-//    L3: Turn Signal / Hazard Amber Flow (outer 4 cols rear + outer 4 front)
+//    L2: Reverse Lamps (ARMED + debounced mean wheelRpm < -20 for >= 100ms)
 //    L4: Brake Override (SOFT_BRAKE; dynamically yields outer 4 cols to active L3)
-//    L5: Locked Guard (LOCKED suppresses motion-only L1/L2/L4 while keeping L0/L3)
+//    L3: Turn Signal / Hazard Amber Flow (outer 4 cols rear + outer 4 front)
+//    L5: Locked Guard (LOCKED suppresses motion-only L1/L2/L4, keeps L0/L0.5/L3)
 //    L6: Low-Battery Corner Warning (1.0V < vbat < 10.2V w/ 10.6V hysteresis)
 //    L7: Fault Latched / E-Stop Strobe (STATE_FAULT_LATCHED overrides all 120 LEDs)
-//
-//  All animations use bounded [0, 1) phase accumulators via advancePhase(),
-//  eliminating long-runtime float mantissa loss and millis() wrap jumps.
 // ============================================================================
 
 namespace {
 constexpr float TWO_PI_F = 6.2831853f;
-CRGB leds[LED_TOTAL_COUNT];
 
 struct LightingClockState {
   uint32_t lastFrameUs = 0;
@@ -62,6 +66,10 @@ struct LightingClockState {
 };
 
 LightingClockState gClk;
+
+#if defined(ARDUINO) || defined(ESP_PLATFORM)
+CRGB gHwLeds[LED_TOTAL_COUNT];
+#endif
 
 // Physical 120-LED mapping verified on welded strips (v3.4):
 inline uint16_t idxFront(uint8_t x)  { return (x < 16) ? (15 - x) : 0; }
@@ -112,74 +120,113 @@ inline uint8_t to8(float v) {
   return static_cast<uint8_t>(v + 0.5f);
 }
 
-inline CRGB mixf(const CRGB& a, const CRGB& b, float f) {
+inline uint8_t qadd8_portable(uint8_t a, uint8_t b) {
+  uint16_t s = static_cast<uint16_t>(a) + static_cast<uint16_t>(b);
+  return (s > 255u) ? 255u : static_cast<uint8_t>(s);
+}
+
+inline LightRgb rgbOf(uint8_t r, uint8_t g, uint8_t b) { return LightRgb{r, g, b}; }
+
+inline LightRgb rgbFromHex(uint32_t hex) {
+  return LightRgb{
+      static_cast<uint8_t>((hex >> 16) & 0xFFu),
+      static_cast<uint8_t>((hex >> 8) & 0xFFu),
+      static_cast<uint8_t>(hex & 0xFFu)
+  };
+}
+
+inline LightRgb mixf(const LightRgb& a, const LightRgb& b, float f) {
   if (f <= 0.0f) return a;
   if (f >= 1.0f) return b;
-  return CRGB(static_cast<uint8_t>(a.r + (b.r - a.r) * f + 0.5f),
-              static_cast<uint8_t>(a.g + (b.g - a.g) * f + 0.5f),
-              static_cast<uint8_t>(a.b + (b.b - a.b) * f + 0.5f));
+  return LightRgb{
+      static_cast<uint8_t>(a.r + (b.r - a.r) * f + 0.5f),
+      static_cast<uint8_t>(a.g + (b.g - a.g) * f + 0.5f),
+      static_cast<uint8_t>(a.b + (b.b - a.b) * f + 0.5f)
+  };
 }
 
-inline CRGB mul1(const CRGB& c, float f) {
-  if (f <= 0.0f) return CRGB(0, 0, 0);
+inline LightRgb mul1(const LightRgb& c, float f) {
+  if (f <= 0.0f) return LightRgb{0, 0, 0};
   if (f > 1.0f) f = 1.0f;
-  return CRGB(static_cast<uint8_t>(c.r * f + 0.5f),
-              static_cast<uint8_t>(c.g * f + 0.5f),
-              static_cast<uint8_t>(c.b * f + 0.5f));
+  return LightRgb{
+      static_cast<uint8_t>(c.r * f + 0.5f),
+      static_cast<uint8_t>(c.g * f + 0.5f),
+      static_cast<uint8_t>(c.b * f + 0.5f)
+  };
 }
 
-inline CRGB addSat(const CRGB& a, const CRGB& b) {
-  return CRGB(qadd8(a.r, b.r), qadd8(a.g, b.g), qadd8(a.b, b.b));
+inline LightRgb addSat(const LightRgb& a, const LightRgb& b) {
+  return LightRgb{qadd8_portable(a.r, b.r), qadd8_portable(a.g, b.g), qadd8_portable(a.b, b.b)};
 }
 
-// ===========================================================================
-//  Mode 0 — 穹光呼吸 (Dome Breathing)
-// ===========================================================================
-void renderDomeBreath(const CarTelemetry& tel, float dt) {
+// Portable HSV(0..255) -> RGB(0..255) for host & target parity
+inline LightRgb hsvToRgb(uint8_t h, uint8_t s, uint8_t v) {
+  if (s == 0) return LightRgb{v, v, v};
+  const uint8_t region = h / 43;
+  const uint8_t rem = (h - (region * 43)) * 6;
+  const uint8_t p = static_cast<uint8_t>((static_cast<uint16_t>(v) * (255u - s)) >> 8);
+  const uint8_t q = static_cast<uint8_t>((static_cast<uint16_t>(v) * (255u - ((static_cast<uint16_t>(s) * rem) >> 8))) >> 8);
+  const uint8_t t = static_cast<uint8_t>((static_cast<uint16_t>(v) * (255u - ((static_cast<uint16_t>(s) * (255u - rem)) >> 8))) >> 8);
+  switch (region) {
+    case 0:  return LightRgb{v, t, p};
+    case 1:  return LightRgb{q, v, p};
+    case 2:  return LightRgb{p, v, t};
+    case 3:  return LightRgb{p, q, v};
+    case 4:  return LightRgb{t, p, v};
+    default: return LightRgb{v, p, q};
+  }
+}
+
+inline void fillSolid(LightRgb leds[LED_TOTAL_COUNT], const LightRgb& c) {
+  for (uint16_t i = 0; i < LED_TOTAL_COUNT; i++) leds[i] = c;
+}
+
+inline uint8_t mapPerceptualBrightness(uint8_t b) {
+  if (b == 0) return 0;
+  const float x = static_cast<float>(b) / 255.0f;
+  const float y = 0.04f * x + 0.96f * x * x;
+  const int v = static_cast<int>(4.0f + 251.0f * y + 0.5f);
+  return static_cast<uint8_t>(v > 255 ? 255 : v);
+}
+
+// ---- Mode 0: Dome Breathing ----
+void renderDomeBreath(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, float dt) {
   gClk.breath    = advancePhase(gClk.breath, dt, 0.30f);
   gClk.domeFlow1 = advancePhase(gClk.domeFlow1, dt, 0.55f);
   gClk.domeFlow2 = advancePhase(gClk.domeFlow2, dt, 0.38f);
 
-  const bool ice  = (tel.activeProfile == PROFILE_MECANUM);
-  const CRGB deep = ice ? CRGB(0, 26, 92)    : CRGB(110, 0, 26);
-  const CRGB halo = ice ? CRGB(22, 118, 226) : CRGB(232, 18, 42);
-  const CRGB glow = ice ? CRGB(126, 216, 255): CRGB(255, 88, 66);
+  const bool ice = (tel.activeProfile == PROFILE_MECANUM);
+  const LightRgb deep = ice ? rgbOf(0, 26, 92)     : rgbOf(110, 0, 26);
+  const LightRgb halo = ice ? rgbOf(22, 118, 226)  : rgbOf(232, 18, 42);
+  const LightRgb glow = ice ? rgbOf(126, 216, 255) : rgbOf(255, 88, 66);
 
   const float breath = 0.5f - 0.5f * cosf(gClk.breath * TWO_PI_F);
   const float amp    = 0.18f + 0.82f * breath;
 
   for (uint8_t x = 0; x < 16; x++) {
     const uint8_t d = (x < 8) ? static_cast<uint8_t>(7 - x) : static_cast<uint8_t>(x - 8);
-    const float   e = static_cast<float>(d) / 7.0f;
-    CRGB c = mixf(glow, deep, e);
-    leds[idxFront(x)] = mul1(c, amp * (0.95f - 0.45f * e));
+    const float e = static_cast<float>(d) / 7.0f;
+    leds[idxFront(x)] = mul1(mixf(glow, deep, e), amp * (0.95f - 0.45f * e));
   }
-
   for (uint8_t y = 0; y < 16; y++) {
     const float g = static_cast<float>(y) / 15.0f;
     const float ripple = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.breath - y * 0.52f);
-    CRGB c = mixf(halo, deep, g);
-    c = mixf(c, glow, 0.28f * ripple);
-    const CRGB out = mul1(c, amp * (1.0f - 0.30f * g));
+    LightRgb c = mixf(mixf(halo, deep, g), glow, 0.28f * ripple);
+    const LightRgb out = mul1(c, amp * (1.0f - 0.30f * g));
     leds[idxUnderL(y)] = out;
     leds[idxUnderR(y)] = out;
   }
-
   for (uint8_t r = 0; r < 4; r++) {
     for (uint8_t c = 0; c < 18; c++) {
       const bool frame = (r == 0 || r == 3 || c == 0 || c == 17);
-      CRGB col;
       if (frame) {
         const float wave = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.domeFlow1 - (r * 1.15f + c * 0.34f));
-        col = mixf(halo, glow, wave);
-        col = mul1(col, amp * (0.55f + 0.45f * wave));
+        leds[rearXY(c, r)] = mul1(mixf(halo, glow, wave), amp * (0.55f + 0.45f * wave));
       } else {
-        col = mul1(deep, 0.22f * amp);
+        leds[rearXY(c, r)] = mul1(deep, 0.22f * amp);
       }
-      leds[rearXY(c, r)] = col;
     }
   }
-
   const float head1 = gClk.domeFlow1 * 18.0f;
   const float head2 = gClk.domeFlow2 * 18.0f;
   for (uint8_t r = 1; r <= 2; r++) {
@@ -194,16 +241,14 @@ void renderDomeBreath(const CarTelemetry& tel, float dt) {
       g2 = (g2 > 0.0f) ? (g2 * g2 * 0.75f) : 0.0f;
       const float g = (g1 > g2) ? g1 : g2;
       if (g <= 0.02f) continue;
-      const CRGB flow = mixf(glow, CRGB(235, 245, 255), g);
+      const LightRgb flow = mixf(glow, rgbOf(235, 245, 255), g);
       leds[rearXY(c, r)] = addSat(leds[rearXY(c, r)], mul1(flow, g * amp * 1.15f));
     }
   }
 }
 
-// ===========================================================================
-//  Mode 1 — 星轨流光 (Star-Trail Chase)
-// ===========================================================================
-void renderStarTrail(const CarTelemetry& tel, float dt) {
+// ---- Mode 1: Star-Trail Chase ----
+void renderStarTrail(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, float dt) {
   float rpm = 0.25f * (fabsf(tel.wheelRpm[0]) + fabsf(tel.wheelRpm[1]) +
                        fabsf(tel.wheelRpm[2]) + fabsf(tel.wheelRpm[3]));
   if (rpm > 520.0f) rpm = 520.0f;
@@ -211,9 +256,9 @@ void renderStarTrail(const CarTelemetry& tel, float dt) {
   gClk.starFlow = advancePhase(gClk.starFlow, dt, freqHz);
   gClk.starHue  = advancePhase(gClk.starHue, dt, 0.06f);
   const float boost = 0.72f + 0.28f * (rpm / 520.0f);
-
   const float headPos = gClk.starFlow * 120.0f;
-  const float TAIL    = 11.0f;
+  const float TAIL = 11.0f;
+
   for (uint16_t p = 0; p < LED_TOTAL_COUNT; p++) {
     float best = 0.0f;
     for (uint8_t k = 0; k < 5; k++) {
@@ -225,78 +270,62 @@ void renderStarTrail(const CarTelemetry& tel, float dt) {
       }
     }
     const uint8_t hue = static_cast<uint8_t>(wrapf(gClk.starHue * 256.0f + (p * 68.0f) / 120.0f, 256.0f));
-    CRGB c = CHSV(hue, 236, 255);
+    LightRgb c = hsvToRgb(hue, 236, 255);
     if (best <= 0.01f) {
       leds[loopLed(p)] = mul1(c, 0.06f);
       continue;
     }
-    const CRGB head = mixf(c, CRGB(240, 250, 255), best * best * best);
+    const LightRgb head = mixf(c, rgbOf(240, 250, 255), best * best * best);
     leds[loopLed(p)] = mul1(head, (0.10f + 0.90f * best) * boost);
   }
 }
 
-// ===========================================================================
-//  Mode 2 — 夜雨烈焰 (Night-Rain Flame)
-// ===========================================================================
-void renderNightFlame(float dt) {
+// ---- Mode 2: Night-Rain Flame ----
+void renderNightFlame(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.flameRise = advancePhase(gClk.flameRise, dt, 1.35f);
   gClk.flameHeat = advancePhase(gClk.flameHeat, dt, 0.65f);
 
-  const CRGB violet(58, 0, 48);
-  const CRGB ember(148, 12, 0);
-  const CRGB amber(255, 116, 0);
-  const CRGB hot(255, 196, 70);
+  const LightRgb violet = rgbOf(58, 0, 48);
+  const LightRgb ember  = rgbOf(148, 12, 0);
+  const LightRgb amber  = rgbOf(255, 116, 0);
+  const LightRgb hot    = rgbOf(255, 196, 70);
 
   for (uint8_t x = 0; x < 16; x++) {
     const float w = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.flameHeat - x * 0.42f);
-    CRGB c = mixf(violet, ember, w);
-    c = mixf(c, amber, 0.32f * w * w);
+    LightRgb c = mixf(mixf(violet, ember, w), amber, 0.32f * w * w);
     leds[idxFront(x)] = mul1(c, 0.62f + 0.38f * w);
   }
   for (uint8_t y = 0; y < 16; y++) {
     const float wL = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.flameHeat + y * 0.34f);
-    CRGB cL = mixf(violet, ember, wL);
-    cL = mixf(cL, amber, 0.30f * wL);
-    leds[idxUnderL(y)] = mul1(cL, 0.65f + 0.35f * wL);
-
+    leds[idxUnderL(y)] = mul1(mixf(mixf(violet, ember, wL), amber, 0.30f * wL), 0.65f + 0.35f * wL);
     const float wR = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.flameHeat + y * 0.34f + 0.9f);
-    CRGB cR = mixf(violet, ember, wR);
-    cR = mixf(cR, amber, 0.30f * wR);
-    leds[idxUnderR(y)] = mul1(cR, 0.65f + 0.35f * wR);
+    leds[idxUnderR(y)] = mul1(mixf(mixf(violet, ember, wR), amber, 0.30f * wR), 0.65f + 0.35f * wR);
   }
-
-  const float cx = 8.5f;
-  const float cy = 1.5f;
+  const float cx = 8.5f, cy = 1.5f;
   for (uint8_t r = 0; r < 4; r++) {
     for (uint8_t c = 0; c < 18; c++) {
       const float dx = static_cast<float>(c) - cx;
       const float dy = (static_cast<float>(r) - cy) * 1.8f;
       const float dist = sqrtf(dx * dx + dy * dy);
       const float heat = (dist < 10.0f) ? (1.0f - dist / 10.0f) : 0.0f;
-
-      CRGB col = mixf(violet, ember, 0.22f + 0.55f * heat);
+      LightRgb col = mixf(violet, ember, 0.22f + 0.55f * heat);
       const float ring  = wrapf(dist * 0.27f - gClk.flameRise, 1.0f);
-      const float front = powf(1.0f - ring, 3.0f) * heat;
+      const float oneMinusRing = 1.0f - ring;
+      const float front = oneMinusRing * oneMinusRing * oneMinusRing * heat;
       col = addSat(col, mul1(mixf(ember, amber, 0.80f), front * 0.95f));
-
       const float core = expf(-dist * dist * 0.32f) * (0.55f + 0.45f * sinf(TWO_PI_F * gClk.flameRise * 2.0f));
       col = addSat(col, mul1(amber, core * 0.60f));
       col = addSat(col, mul1(hot, core * core * 0.22f));
-
-      // Deterministic cool rain shimmer without unbounded millis/time
-      const float rain = sinf(TWO_PI_F * gClk.flameRise + c * 1.7f + r * 2.3f);
-      if (rain > 0.94f) {
-        col = addSat(col, CRGB(32, 68, 110));
+      if (sinf(TWO_PI_F * gClk.flameRise + c * 1.7f + r * 2.3f) > 0.94f) {
+        col = addSat(col, rgbOf(32, 68, 110));
       }
       leds[rearXY(c, r)] = col;
     }
   }
 }
 
-// ===========================================================================
-//  Mode 3 — 警灯双闪 (Patrol Strobe)
-// ===========================================================================
-void renderPoliceStrobe(float dt) {
+// ---- Mode 3: Patrol Strobe ----
+void renderPoliceStrobe(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.strobe = advancePhase(gClk.strobe, dt, 0.85f);
   const float ph = gClk.strobe;
   const bool burstL = (ph < 0.35f);
@@ -304,10 +333,8 @@ void renderPoliceStrobe(float dt) {
   const bool onL = burstL && ((static_cast<int>(ph * 18.0f) & 1) == 0);
   const bool onR = burstR && ((static_cast<int>((ph - 0.50f) * 18.0f) & 1) == 0);
 
-  const CRGB redC(255, 0, 8);
-  const CRGB blueC(0, 28, 255);
-  const CRGB dimRed  = mul1(redC, 0.10f);
-  const CRGB dimBlue = mul1(blueC, 0.10f);
+  const LightRgb redC = rgbOf(255, 0, 8), blueC = rgbOf(0, 28, 255);
+  const LightRgb dimRed = mul1(redC, 0.10f), dimBlue = mul1(blueC, 0.10f);
 
   for (uint8_t x = 0; x < 16; x++) {
     const bool leftZone = (x < 8);
@@ -325,32 +352,27 @@ void renderPoliceStrobe(float dt) {
   }
 }
 
-// ===========================================================================
-//  Mode 4 — 自定义 (Custom Effect)
-// ===========================================================================
-void renderCustomEffect(float dt, uint32_t rgb, uint8_t pattern, uint8_t speed) {
-  const CRGB base(static_cast<uint8_t>((rgb >> 16) & 0xFFu),
-                  static_cast<uint8_t>((rgb >> 8) & 0xFFu),
-                  static_cast<uint8_t>(rgb & 0xFFu));
+// ---- Mode 4: Custom Effect ----
+void renderCustomEffect(LightRgb leds[LED_TOTAL_COUNT], float dt, uint32_t rgb, uint8_t pattern, uint8_t speed) {
+  const LightRgb base = rgbFromHex(rgb);
   const float spd = static_cast<float>((speed < 1) ? 1 : (speed > 10 ? 10 : speed));
-  const float freqHz = 0.20f + spd * 0.16f;
-  gClk.custom = advancePhase(gClk.custom, dt, freqHz);
+  gClk.custom = advancePhase(gClk.custom, dt, 0.20f + spd * 0.16f);
 
   switch (pattern & 0x03u) {
     case 0:
-      fill_solid(leds, LED_TOTAL_COUNT, base);
+      fillSolid(leds, base);
       break;
     case 1: {
       const float wave = 0.5f - 0.5f * cosf(gClk.custom * TWO_PI_F);
-      fill_solid(leds, LED_TOTAL_COUNT, mul1(base, 0.14f + 0.86f * wave));
+      fillSolid(leds, mul1(base, 0.14f + 0.86f * wave));
       break;
     }
     case 2: {
       const float head = gClk.custom * static_cast<float>(LED_TOTAL_COUNT);
-      const CRGB dimBase = mul1(base, 0.08f);
+      const LightRgb dimBase = mul1(base, 0.08f);
       for (uint16_t p = 0; p < LED_TOTAL_COUNT; p++) {
         float dist = wrapf(head - static_cast<float>(p), static_cast<float>(LED_TOTAL_COUNT));
-        CRGB c = dimBase;
+        LightRgb c = dimBase;
         if (dist < 18.0f) {
           const float f = 1.0f - (dist / 18.0f);
           c = mixf(dimBase, base, f * f);
@@ -363,17 +385,15 @@ void renderCustomEffect(float dt, uint32_t rgb, uint8_t pattern, uint8_t speed) 
       const uint8_t shift = static_cast<uint8_t>(gClk.custom * 256.0f);
       for (uint16_t p = 0; p < LED_TOTAL_COUNT; p++) {
         const uint8_t hue = static_cast<uint8_t>((p * 256u) / LED_TOTAL_COUNT + shift);
-        leds[loopLed(p)] = CHSV(hue, 245, 235);
+        leds[loopLed(p)] = hsvToRgb(hue, 245, 235);
       }
       break;
     }
   }
 }
 
-// ===========================================================================
-//  Mode 5 — 赛博脉冲 (Cyber Pulse — Mecanum Headless / Show)
-// ===========================================================================
-void renderCyberPulse(const CarTelemetry& tel, float dt) {
+// ---- Mode 5: Cyber Pulse ----
+void renderCyberPulse(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, float dt) {
   float avgRpm = 0.25f * (tel.wheelRpm[0] + tel.wheelRpm[1] + tel.wheelRpm[2] + tel.wheelRpm[3]);
   float normV = avgRpm / 320.0f;
   if (normV > 1.0f) normV = 1.0f;
@@ -382,107 +402,81 @@ void renderCyberPulse(const CarTelemetry& tel, float dt) {
   gClk.cyberScan  = advancePhase(gClk.cyberScan, dt, 0.80f);
   gClk.cyberUnder = advancePhase(gClk.cyberUnder, dt, 0.35f + 1.15f * fabsf(normV));
 
-  const CRGB cyan(0, 228, 255);
-  const CRGB magenta(235, 0, 175);
-  const CRGB deepBg(8, 14, 34);
-
+  const LightRgb cyan = rgbOf(0, 228, 255), magenta = rgbOf(235, 0, 175), deepBg = rgbOf(8, 14, 34);
   const float center = 0.5f + 0.5f * sinf(gClk.cyberScan * TWO_PI_F);
   for (uint8_t x = 0; x < 16; x++) {
     const float ux = static_cast<float>(x) / 15.0f;
-    const float d  = ux - center;
-    const float i  = expf(-22.0f * d * d);
+    const float d = ux - center;
+    const float i = expf(-22.0f * d * d);
     leds[idxFront(x)] = mixf(mul1(deepBg, 0.5f), mixf(cyan, magenta, 0.35f * (1.0f - i)), i);
   }
-
   const float dir = (normV < -0.05f) ? -1.0f : 1.0f;
   for (uint8_t y = 0; y < 16; y++) {
     const float uy = static_cast<float>(y) / 15.0f;
     const float ph = wrapf(gClk.cyberUnder * dir - uy, 1.0f);
-    const float w  = powf(0.5f + 0.5f * cosf(ph * TWO_PI_F), 2.5f);
-    const CRGB col = mixf(mul1(cyan, 0.16f), mixf(cyan, magenta, w), 0.20f + 0.80f * w);
+    const float c0 = 0.5f + 0.5f * cosf(ph * TWO_PI_F);
+    const float w  = c0 * c0 * sqrtf(c0);
+    const LightRgb col = mixf(mul1(cyan, 0.16f), mixf(cyan, magenta, w), 0.20f + 0.80f * w);
     leds[idxUnderL(y)] = col;
     leds[idxUnderR(y)] = col;
   }
-
   for (uint8_t r = 0; r < 4; r++) {
     const bool outer = (r == 0 || r == 3);
     for (uint8_t c = 0; c < 18; c++) {
       const float uc = static_cast<float>(c) / 17.0f;
-      const float d  = uc - center;
-      const float i  = expf(-16.0f * d * d);
-      CRGB base = outer ? mul1(cyan, 0.18f + 0.82f * i)
-                        : mul1(magenta, 0.15f + 0.75f * (1.0f - fabsf(uc - 0.5f) * 1.4f));
-      leds[rearXY(c, r)] = base;
+      const float d = uc - center;
+      const float i = expf(-16.0f * d * d);
+      leds[rearXY(c, r)] = outer ? mul1(cyan, 0.18f + 0.82f * i)
+                                 : mul1(magenta, 0.15f + 0.75f * (1.0f - fabsf(uc - 0.5f) * 1.4f));
     }
   }
 }
 
-// ===========================================================================
-//  Mode 6 — 极光波浪 (Aurora Wave — Dual-Wave Interference)
-// ===========================================================================
-void renderAuroraWave(float dt) {
+// ---- Mode 6: Aurora Wave ----
+void renderAuroraWave(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.aurora1 = advancePhase(gClk.aurora1, dt, 0.18f);
   gClk.aurora2 = advancePhase(gClk.aurora2, dt, 0.29f);
-
   for (uint16_t p = 0; p < LED_TOTAL_COUNT; p++) {
     const float q  = static_cast<float>(p) / static_cast<float>(LED_TOTAL_COUNT);
     const float w1 = sinf(TWO_PI_F * (gClk.aurora1 + 2.0f * q));
     const float w2 = sinf(TWO_PI_F * (gClk.aurora2 - 3.0f * q));
     const float a  = clamp01(0.5f + 0.28f * w1 + 0.22f * w2);
-    const uint8_t hue = static_cast<uint8_t>(106.0f + 92.0f * a); // Emerald -> Aurora Violet
+    const uint8_t hue = static_cast<uint8_t>(106.0f + 92.0f * a);
     const uint8_t val = to8((0.28f + 0.72f * a * a) * 255.0f);
-    leds[loopLed(p)] = CHSV(hue, 225, val);
+    leds[loopLed(p)] = hsvToRgb(hue, 225, val);
   }
 }
 
-// ===========================================================================
-//  Mode 7 — 赛道遥测 (Track Telemetry — Live RPM / Yaw / Slip)
-// ===========================================================================
-void renderTrackTelemetry(const CarTelemetry& tel, float dt) {
+// ---- Mode 7: Track Telemetry ----
+void renderTrackTelemetry(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, float dt) {
   gClk.telemetryShift = advancePhase(gClk.telemetryShift, dt, 5.5f);
-
   const float avgAbsRpm = 0.25f * (fabsf(tel.wheelRpm[0]) + fabsf(tel.wheelRpm[1]) +
                                    fabsf(tel.wheelRpm[2]) + fabsf(tel.wheelRpm[3]));
   const float speedNorm = clamp01(avgAbsRpm / 450.0f);
 
-  // Front 1x16: symmetric speed bar from center outward
   for (uint8_t x = 0; x < 16; x++) {
     const float dx = fabsf(static_cast<float>(x) - 7.5f) / 7.5f;
-    if (dx <= speedNorm) {
-      CRGB bar = mixf(CRGB(0, 220, 120), CRGB(255, 70, 0), dx);
-      leds[idxFront(x)] = bar;
-    } else {
-      leds[idxFront(x)] = CRGB(6, 12, 18);
-    }
+    leds[idxFront(x)] = (dx <= speedNorm) ? mixf(rgbOf(0, 220, 120), rgbOf(255, 70, 0), dx) : rgbOf(6, 12, 18);
   }
-
-  // Underglow: yawRateDps left/right load indicator
   float yawNorm = tel.yawRateDps / 180.0f;
   if (yawNorm > 1.0f) yawNorm = 1.0f;
   if (yawNorm < -1.0f) yawNorm = -1.0f;
   const float leftGain  = 0.28f + 0.72f * clamp01(-yawNorm);
   const float rightGain = 0.28f + 0.72f * clamp01(yawNorm);
   for (uint8_t y = 0; y < 16; y++) {
-    leds[idxUnderL(y)] = mul1(CRGB(0, 210, 255), leftGain);
-    leds[idxUnderR(y)] = mul1(CRGB(0, 210, 255), rightGain);
+    leds[idxUnderL(y)] = mul1(rgbOf(0, 210, 255), leftGain);
+    leds[idxUnderR(y)] = mul1(rgbOf(0, 210, 255), rightGain);
   }
-
-  // Rear: top rows = RPM shift bar, bottom rows = slip heat
   const float slipNorm = clamp01(fabsf(tel.slipEstDeg) / 45.0f);
-  const CRGB slipCol = mixf(CRGB(130, 0, 10), CRGB(255, 0, 210), slipNorm);
+  const LightRgb slipCol = mixf(rgbOf(130, 0, 10), rgbOf(255, 0, 210), slipNorm);
   const bool shiftFlash = (speedNorm > 0.90f) && (gClk.telemetryShift < 0.5f);
-
   for (uint8_t r = 0; r < 4; r++) {
     for (uint8_t c = 0; c < 18; c++) {
       if (r <= 1) {
         const float uc = fabsf(static_cast<float>(c) - 8.5f) / 8.5f;
-        if (shiftFlash) {
-          leds[rearXY(c, r)] = CRGB(255, 220, 80);
-        } else if (uc <= speedNorm) {
-          leds[rearXY(c, r)] = mixf(CRGB(0, 230, 90), CRGB(255, 40, 0), uc);
-        } else {
-          leds[rearXY(c, r)] = CRGB(12, 4, 8);
-        }
+        if (shiftFlash) leds[rearXY(c, r)] = rgbOf(255, 220, 80);
+        else if (uc <= speedNorm) leds[rearXY(c, r)] = mixf(rgbOf(0, 230, 90), rgbOf(255, 40, 0), uc);
+        else leds[rearXY(c, r)] = rgbOf(12, 4, 8);
       } else {
         leds[rearXY(c, r)] = mul1(slipCol, 0.35f + 0.65f * slipNorm);
       }
@@ -490,16 +484,24 @@ void renderTrackTelemetry(const CarTelemetry& tel, float dt) {
   }
 }
 
-// ===========================================================================
-//  L1..L7 Priority Compositor Overlays (mutually exclusive zone masks)
-// ===========================================================================
+// ---- L0.5: v2.2 Tail 4x18 Pixel Sign (above L0, below L3/L4/L6/L7) ----
+void applyTailMatrixOverlay(LightRgb leds[LED_TOTAL_COUNT], const LightMatrixOverlay& m) {
+  const LightRgb onCol = rgbFromHex(m.color);
+  const LightRgb offCol = rgbOf(0, 0, 0);
+  for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+    const char* rowStr = m.rows[r];
+    for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+      bool lit = (rowStr != nullptr && rowStr[c] == '1');
+      leds[rearXY(c, r)] = lit ? onCol : offCol;
+    }
+  }
+}
 
-// L1: Forza Drift chevrons (inner cols 3..14, yields outer 4 cols to turn signals)
-void applyDriftChevrons(float dt) {
+// ---- L1: Forza Drift Chevrons ----
+void applyDriftChevrons(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.chevron = advancePhase(gClk.chevron, dt, 1.0f);
   const int off = static_cast<int>(gClk.chevron * 9.0f) % 9;
-  const CRGB CHEV[3] = { CRGB(255, 130, 50), CRGB(255, 45, 12), CRGB(140, 8, 4) };
-
+  const LightRgb CHEV[3] = { rgbOf(255, 130, 50), rgbOf(255, 45, 12), rgbOf(140, 8, 4) };
   for (uint8_t r = 0; r < 4; r++) {
     const int slide = (r == 1 || r == 2) ? 0 : 1;
     const int colL  = 7 - off - slide;
@@ -515,18 +517,18 @@ void applyDriftChevrons(float dt) {
   }
 }
 
-// L2: Reverse lamps (inner windows col 4..6 & 11..13, row 1..2)
-void applyReverseLamps() {
-  const CRGB revCol(210, 240, 255);
+// ---- L2: Reverse Lamps ----
+void applyReverseLamps(LightRgb leds[LED_TOTAL_COUNT]) {
+  const LightRgb revCol = rgbOf(210, 240, 255);
   for (uint8_t r = 1; r <= 2; r++) {
-    for (uint8_t c = 4; c <= 6; c++)  leds[rearXY(c, r)] = revCol;
+    for (uint8_t c = 4; c <= 6; c++)   leds[rearXY(c, r)] = revCol;
     for (uint8_t c = 11; c <= 13; c++) leds[rearXY(c, r)] = revCol;
   }
 }
 
-// L3: Turn signals / hazard (outer 4 cols of rear + outer 4 of front)
-void applyAmberTurns(uint8_t turnSignal, bool hazard, float dt) {
-  gClk.turnBlink = advancePhase(gClk.turnBlink, dt, 1.56f); // ~320ms half-period
+// ---- L3: Turn Signals / Hazard ----
+void applyAmberTurns(LightRgb leds[LED_TOTAL_COUNT], uint8_t turnSignal, bool hazard, float dt) {
+  gClk.turnBlink = advancePhase(gClk.turnBlink, dt, 1.56f);
   gClk.turnFlow  = advancePhase(gClk.turnFlow, dt, 0.70f);
   const bool leftOn  = hazard || (turnSignal == 1);
   const bool rightOn = hazard || (turnSignal == 2);
@@ -539,11 +541,9 @@ void applyAmberTurns(uint8_t turnSignal, bool hazard, float dt) {
     const float u = wrapf(3.0f - static_cast<float>(i) - ph, 4.0f);
     lvl[i] = to8((0.30f + 0.70f * (1.0f - u / 4.0f)) * 255.0f);
   }
-  const CRGB amber(255, 138, 0);
-  const CRGB amberHot(255, 196, 70);
-
+  const LightRgb amber = rgbOf(255, 138, 0), amberHot = rgbOf(255, 196, 70);
   for (int i = 0; i < 4; i++) {
-    const CRGB c = mul1(mixf(amber, amberHot, (i == 0) ? 1.0f : 0.45f), lvl[i] / 255.0f);
+    const LightRgb c = mul1(mixf(amber, amberHot, (i == 0) ? 1.0f : 0.45f), lvl[i] / 255.0f);
     if (leftOn) {
       for (uint8_t r = 0; r < 4; r++) leds[rearXY(static_cast<uint8_t>(i), r)] = c;
       leds[idxFront(static_cast<uint8_t>(i))] = c;
@@ -555,12 +555,12 @@ void applyAmberTurns(uint8_t turnSignal, bool hazard, float dt) {
   }
 }
 
-// L4: Brake override (dynamically yields outer 4 cols to active L3 turn signals)
-void applyBrakeOverride(uint8_t turnSignal, bool hazard) {
+// ---- L4: Brake Override (yields outer 4 cols to active L3 turn/hazard) ----
+void applyBrakeOverride(LightRgb leds[LED_TOTAL_COUNT], uint8_t turnSignal, bool hazard) {
   const bool yieldL = hazard || (turnSignal == 1);
   const bool yieldR = hazard || (turnSignal == 2);
   for (uint8_t r = 0; r < 4; r++) {
-    const CRGB red = (r == 0) ? CRGB(255, 0, 0) : CRGB(215, 0, 0);
+    const LightRgb red = (r == 0) ? rgbOf(255, 0, 0) : rgbOf(215, 0, 0);
     for (uint8_t c = 0; c < 18; c++) {
       if (yieldL && c < 4) continue;
       if (yieldR && c >= 14) continue;
@@ -569,44 +569,44 @@ void applyBrakeOverride(uint8_t turnSignal, bool hazard) {
   }
 }
 
-// L6: Low-battery corner warning (hysteresis 10.2V / 10.6V, ignores USB bench 0V)
-void applyLowBatteryCorners(float dt) {
+// ---- L6: Low-Battery Corner Warning ----
+void applyLowBatteryCorners(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.lowBatBlink = advancePhase(gClk.lowBatBlink, dt, 1.20f);
   if (gClk.lowBatBlink >= 0.5f) return;
-  const CRGB warnRed(255, 20, 0);
+  const LightRgb warnRed = rgbOf(255, 20, 0);
   leds[idxFront(0)] = warnRed;  leds[idxFront(1)] = warnRed;
   leds[idxFront(14)] = warnRed; leds[idxFront(15)] = warnRed;
   leds[rearXY(0, 0)] = warnRed; leds[rearXY(0, 3)] = warnRed;
   leds[rearXY(17, 0)] = warnRed; leds[rearXY(17, 3)] = warnRed;
 }
 
-// L7: Fault latched / E-Stop absolute override (2.0 Hz full-car crisp red strobe)
-void applyFaultStrobe(float dt) {
+// ---- L7: Fault Latched / E-Stop Strobe ----
+void applyFaultStrobe(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.faultBlink = advancePhase(gClk.faultBlink, dt, 2.0f);
-  const CRGB out = (gClk.faultBlink < 0.40f) ? CRGB(255, 0, 0) : CRGB(18, 0, 0);
-  fill_solid(leds, LED_TOTAL_COUNT, out);
+  fillSolid(leds, (gClk.faultBlink < 0.40f) ? rgbOf(255, 0, 0) : rgbOf(18, 0, 0));
 }
 
 } // namespace
 
-void lightingInit() {
-  FastLED.addLeds<WS2812B, PIN_LED_DATA, GRB>(leds, LED_TOTAL_COUNT);
-  FastLED.setMaxPowerInVoltsAndMilliamps(5, LED_MAX_MA);
-  FastLED.setBrightness(180);
-  FastLED.clear(true);
+void lightingResetClock() {
+  gClk = LightingClockState{};
 }
 
-void lightingRenderFrame(const CarTelemetry& tel, uint8_t lightMode, uint8_t brightness,
-                         uint8_t turnSignal, uint32_t customRgb,
-                         uint8_t customPattern, uint8_t customSpeed) {
-  const uint32_t nowUs = micros();
-  float dt = (gClk.lastFrameUs == 0) ? 0.008f
-                                     : static_cast<float>(nowUs - gClk.lastFrameUs) * 1e-6f;
-  gClk.lastFrameUs = nowUs;
+uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
+                             const CarTelemetry& tel,
+                             float dtSec,
+                             uint8_t lightMode,
+                             uint8_t brightness,
+                             uint8_t turnSignal,
+                             uint32_t customRgb,
+                             uint8_t customPattern,
+                             uint8_t customSpeed,
+                             const LightMatrixOverlay* matrix) {
+  float dt = dtSec;
   if (dt <= 0.0f) dt = 0.001f;
   if (dt > 0.10f) dt = 0.10f;
 
-  // Low-battery hysteresis (ignore USB bench power where vbatV <= 1.0V)
+  // Low-battery hysteresis (ignores USB bench 0V)
   if (tel.vbatV > 1.0f) {
     if (!gClk.lowBatLatched && tel.vbatV < 10.2f) gClk.lowBatLatched = true;
     else if (gClk.lowBatLatched && tel.vbatV >= 10.6f) gClk.lowBatLatched = false;
@@ -614,46 +614,38 @@ void lightingRenderFrame(const CarTelemetry& tel, uint8_t lightMode, uint8_t bri
     gClk.lowBatLatched = false;
   }
 
-  auto mapPerceptual = [](uint8_t b) -> uint8_t {
-    if (b == 0) return 0;
-    const float x = static_cast<float>(b) / 255.0f;
-    const float y = 0.04f * x + 0.96f * x * x;
-    const int v = static_cast<int>(4.0f + 251.0f * y + 0.5f);
-    return static_cast<uint8_t>(v > 255 ? 255 : v);
-  };
-
-  // L7: Fault latched / E-Stop takes absolute priority over everything
+  // L7: Fault latched / E-Stop overrides all 120 LEDs
   if (tel.safetyState == STATE_FAULT_LATCHED) {
-    FastLED.setBrightness(mapPerceptual(brightness));
-    applyFaultStrobe(dt);
-    FastLED.show();
-    return;
+    applyFaultStrobe(outLeds, dt);
+    return mapPerceptualBrightness(brightness);
   }
 
-  // Power protection: cap base brightness on low battery, then apply perceptual curve
   uint8_t effBright = brightness;
   if (gClk.lowBatLatched && effBright > 100) effBright = 100;
-  FastLED.setBrightness(mapPerceptual(effBright));
 
-  // L0: Base effect (kept visible in LOCKED too so user can preview in Settings)
+  // L0: Base effect (kept visible in LOCKED for preview)
   switch (lightMode) {
-    case 0:  renderDomeBreath(tel, dt); break;
-    case 1:  renderStarTrail(tel, dt); break;
-    case 2:  renderNightFlame(dt); break;
-    case 3:  renderPoliceStrobe(dt); break;
-    case 4:  renderCustomEffect(dt, customRgb, customPattern, customSpeed); break;
-    case 5:  renderCyberPulse(tel, dt); break;
-    case 6:  renderAuroraWave(dt); break;
-    case 7:  renderTrackTelemetry(tel, dt); break;
-    default: renderDomeBreath(tel, dt); break;
+    case 0:  renderDomeBreath(outLeds, tel, dt); break;
+    case 1:  renderStarTrail(outLeds, tel, dt); break;
+    case 2:  renderNightFlame(outLeds, dt); break;
+    case 3:  renderPoliceStrobe(outLeds, dt); break;
+    case 4:  renderCustomEffect(outLeds, dt, customRgb, customPattern, customSpeed); break;
+    case 5:  renderCyberPulse(outLeds, tel, dt); break;
+    case 6:  renderAuroraWave(outLeds, dt); break;
+    case 7:  renderTrackTelemetry(outLeds, tel, dt); break;
+    default: renderDomeBreath(outLeds, tel, dt); break;
   }
 
-  // L5 Guard: When LOCKED, suppress motion-triggered overlays (L1/L2/L4)
-  // to avoid sensor zero-drift artifacts; only L3 turn/hazard & L6 low-bat apply.
+  // L0.5: v2.2 Tail 4x18 Pixel Sign (above L0, below L3/L4/L6/L7)
+  if (matrix != nullptr && matrix->enabled) {
+    applyTailMatrixOverlay(outLeds, *matrix);
+  }
+
+  // L5 Guard: LOCKED suppresses motion-triggered L1/L2/L4
   const bool motionAllowed = (tel.safetyState != STATE_LOCKED);
   const bool hazard = (turnSignal == 3);
 
-  // L2: Reverse lamp debounce (ARMED only, mean RPM < -20 for >= 100ms)
+  // L2: Reverse lamps debounce (ARMED only, mean RPM < -20 for >= 100ms)
   const float meanRpm = 0.25f * (tel.wheelRpm[0] + tel.wheelRpm[1] +
                                  tel.wheelRpm[2] + tel.wheelRpm[3]);
   if (motionAllowed && tel.safetyState == STATE_ARMED && meanRpm < -20.0f) {
@@ -665,26 +657,59 @@ void lightingRenderFrame(const CarTelemetry& tel, uint8_t lightMode, uint8_t bri
     gClk.reverseActive = false;
   }
 
-  // L1: Forza Drift Chevrons
+  // L1: Forza Drift Chevrons (skipped if matrix sign is enabled? No, L1 only in active Forza slip)
   const bool driftChevron = motionAllowed &&
                             (tel.activeProfile == PROFILE_DRIFT) &&
                             (tel.activeMode == MODE_DRIFT_FORZA) &&
                             ((fabsf(tel.yawRateDps) > 25.0f) || (fabsf(tel.slipEstDeg) > 8.0f));
-  if (driftChevron) applyDriftChevrons(dt);
+  if (driftChevron) applyDriftChevrons(outLeds, dt);
 
-  // L2: Reverse Lamps (higher than L1, lower than L4 brake)
-  if (gClk.reverseActive) applyReverseLamps();
+  // L2: Reverse Lamps
+  if (gClk.reverseActive) applyReverseLamps(outLeds);
 
-  // L4: Brake Override (yields outer 4 cols when L3 turn/hazard is active)
+  // L4: Brake Override (dynamically yields outer 4 cols to L3 turn/hazard)
   if (motionAllowed && tel.safetyState == STATE_SOFT_BRAKE) {
-    applyBrakeOverride(turnSignal, hazard);
+    applyBrakeOverride(outLeds, turnSignal, hazard);
   }
 
   // L3: Turn Signals / Hazard
-  applyAmberTurns(turnSignal, hazard, dt);
+  applyAmberTurns(outLeds, turnSignal, hazard, dt);
 
   // L6: Low-Battery Corner Warning
-  if (gClk.lowBatLatched) applyLowBatteryCorners(dt);
+  if (gClk.lowBatLatched) applyLowBatteryCorners(outLeds, dt);
 
+  return mapPerceptualBrightness(effBright);
+}
+
+#if defined(ARDUINO) || defined(ESP_PLATFORM)
+void lightingInit() {
+  FastLED.addLeds<WS2812B, PIN_LED_DATA, GRB>(gHwLeds, LED_TOTAL_COUNT);
+  FastLED.setMaxPowerInVoltsAndMilliamps(5, LED_MAX_MA);
+  FastLED.setBrightness(180);
+  FastLED.clear(true);
+}
+
+void lightingRenderFrame(const CarTelemetry& tel,
+                         uint8_t lightMode,
+                         uint8_t brightness,
+                         uint8_t turnSignal,
+                         uint32_t customRgb,
+                         uint8_t customPattern,
+                         uint8_t customSpeed,
+                         const LightMatrixOverlay* matrix) {
+  const uint32_t nowUs = micros();
+  float dt = (gClk.lastFrameUs == 0) ? 0.020f
+                                     : static_cast<float>(nowUs - gClk.lastFrameUs) * 1e-6f;
+  gClk.lastFrameUs = nowUs;
+
+  LightRgb frame[LED_TOTAL_COUNT];
+  const uint8_t mappedBright = lightingComputeFrame(
+      frame, tel, dt, lightMode, brightness, turnSignal, customRgb, customPattern, customSpeed, matrix);
+
+  for (uint16_t i = 0; i < LED_TOTAL_COUNT; i++) {
+    gHwLeds[i] = CRGB(frame[i].r, frame[i].g, frame[i].b);
+  }
+  FastLED.setBrightness(mappedBright);
   FastLED.show();
 }
+#endif

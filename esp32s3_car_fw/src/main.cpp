@@ -74,9 +74,11 @@ void taskControlCore1(void* pv) {
     gTel.safetyState   = snap.state;
     gTel.activeProfile = snap.profile;
     gTel.activeMode    = snap.mode;
-    gTel.activeGear    = snap.gear;
-    gTel.activePivot   = snap.pivot;
-    gTel.q1CmdOn       = q1On;
+    gTel.activeGear         = snap.gear;
+    gTel.activePivot        = snap.pivot;
+    gTel.torqueBiasFrontPct = snap.torqueBiasFrontPct;
+    gTel.activeMacroId      = snap.activeMacroId;
+    gTel.q1CmdOn            = q1On;
     gTel.vbatV         = vbat;
     gTel.currA         = curr;
     gTel.currSat       = currSat;
@@ -118,8 +120,15 @@ void taskLightingCore1(void* pv) {
     snap = gTel;
     portEXIT_CRITICAL(&gTelMux);
     NetRuntimeConfig ui = netGetUiConfig();
+    LightMatrixOverlay mat;
+    mat.enabled = ui.matrix.enabled;
+    mat.color   = ui.matrix.color;
+    for (uint8_t r = 0; r < MATRIX_ROWS; r++) mat.rows[r] = ui.matrix.rows[r];
+    portENTER_CRITICAL(&gTelMux);
+    gTel.matrixEnabled = ui.matrix.enabled;
+    portEXIT_CRITICAL(&gTelMux);
     lightingRenderFrame(snap, ui.lightMode, ui.lightBrightness, ui.turnSignal,
-                        ui.lightColor, ui.lightPattern, ui.lightSpeed);
+                        ui.lightColor, ui.lightPattern, ui.lightSpeed, &mat);
   }
 }
 
