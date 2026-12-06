@@ -362,11 +362,11 @@ private fun OtaUpdatePane(vm: CarViewModel) {
             selected = !profile.useLanSource,
             onClick = {
                 vm.updateSourceConfig(
-                    useLan = false,
-                    ghUrl = profile.ghManifestUrl,
-                    useMirror = profile.useMirror,
-                    mirrorPrefix = profile.mirrorPrefix,
-                    lanUrl = profile.lanManifestUrl
+                    false,
+                    profile.ghManifestUrl,
+                    profile.useMirror,
+                    profile.mirrorPrefix,
+                    profile.lanManifestUrl
                 )
             },
             modifier = Modifier.weight(1f)
@@ -376,11 +376,11 @@ private fun OtaUpdatePane(vm: CarViewModel) {
             selected = profile.useLanSource,
             onClick = {
                 vm.updateSourceConfig(
-                    useLan = true,
-                    ghUrl = profile.ghManifestUrl,
-                    useMirror = profile.useMirror,
-                    mirrorPrefix = profile.mirrorPrefix,
-                    lanUrl = profile.lanManifestUrl
+                    true,
+                    profile.ghManifestUrl,
+                    profile.useMirror,
+                    profile.mirrorPrefix,
+                    profile.lanManifestUrl
                 )
             },
             modifier = Modifier.weight(1f)
