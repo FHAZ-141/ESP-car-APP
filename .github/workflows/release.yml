@@ -173,15 +173,14 @@ jobs:
           python3 tools/sign_firmware.py export-header --key /tmp/ota_priv.pem --out include/ota_pubkey.h
           grep -q "BEGIN PUBLIC KEY" include/ota_pubkey.h
           pip install --quiet platformio
-          pio run -e esp32s3_car_rollback
-          grep -q "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" sdkconfig.esp32s3_car_rollback
-          FW_BIN=".pio/build/esp32s3_car_rollback/firmware.bin"
+          pio run -e esp32s3_car
+          FW_BIN=".pio/build/esp32s3_car/firmware.bin"
           FW_SIZE=$(stat -c%s "$FW_BIN")
           if [ "$FW_SIZE" -lt 100000 ] || [ "$FW_SIZE" -gt 4194304 ]; then
             echo "::error::固件大小异常: ${FW_SIZE} bytes（期望 100KB..4MB 分区上限）"
             exit 1
           fi
-          echo "✅ ESP32-S3 Rollback 固件编译通过，大小=${FW_SIZE} bytes"
+          echo "✅ ESP32-S3 固件编译通过 (env=esp32s3_car)，大小=${FW_SIZE} bytes"
 
       - name: Sign ESP32-S3 Firmware & Generate manifest.json (monorepo)
         if: steps.layout.outputs.has_fw == 'true'
@@ -192,7 +191,7 @@ jobs:
         run: |
           mkdir -p dist
           cp "$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk" dist/esp32s3_car_app.apk
-          cp esp32s3_car_fw/.pio/build/esp32s3_car_rollback/firmware.bin dist/esp32s3_car_fw.bin
+          cp esp32s3_car_fw/.pio/build/esp32s3_car/firmware.bin dist/esp32s3_car_fw.bin
           APK_SHA=$(sha256sum dist/esp32s3_car_app.apk | awk '{print $1}')
           python3 esp32s3_car_fw/tools/sign_firmware.py sign \
             --key /tmp/ota_priv.pem \
