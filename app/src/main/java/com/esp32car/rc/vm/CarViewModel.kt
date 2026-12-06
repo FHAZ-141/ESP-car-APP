@@ -152,7 +152,7 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var legacyDownloadedApk: File? = null
     @Volatile private var legacyOtaBusy = false
 
-    private val wsClient = WsTelemetryClient(
+    private val wsClient: WsTelemetryClient = WsTelemetryClient(
         onAuthOk = { sid, key ->
             udpClient.sessionId = sid
             udpClient.sessionKey = key
@@ -212,7 +212,7 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         }
     )
 
-    val gamepad = GamepadController(
+    val gamepad: GamepadController = GamepadController(
         onEstop = { triggerEstop() },
         onToggleMode = { cycleModeCompat() },
         onStepGear = { delta -> setGear(_driveConfig.value.gear + delta) },

@@ -134,7 +134,7 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
             SpatialSelectablePill(
                 text = name,
                 selected = cfg.lightMode == idx,
-                onClick = { vm.setLight(mode = idx, bright = cfg.lightBrightness, turn = cfg.turnSignal) }
+                onClick = { vm.setLight(mode = idx, brightness = cfg.lightBrightness, turn = cfg.turnSignal) }
             )
         }
     }
@@ -148,7 +148,7 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
             SpatialSelectablePill(
                 text = name,
                 selected = cfg.turnSignal == idx,
-                onClick = { vm.setLight(mode = cfg.lightMode, bright = cfg.lightBrightness, turn = idx) }
+                onClick = { vm.setLight(mode = cfg.lightMode, brightness = cfg.lightBrightness, turn = idx) }
             )
         }
     }
@@ -163,7 +163,7 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
     }
     Slider(
         value = cfg.lightBrightness.toFloat(),
-        onValueChange = { vm.setLight(mode = cfg.lightMode, bright = it.roundToInt(), turn = cfg.turnSignal) },
+        onValueChange = { vm.setLight(mode = cfg.lightMode, brightness = it.roundToInt(), turn = cfg.turnSignal) },
         valueRange = 0f..255f,
         colors = SliderDefaults.colors(
             thumbColor = palette.primaryAccent,
@@ -362,11 +362,11 @@ private fun OtaUpdatePane(vm: CarViewModel) {
             selected = !profile.useLanSource,
             onClick = {
                 vm.updateSourceConfig(
-                    useLanSource = false,
-                    ghManifestUrl = profile.ghManifestUrl,
-                    mirrorPrefix = profile.mirrorPrefix,
+                    useLan = false,
+                    ghUrl = profile.ghManifestUrl,
                     useMirror = profile.useMirror,
-                    lanManifestUrl = profile.lanManifestUrl
+                    mirrorPrefix = profile.mirrorPrefix,
+                    lanUrl = profile.lanManifestUrl
                 )
             },
             modifier = Modifier.weight(1f)
@@ -376,11 +376,11 @@ private fun OtaUpdatePane(vm: CarViewModel) {
             selected = profile.useLanSource,
             onClick = {
                 vm.updateSourceConfig(
-                    useLanSource = true,
-                    ghManifestUrl = profile.ghManifestUrl,
-                    mirrorPrefix = profile.mirrorPrefix,
+                    useLan = true,
+                    ghUrl = profile.ghManifestUrl,
                     useMirror = profile.useMirror,
-                    lanManifestUrl = profile.lanManifestUrl
+                    mirrorPrefix = profile.mirrorPrefix,
+                    lanUrl = profile.lanManifestUrl
                 )
             },
             modifier = Modifier.weight(1f)
