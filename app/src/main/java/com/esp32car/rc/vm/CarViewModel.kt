@@ -52,6 +52,7 @@ data class ConfigOtaState(
     val lightColorHex: String = "#00D4FF",
     val lightPattern: Int = 1, // 0=常亮, 1=呼吸, 2=流光跑马, 3=彩虹渐变
     val lightSpeed: Int = 5,   // 1..10
+    val autoSyncLightWithMode: Boolean = true,
     val fanDutyPct: Int = 0,
     val latestManifest: UpdateManifest? = null,
     val cachedFirmware: CachedFirmwareMeta? = null,
@@ -78,6 +79,7 @@ data class UiState(
     val lightColorHex: String = "#00D4FF",
     val lightPattern: Int = 1, // 0=常亮, 1=呼吸, 2=流光跑马, 3=彩虹渐变
     val lightSpeed: Int = 5,   // 1..10
+    val autoSyncLightWithMode: Boolean = true,
     val fanDutyPct: Int = 0,
     val useLanSource: Boolean = false,
     val githubManifestUrl: String = "",
@@ -172,6 +174,7 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             if (appInForeground) startUdp50HzLoop()
+            syncLightIfAuto()
         },
         onTelemetry = { tel ->
             _telemetry.value = tel
@@ -567,10 +570,13 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         }
         val typeName = if (p == 0) "麦轮" else "漂移"
         banner("已切换车型：$typeName（仅锁车状态允许）")
+        syncLightIfAuto()
     }
 
     fun setDriveMode(mode: Int) {
-        patchDrive { it.copy(mode = mode.coerceIn(1, 3)) }
+        val m = mode.coerceIn(1, 3)
+        patchDrive { it.copy(mode = m) }
+        syncLightIfAuto()
     }
 
     fun setGear(gear: Int) {
@@ -592,13 +598,35 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- 灯光 / 风扇 / 蜂鸣器 / 标定 -------------------------------------------
 
+    fun setAutoSyncLightWithMode(enabled: Boolean) {
+        patchConfigOta { it.copy(autoSyncLightWithMode = enabled) }
+        if (enabled) syncLightIfAuto()
+    }
+
+    private fun recommendedLightModeFor(profile: Int, mode: Int): Int = when {
+        profile == 0 -> 0
+        mode == 2 -> 1
+        else -> 2
+    }
+
+    private fun syncLightIfAuto() {
+        val coa = _configOta.value
+        if (!coa.autoSyncLightWithMode) return
+        val drv = _driveConfig.value
+        val rec = recommendedLightModeFor(drv.profile, drv.mode)
+        if (coa.lightMode != rec || wsClient.isConnected) {
+            setLight(mode = rec, disableAutoSync = false)
+        }
+    }
+
     fun setLight(
         mode: Int = _configOta.value.lightMode,
         brightness: Int = _configOta.value.lightBrightness,
         turn: Int = _configOta.value.turnSignal,
         color: String = _configOta.value.lightColorHex,
         pattern: Int = _configOta.value.lightPattern,
-        speed: Int = _configOta.value.lightSpeed
+        speed: Int = _configOta.value.lightSpeed,
+        disableAutoSync: Boolean = false
     ) {
         // v1.6.1：mode=0..4 / bright=0..255 / turn=0..3（0关闭、1左、2右、3双闪）/ color=#RRGGBB / pattern=0..3 / speed=1..10。
         val m = mode.coerceIn(0, 4)
@@ -619,7 +647,8 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
                 turnSignal = t,
                 lightColorHex = c,
                 lightPattern = pat,
-                lightSpeed = spd
+                lightSpeed = spd,
+                autoSyncLightWithMode = if (disableAutoSync) false else it.autoSyncLightWithMode
             )
         }
         wsClient.sendLight(m, bright, t, c, pat, spd)
