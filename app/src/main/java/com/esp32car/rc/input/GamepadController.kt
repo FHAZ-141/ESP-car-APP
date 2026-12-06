@@ -17,8 +17,10 @@ enum class GamepadBrand { XBOX, SWITCH_PRO, PLAYSTATION, GENERIC }
  * 物理 Bluetooth / USB 手柄映射器：
  *  - 自动识别 Xbox / Switch Pro（A/B 互换）/ PlayStation / 通用 HID；
  *  - 绑定主手柄 deviceId + descriptor，阻止第二只手柄抢权；
- *  - 麦轮：左摇杆平移(X/Y)，右摇杆水平(X=Z / RX)转向；
- *  - 漂移：左摇杆水平(X)转向，RT/LT 与右摇杆垂直 AXIS_RZ 取绝对值更大者做油门/倒车；
+ *  - 麦轮：左摇杆水平(X)左右平移，右摇杆水平(X=Z / RX)原地转向，RT 前进油门 / LT 倒退油门；
+ *  - 漂移·正常差速(mode=2)：左摇杆水平(X)转向，RT 前进油门 / LT 倒退油门；
+ *  - 漂移·Forza(mode=3)：左摇杆水平(X)转向，RT 油门 / LT 刹车；
+ *  - 所有模式下左摇杆垂直(Y)绝不控制油门/刹车；
  *  - AXIS_HAT_Y 边沿锁存，每次按下只步进一次 TSM ±10%；
  *  - 死手看门狗时间戳只由真实非零驾驶轴事件刷新，按键事件绝不续命；
  *  - 提供键盘驾驶辅助（W/S/A/D/Q/E/Space/Enter/Esc），仅在驾驶页无输入框焦点时由 UI 调用。
@@ -61,6 +63,9 @@ class GamepadController(
     @Volatile var profile: Int = 0 // 0=Mecanum, 1=Drift
         private set
 
+    @Volatile var driveMode: Int = 1 // 1=MecanumStd, 2=DriftNormal, 3=DriftForza
+        private set
+
     @Volatile var activeDeviceId: Int = -1
         private set
 
@@ -87,6 +92,13 @@ class GamepadController(
 
     fun setProfile(p: Int) {
         profile = p.coerceIn(0, 1)
+        driveMode = if (profile == 0) 1 else if (driveMode in 2..3) driveMode else 3
+        hatYLatch = HAT_NEUTRAL
+    }
+
+    fun setProfileAndMode(p: Int, m: Int) {
+        profile = p.coerceIn(0, 1)
+        driveMode = if (profile == 0) 1 else m.coerceIn(2, 3)
         hatYLatch = HAT_NEUTRAL
     }
 
@@ -168,28 +180,21 @@ class GamepadController(
         hatYLatch = hatDir
 
         if (profile == 0) {
-            // 麦轮：左摇杆平移（Y=前后，X=横移），右摇杆水平=原地自转；扳机优先于左 Y。
-            val longitudinal = if (rt > 0.05f || lt > 0.05f) rt - lt else -ly
-            val throttleVal = toMilli(longitudinal)
-            val brakeVal = toMilli(lt)
+            // 麦轮：左摇杆仅水平(X)控制左右平移（绝不用左 Y 控制油门），右摇杆水平=原地自转；
+            // RT = 前进油门，LT = 倒退油门，brake = 0。
+            val throttleVal = toMilli(rt - lt)
             val steerVal = toMilli(-rx)
             val strafeVal = toMilli(lx)
-            emitAxes(event.deviceId, throttleVal, brakeVal, steerVal, strafeVal)
+            emitAxes(event.deviceId, throttleVal, 0, steerVal, strafeVal)
         } else {
-            // 漂移：左摇杆水平=线性转向。
+            // 漂移：左摇杆仅水平(X)控制左右转向（绝不用左 Y 控制油门）。
             val steerVal = toMilli(-lx)
-            // 纵向：RT/LT 扳机与右摇杆垂直 AXIS_RZ 共存，取绝对值更大者。
-            // triggerCmd > 0 => 前进油门；< 0 => 刹车（LT）。
-            // stickCmd  > 0 => 前进油门；< 0 => 倒车（负 throttle）。
-            val triggerCmd = rt - lt
-            var stickCmd = -rz // 摇杆上推为 -1 => 前进
-            if (abs(stickCmd) < 0.05f && abs(ly) > 0.15f) stickCmd = -ly // 无 RZ 的老设备回退
-            if (abs(triggerCmd) >= abs(stickCmd)) {
-                val throttleVal = if (triggerCmd > 0f) toMilli(triggerCmd) else 0
-                val brakeVal = if (triggerCmd < 0f) toMilli(-triggerCmd) else 0
-                emitAxes(event.deviceId, throttleVal, brakeVal, steerVal, 0)
+            if (driveMode == 2) {
+                // 普通漂移（正常差速）：RT = 前进油门，LT = 倒退油门，brake = 0。
+                emitAxes(event.deviceId, toMilli(rt - lt), 0, steerVal, 0)
             } else {
-                emitAxes(event.deviceId, toMilli(stickCmd), 0, steerVal, 0)
+                // Forza 漂移：RT = 油门，LT = 刹车。
+                emitAxes(event.deviceId, toMilli(rt), toMilli(lt), steerVal, 0)
             }
         }
         return true

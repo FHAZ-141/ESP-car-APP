@@ -32,6 +32,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -122,30 +124,109 @@ fun SpatialControlPanel(
 private fun LightFanBuzzerPane(vm: CarViewModel) {
     val palette = LocalSpatialPalette.current
     val cfg by vm.configOta.collectAsState()
+    val drive by vm.driveConfig.collectAsState()
+    val vpnActive by vm.vpnActive.collectAsState()
 
-    val lightModes = listOf("0 穹光呼吸", "1 星轨流光", "2 夜雨烈焰", "3 警灯双闪", "4 自定义")
+    val lightModes = listOf(
+        "0 穹光呼吸",
+        "1 星轨流光",
+        "2 夜雨烈焰",
+        "3 警灯双闪",
+        "4 自定义",
+        "5 赛博脉冲",
+        "6 极光波浪",
+        "7 赛道遥测"
+    )
     val turnModes = listOf("关闭", "左转流水", "右转流水", "应急双闪")
+    val brightPresets = listOf("15%" to 38, "45%" to 115, "75%" to 191, "100%" to 255)
     val fanPresets = listOf(0, 35, 60, 100)
 
-    SectionHeader("WS2812B 120 颗空间灯效")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    var sliderBright by remember(cfg.lightBrightness) { mutableIntStateOf(cfg.lightBrightness) }
+    var lastBrightSendMs by remember { mutableLongStateOf(0L) }
+
+    // 1) 模式联动与状态映射卡片
+    SectionHeader("模式联动与状态叠层")
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(
+                1.dp,
+                if (cfg.autoSyncLightWithMode) palette.armedGreen.copy(alpha = 0.45f)
+                else Color.White.copy(alpha = 0.14f),
+                RoundedCornerShape(14.dp)
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (cfg.autoSyncLightWithMode) "模式联动已开启（手柄 Y 键 / UI 切换同步）"
+                    else "当前为手动灯效（切换驾驶模式不改灯）",
+                    style = SpatialTypography.pillTitle,
+                    color = if (cfg.autoSyncLightWithMode) palette.armedGreen else palette.textSecondary
+                )
+                val activeDesc = when {
+                    drive.profile == 0 && drive.headless -> "当前：麦轮无头 → 5 赛博脉冲"
+                    drive.profile == 0 -> "当前：麦轮有头 → 0 穹光呼吸"
+                    drive.mode == 2 -> "当前：正常差速 → 1 星轨流光"
+                    else -> "当前：Forza 甩尾 → 2 夜雨烈焰"
+                }
+                Text(
+                    text = activeDesc,
+                    style = SpatialTypography.telemetryCompact,
+                    color = palette.primaryAccent
+                )
+            }
+            SpatialSelectablePill(
+                text = if (cfg.autoSyncLightWithMode) "联动:开" else "联动:关",
+                selected = cfg.autoSyncLightWithMode,
+                onClick = { vm.setAutoSyncLightWithMode(!cfg.autoSyncLightWithMode) }
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "麦轮有头→穹光",
+                "麦轮无头→赛博",
+                "正常差速→星轨",
+                "Forza→烈焰"
+            ).forEach { tag ->
+                Text(
+                    text = tag,
+                    style = SpatialTypography.telemetryCompact,
+                    color = palette.textSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
         Text(
-            text = if (cfg.autoSyncLightWithMode) "随模式联动：麦轮→穹光 / 差速→星轨 / 漂移→烈焰"
-            else "当前为手动灯效（已关闭随驾驶模式自动联动）",
+            text = "叠层优先级：故障红闪 > 欠压四角 > 刹车红尾(避让转向) > 转向琥珀 > 倒车冰白 > 甩尾箭头",
             style = SpatialTypography.telemetryCompact,
-            color = if (cfg.autoSyncLightWithMode) palette.armedGreen else palette.textSecondary,
-            modifier = Modifier.weight(1f)
+            color = palette.textSecondary
         )
-        SpatialSelectablePill(
-            text = if (cfg.autoSyncLightWithMode) "联动:开" else "联动:关",
-            selected = cfg.autoSyncLightWithMode,
-            onClick = { vm.setAutoSyncLightWithMode(!cfg.autoSyncLightWithMode) }
-        )
+        if (vpnActive) {
+            Text(
+                text = "⚠ 检测到系统 VPN 运行中：控车已绑定小车 Wi-Fi；若无外网请开启系统双通道或临时关闭 VPN",
+                style = SpatialTypography.telemetryCompact,
+                color = palette.warningAmber
+            )
+        }
     }
+
+    // 2) 基础灯效模式选择 (0..7)
+    SectionHeader("WS2812B 120 颗空间灯效 (8 套)")
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -170,39 +251,82 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
         )
     }
 
-    SectionHeader("转向与应急灯语")
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    // 3) 转向与亮度分组卡片
+    SectionHeader("转向灯语与亮度控制")
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        turnModes.forEachIndexed { idx, name ->
-            SpatialSelectablePill(
-                text = name,
-                selected = cfg.turnSignal == idx,
-                onClick = { vm.setLight(mode = cfg.lightMode, brightness = cfg.lightBrightness, turn = idx) }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            turnModes.forEachIndexed { idx, name ->
+                SpatialSelectablePill(
+                    text = name,
+                    selected = cfg.turnSignal == idx,
+                    onClick = { vm.setLight(mode = cfg.lightMode, brightness = sliderBright, turn = idx) }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("灯带亮度（感知曲线）", style = SpatialTypography.pillTitle, color = palette.textSecondary)
+            Text(
+                "$sliderBright / 255 (${(sliderBright * 100f / 255f).roundToInt()}%)",
+                style = SpatialTypography.telemetryCompact,
+                color = palette.primaryAccent
             )
         }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text("灯带亮度", style = SpatialTypography.pillTitle, color = palette.textSecondary)
-        Text("${cfg.lightBrightness} / 255", style = SpatialTypography.telemetryCompact, color = palette.primaryAccent)
-    }
-    Slider(
-        value = cfg.lightBrightness.toFloat(),
-        onValueChange = { vm.setLight(mode = cfg.lightMode, brightness = it.roundToInt(), turn = cfg.turnSignal) },
-        valueRange = 0f..255f,
-        colors = SliderDefaults.colors(
-            thumbColor = palette.primaryAccent,
-            activeTrackColor = palette.primaryAccent,
-            inactiveTrackColor = Color.White.copy(alpha = 0.14f)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            brightPresets.forEach { (label, valByte) ->
+                SpatialSelectablePill(
+                    text = label,
+                    selected = kotlin.math.abs(sliderBright - valByte) <= 6,
+                    onClick = {
+                        sliderBright = valByte
+                        vm.setLight(mode = cfg.lightMode, brightness = valByte, turn = cfg.turnSignal)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Slider(
+            value = sliderBright.toFloat(),
+            onValueChange = { raw ->
+                val v = raw.roundToInt().coerceIn(0, 255)
+                sliderBright = v
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastBrightSendMs >= 60L) {
+                    lastBrightSendMs = now
+                    vm.setLight(mode = cfg.lightMode, brightness = v, turn = cfg.turnSignal)
+                }
+            },
+            onValueChangeFinished = {
+                vm.setLight(mode = cfg.lightMode, brightness = sliderBright, turn = cfg.turnSignal)
+            },
+            valueRange = 0f..255f,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.primaryAccent,
+                activeTrackColor = palette.primaryAccent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.14f)
+            )
         )
-    )
+    }
 
+    // 4) 散热风扇与蜂鸣器
     SectionHeader("3010 散热风扇 · 手动 50Hz 软 PWM（无温控/无测速）")
     Row(
         modifier = Modifier.fillMaxWidth(),

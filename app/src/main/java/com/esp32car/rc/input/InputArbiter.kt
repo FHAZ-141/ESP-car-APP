@@ -164,6 +164,13 @@ class InputArbiter {
     // 看门狗
     // ------------------------------------------------------------------
 
+    /** 当主手柄仍物理在线时由 50Hz 循环周期性续命，防止稳住油门/方向超过 2.5s 被误判死手。 */
+    fun refreshGamepadWatchdog(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        if (sourceRef.get() == ActiveInputSource.GAMEPAD && axesRef.get().hasDrive()) {
+            lastDriveAxisElapsedMsRef.set(nowElapsedMs)
+        }
+    }
+
     /**
      * 死手看门狗判定。
      * 仅当「存在非零驾驶轴输入」且超过安全时限未刷新时才判定过期；

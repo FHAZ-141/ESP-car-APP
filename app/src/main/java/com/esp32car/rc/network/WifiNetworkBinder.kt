@@ -11,6 +11,7 @@ import android.os.Build
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import javax.net.SocketFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +60,9 @@ class WifiNetworkBinder(
 
     private val _carNetworkAvailable = MutableStateFlow(false)
     val carNetworkAvailable: StateFlow<Boolean> = _carNetworkAvailable.asStateFlow()
+
+    private val _vpnActive = MutableStateFlow(false)
+    val vpnActive: StateFlow<Boolean> = _vpnActive.asStateFlow()
 
     private var wifiCallbackRegistered = false
     private var fallbackCallbackRegistered = false
@@ -112,9 +116,14 @@ class WifiNetworkBinder(
         val networks = runCatching { cm.allNetworks }.getOrDefault(emptyArray())
         var subnetMatch: Network? = null
         var unvalidatedWifi: Network? = null
+        var vpnDetected = false
 
         for (n in networks) {
             val caps = runCatching { cm.getNetworkCapabilities(n) }.getOrNull() ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                vpnDetected = true
+                continue
+            }
             if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
 
             val lp = runCatching { cm.getLinkProperties(n) }.getOrNull()
@@ -131,8 +140,10 @@ class WifiNetworkBinder(
         }
 
         val found = subnetMatch ?: unvalidatedWifi
+        val localIfaceHit = found != null || hasLocalCarInterface()
         carNetwork = found
-        _carNetworkAvailable.value = found != null
+        _carNetworkAvailable.value = localIfaceHit
+        _vpnActive.value = vpnDetected
 
         // 未命中时按需注册专用监听；命中后释放，避免长期持有无用的 callback。
         if (found == null) registerFallbackCallback() else unregisterFallbackCallback()
@@ -170,9 +181,15 @@ class WifiNetworkBinder(
         knownLp: LinkProperties?
     ) {
         val caps = knownCaps ?: runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
-        if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-            refresh()
-            return
+        if (caps != null) {
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                _vpnActive.value = true
+                return
+            }
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                refresh()
+                return
+            }
         }
         val lp = knownLp ?: runCatching { cm.getLinkProperties(network) }.getOrNull()
         val isSubnet = lp != null && isCarSubnetLink(lp)
@@ -182,7 +199,9 @@ class WifiNetworkBinder(
             _carNetworkAvailable.value = true
             return
         }
-        refresh()
+        if (caps != null || lp != null) {
+            refresh()
+        }
     }
 
     @Synchronized
@@ -197,12 +216,10 @@ class WifiNetworkBinder(
     @Synchronized
     private fun registerWifiCallback() {
         if (wifiCallbackRegistered) return
-        val builder = NetworkRequest.Builder()
+        val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        }
-        val request = builder.build()
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
         runCatching {
             cm.registerNetworkCallback(request, wifiCallback)
             wifiCallbackRegistered = true
@@ -212,23 +229,28 @@ class WifiNetworkBinder(
     @Synchronized
     private fun registerFallbackCallback() {
         if (fallbackCallbackRegistered) return
-        // removeCapability 自 API 31 提供（minSdk 26 需保护性降级）。
-        val request = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-        } else {
-            // 低版本退化为 Wi-Fi Transport 过滤，仍由 refresh() 按网段 / VALIDATED 筛选。
-            NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .build()
-        }
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
         runCatching {
             cm.registerNetworkCallback(request, fallbackCallback)
             fallbackCallbackRegistered = true
         }
     }
+
+    private fun hasLocalCarInterface(): Boolean = runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching false
+        while (ifaces.hasMoreElements()) {
+            val iface = ifaces.nextElement()
+            if (!iface.isUp || iface.isLoopback) continue
+            val addrs = iface.inetAddresses
+            while (addrs.hasMoreElements()) {
+                if (isCarSubnetAddress(addrs.nextElement())) return@runCatching true
+            }
+        }
+        false
+    }.getOrDefault(false)
 
     @Synchronized
     private fun unregisterWifiCallback() {

@@ -133,6 +133,7 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 方案 A：仅车端控车通道做 Socket 级绑定；外网更新通道始终走默认路由。 */
     private val wifiNetwork = WifiNetworkBinder(app)
+    val vpnActive: StateFlow<Boolean> = wifiNetwork.vpnActive
     private val udpClient = UdpDriveClient(wifiNetwork = wifiNetwork)
     private val otaUploader = CarOtaUploader(wifiNetwork.carSocketFactory())
     private val updateManager = AppUpdateManager(app)
@@ -558,13 +559,14 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val p = profile.coerceIn(0, 1)
-        gamepad.setProfile(p)
+        val defaultMode = if (p == 0) 1 else 3
+        gamepad.setProfileAndMode(p, defaultMode)
         arbiter.resetAll()
         syncActiveInputSource()
         patchDrive {
             it.copy(
                 profile = p,
-                mode = if (p == 0) 1 else 3,
+                mode = defaultMode,
                 throttle = 0, brake = 0, steer = 0, strafe = 0
             )
         }
@@ -576,6 +578,7 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
     fun setDriveMode(mode: Int) {
         val m = mode.coerceIn(1, 3)
         patchDrive { it.copy(mode = m) }
+        gamepad.setProfileAndMode(_driveConfig.value.profile, m)
         syncLightIfAuto()
     }
 
@@ -603,7 +606,8 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         if (enabled) syncLightIfAuto()
     }
 
-    private fun recommendedLightModeFor(profile: Int, mode: Int): Int = when {
+    private fun recommendedLightModeFor(profile: Int, mode: Int, headless: Boolean): Int = when {
+        profile == 0 && headless -> 5
         profile == 0 -> 0
         mode == 2 -> 1
         else -> 2
@@ -613,7 +617,7 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         val coa = _configOta.value
         if (!coa.autoSyncLightWithMode) return
         val drv = _driveConfig.value
-        val rec = recommendedLightModeFor(drv.profile, drv.mode)
+        val rec = recommendedLightModeFor(drv.profile, drv.mode, drv.headless)
         if (coa.lightMode != rec || wsClient.isConnected) {
             setLight(mode = rec, disableAutoSync = false)
         }
@@ -628,8 +632,8 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         speed: Int = _configOta.value.lightSpeed,
         disableAutoSync: Boolean = false
     ) {
-        // v1.6.1：mode=0..4 / bright=0..255 / turn=0..3（0关闭、1左、2右、3双闪）/ color=#RRGGBB / pattern=0..3 / speed=1..10。
-        val m = mode.coerceIn(0, 4)
+        // v3.0：mode=0..7 / bright=0..255 / turn=0..3（0关闭、1左、2右、3双闪）/ color=#RRGGBB / pattern=0..3 / speed=1..10。
+        val m = mode.coerceIn(0, 7)
         val bright = brightness.coerceIn(0, 255)
         val t = turn.coerceIn(0, 3)
         val hexBody = color.trim().removePrefix("#").uppercase()
@@ -991,20 +995,39 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         if (!appInForeground) return
         udpLoopJob?.cancel()
         udpLoopJob = viewModelScope.launch(Dispatchers.IO) {
+            var gamepadCheckDiv = 0
             while (isActive && appInForeground) {
                 val cfg = _driveConfig.value
                 val now = SystemClock.elapsedRealtime()
                 val source = arbiter.activeSource
                 // 无锁读取轴量：不分配任何 Compose 状态。
                 val axes = arbiter.currentAxes
+                var gamepadLost = false
+                if (source == ActiveInputSource.GAMEPAD && axes.hasDrive()) {
+                    if (gamepadCheckDiv == 0) {
+                        if (gamepad.isActiveDeviceStillConnected()) {
+                            arbiter.refreshGamepadWatchdog(now)
+                        } else {
+                            gamepadLost = true
+                        }
+                    }
+                    gamepadCheckDiv = (gamepadCheckDiv + 1) % 20 // 每 400ms 复核一次物理手柄在线状态
+                } else {
+                    gamepadCheckDiv = 0
+                }
                 val expired = arbiter.isWatchdogExpired(now)
-                // 仅当存在「非零驾驶轴」且超过安全时限未刷新时才触发死手保护；正常松手全零待机绝不撤租约。
-                val staleActive = axes.hasDrive() &&
+                // 仅当存在「非零驾驶轴」且超过安全时限未刷新（或手柄失联）时才触发死手保护；正常松手全零待机绝不撤租约。
+                val staleActive = gamepadLost || (axes.hasDrive() &&
                     source != ActiveInputSource.NONE &&
                     arbiter.lastDriveAxisElapsedMs > 0L &&
-                    expired
+                    expired)
                 if (staleActive) {
-                    dropLease("死手保护：${source} 非零输入超时未刷新，已归零并撤销控制租约")
+                    val reason = if (gamepadLost) {
+                        "物理手柄已失联：已归零并撤销控制租约"
+                    } else {
+                        "死手保护：${source} 非零输入超时未刷新，已归零并撤销控制租约"
+                    }
+                    dropLease(reason)
                 }
                 val safeAxes = if (staleActive) DriveAxes() else axes
                 udpClient.sendFrame(
@@ -1051,7 +1074,15 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- 旧版 UI 兼容入口（T6 新 UI 不需要）------------------------------------
 
-    fun updateDrive(transform: (DriveInputState) -> DriveInputState) = patchDrive(transform)
+    fun updateDrive(transform: (DriveInputState) -> DriveInputState) {
+        val before = _driveConfig.value
+        patchDrive(transform)
+        val after = _driveConfig.value
+        if (before.mode != after.mode || before.headless != after.headless || before.profile != after.profile) {
+            gamepad.setProfileAndMode(after.profile, after.mode)
+            syncLightIfAuto()
+        }
+    }
 
     /** @deprecated 使用 [onAppForegrounded] / [onAppBackgrounded]。 */
     fun onAppForegroundChanged(inForeground: Boolean) {
@@ -1067,10 +1098,17 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
     private fun cycleModeCompat() {
         val cur = _driveConfig.value
         if (cur.profile == 0) {
-            patchDrive { it.copy(headless = !it.headless) }
+            val nextHeadless = !cur.headless
+            patchDrive { it.copy(headless = nextHeadless) }
+            gamepad.setProfileAndMode(0, 1)
+            banner(if (nextHeadless) "已切换麦轮模式：无头模式" else "已切换麦轮模式：标准有头")
         } else {
-            patchDrive { it.copy(mode = if (it.mode == 2) 3 else 2) }
+            val nextMode = if (cur.mode == 2) 3 else 2
+            patchDrive { it.copy(mode = nextMode) }
+            gamepad.setProfileAndMode(1, nextMode)
+            banner(if (nextMode == 3) "已切换漂移模式：Forza 甩尾" else "已切换漂移模式：正常差速")
         }
+        syncLightIfAuto()
     }
 
     /** @deprecated 使用 [setGear]。 */
