@@ -614,12 +614,17 @@ void lightingRenderFrame(const CarTelemetry& tel, uint8_t lightMode, uint8_t bri
     gClk.lowBatLatched = false;
   }
 
+  auto mapPerceptual = [](uint8_t b) -> uint8_t {
+    if (b == 0) return 0;
+    const float x = static_cast<float>(b) / 255.0f;
+    const float y = 0.04f * x + 0.96f * x * x;
+    const int v = static_cast<int>(4.0f + 251.0f * y + 0.5f);
+    return static_cast<uint8_t>(v > 255 ? 255 : v);
+  };
+
   // L7: Fault latched / E-Stop takes absolute priority over everything
   if (tel.safetyState == STATE_FAULT_LATCHED) {
-    const uint8_t faultBright = (brightness == 0)
-        ? 0
-        : static_cast<uint8_t>(4.0f + 251.0f * powf(brightness / 255.0f, 1.75f) + 0.5f);
-    FastLED.setBrightness(faultBright);
+    FastLED.setBrightness(mapPerceptual(brightness));
     applyFaultStrobe(dt);
     FastLED.show();
     return;
@@ -628,10 +633,7 @@ void lightingRenderFrame(const CarTelemetry& tel, uint8_t lightMode, uint8_t bri
   // Power protection: cap base brightness on low battery, then apply perceptual curve
   uint8_t effBright = brightness;
   if (gClk.lowBatLatched && effBright > 100) effBright = 100;
-  const uint8_t percBright = (effBright == 0)
-      ? 0
-      : static_cast<uint8_t>(4.0f + 251.0f * powf(effBright / 255.0f, 1.75f) + 0.5f);
-  FastLED.setBrightness(percBright);
+  FastLED.setBrightness(mapPerceptual(effBright));
 
   // L0: Base effect (kept visible in LOCKED too so user can preview in Settings)
   switch (lightMode) {

@@ -208,8 +208,8 @@ def main():
     R.check("panel", "valueRange = 0f..255f" in panel, "亮度滑块值域 0..255 与协议字节一致")
     R.check("ws", '.put("bright", bright.coerceIn(0, 255))' in ws, "WS 亮度字节限幅 0..255")
     eng = read(P["lighting"])
-    R.check("fw", "4.0f + 251.0f * powf(effBright / 255.0f, 1.75f)" in eng,
-            "车端感知曲线 4+251*(b/255)^1.75 与 0..255 字节输入对应")
+    R.check("fw", "0.04f * x + 0.96f * x * x" in eng and "4.0f + 251.0f * y" in eng,
+            "车端感知曲线 4+251*(0.04x+0.96x^2) 与 0..255 字节输入对应")
 
     # ---------- 3. WifiNetworkBinder ----------
     wifi = read(P["wifi"])
