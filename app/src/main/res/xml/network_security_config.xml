@@ -28,8 +28,8 @@
 
     <!-- 车端 AP 网关与本机回环：显式放行 HTTP（WebSocket 控制 / OTA 上传） -->
     <domain-config cleartextTrafficPermitted="true">
-        <domain>192.168.4.1</domain>
-        <domain>localhost</domain>
-        <domain>127.0.0.1</domain>
+        <domain includeSubdomains="false">192.168.4.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
     </domain-config>
 </network-security-config>
