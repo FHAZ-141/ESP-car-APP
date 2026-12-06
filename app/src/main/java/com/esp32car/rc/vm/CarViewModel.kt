@@ -138,6 +138,8 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
     val arbiter = InputArbiter()
 
     @Volatile private var appInForeground = true
+    @Volatile private var userDisconnected = false
+    @Volatile private var autoConnectSuppressedByAuth = false
     private val pendingOtaPush = AtomicBoolean(false)
 
     private var udpLoopJob: Job? = null
@@ -145,6 +147,7 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
     private var unlockPulseJob: Job? = null
     private var handbrakePulseJob: Job? = null
     private var otaTimeoutJob: Job? = null
+    private var autoConnectJob: Job? = null
 
     private val historyLock = Any()
     private val currentSamples = ArrayDeque<Float>()
@@ -196,6 +199,10 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         },
         onStatusMsg = { msg -> banner(msg) },
         onAuthError = { reason, raw ->
+            if (reason == AuthErrorReason.BAD_PIN || reason == AuthErrorReason.LOCKED_OUT) {
+                autoConnectSuppressedByAuth = true
+                autoConnectJob?.cancel()
+            }
             if (reason == AuthErrorReason.SESSION_BUSY) {
                 _configOta.update {
                     it.copy(sessionBusyReason = "车辆会话已被其它客户端占用（${raw.ifBlank { reason.name }}）")
@@ -254,6 +261,13 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             wifiNetwork.carNetworkAvailable.collect { bound ->
                 patchConfigOta { it.copy(carNetworkBound = bound) }
+                if (!bound) {
+                    // 热点断开后复位手动断开标记，待下次热点重连时可自动连接。
+                    userDisconnected = false
+                    autoConnectJob?.cancel()
+                } else {
+                    scheduleAutoConnectIfReady(bound = true)
+                }
             }
         }
 
@@ -297,13 +311,17 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         pin: String = _configOta.value.activeProfile.pin,
         force: Boolean = false
     ) {
+        userDisconnected = false
+        autoConnectSuppressedByAuth = false
+        autoConnectJob?.cancel()
+        val effectivePin = pin.ifBlank { WsTelemetryClient.DEFAULT_PIN }
         wifiNetwork.setCarIp(ip)
         wifiNetwork.refresh()
         // UdpDriveClient 内部在新建 DatagramSocket 后立即调用 wifiNetwork.bindUdpSocket。
         udpClient.open(ip, 4210)
         otaUploader.updateCarSocketFactory(wifiNetwork.carSocketFactory())
 
-        val saved = _configOta.value.activeProfile.copy(carIp = ip, pin = pin)
+        val saved = _configOta.value.activeProfile.copy(carIp = ip, pin = effectivePin)
         profileRepo.setSelectedProfile(saved)
         _configOta.update {
             it.copy(
@@ -319,16 +337,40 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             banner("已绑定车端 Wi-Fi，正在连接 ws://$ip:${WsTelemetryClient.WS_PORT} ...")
         }
-        wsClient.connect(ip, pin, force, carFactory)
+        wsClient.connect(ip, effectivePin, force, carFactory)
+    }
+
+    private fun scheduleAutoConnectIfReady(bound: Boolean = wifiNetwork.carNetworkAvailable.value) {
+        if (!bound || !appInForeground || wsClient.isConnected || _telemetry.value.connected ||
+            userDisconnected || autoConnectSuppressedByAuth || _configOta.value.sessionBusyReason != null
+        ) {
+            return
+        }
+        autoConnectJob?.cancel()
+        autoConnectJob = viewModelScope.launch {
+            delay(400L)
+            if (!wifiNetwork.carNetworkAvailable.value || !appInForeground || wsClient.isConnected ||
+                _telemetry.value.connected || userDisconnected || autoConnectSuppressedByAuth ||
+                _configOta.value.sessionBusyReason != null
+            ) {
+                return@launch
+            }
+            val p = _configOta.value.activeProfile
+            val effectivePin = p.pin.ifBlank { WsTelemetryClient.DEFAULT_PIN }
+            connectCar(ip = p.carIp, pin = effectivePin)
+        }
     }
 
     fun disconnectCar() {
+        userDisconnected = true
+        autoConnectJob?.cancel()
         udpLoopJob?.cancel()
         udpLoopJob = null
         backgroundZeroJob?.cancel()
         unlockPulseJob?.cancel()
         handbrakePulseJob?.cancel()
         otaTimeoutJob?.cancel()
+        autoConnectJob?.cancel()
         pendingOtaPush.set(false)
         udpClient.close()
         wsClient.disconnect()
@@ -742,6 +784,10 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 申请一次性 OTA Token；15 秒内未收到 Token 则复位为 FAILED。 */
     fun startCarWirelessOta() {
+        if (!_telemetry.value.connected || !wsClient.isConnected) {
+            patchConfigOta { it.copy(updateStatus = "请先连入小车并完成 PIN 认证后再刷写") }
+            return
+        }
         val st = _configOta.value
         if (st.cachedFirmware == null) {
             patchConfigOta { it.copy(updateStatus = "本地无缓存固件，请先在有网 / 局域网下缓存固件") }
@@ -876,9 +922,11 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
     fun onAppForegrounded() {
         val wasBackground = !appInForeground
         appInForeground = true
+        if (wasBackground) userDisconnected = false
         wifiNetwork.refresh()
         if (wsClient.isConnected && udpClient.isOpen) startUdp50HzLoop()
         if (wasBackground) banner("已回到前台：控制租约未自动恢复，请确认零位后手动解锁")
+        scheduleAutoConnectIfReady()
     }
 
     /** InputManager.InputDeviceListener：手柄移除后立即撤租约。 */
@@ -950,6 +998,7 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         unlockPulseJob?.cancel()
         handbrakePulseJob?.cancel()
         otaTimeoutJob?.cancel()
+        autoConnectJob?.cancel()
         pendingOtaPush.set(false)
         udpClient.close()
         wsClient.disconnect()

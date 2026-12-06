@@ -615,6 +615,7 @@ private fun CalibrationDiagPane(vm: CarViewModel) {
 @Composable
 private fun OtaUpdatePane(vm: CarViewModel) {
     val palette = LocalSpatialPalette.current
+    val tel by vm.telemetry.collectAsState()
     val cfg by vm.configOta.collectAsState()
     val progress by vm.transferProgress.collectAsState()
     val profile = cfg.activeProfile
@@ -696,7 +697,8 @@ private fun OtaUpdatePane(vm: CarViewModel) {
         ) { Text("1. 缓存固件", fontSize = 12.sp, color = palette.textPrimary) }
         Button(
             onClick = { vm.startCarWirelessOta() },
-            enabled = cfg.cachedFirmware != null,
+            enabled = cfg.cachedFirmware != null && tel.connected &&
+                (tel.state == SafetyState.LOCKED || tel.state == SafetyState.FAULT_LATCHED),
             colors = ButtonDefaults.buttonColors(containerColor = palette.secondaryAccent, contentColor = Color(0xFF060A12)),
             modifier = Modifier.weight(1f)
         ) { Text("2. 无线刷写", fontSize = 12.sp) }

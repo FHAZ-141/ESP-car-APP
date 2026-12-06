@@ -12,8 +12,8 @@ android {
         applicationId = "com.esp32car.rc"
         minSdk = 26
         targetSdk = 35
-        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 21
-        versionName = System.getenv("APP_VERSION_NAME") ?: "2.1.0"
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 22
+        versionName = System.getenv("APP_VERSION_NAME") ?: "2.1.1"
     }
 
     signingConfigs {
