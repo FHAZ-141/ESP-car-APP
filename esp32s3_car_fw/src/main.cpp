@@ -107,11 +107,12 @@ void taskControlCore1(void* pv) {
   }
 }
 
-// Core 0: 120 FPS Target Lighting Engine
-void taskLightingCore0(void* pv) {
+// Core 1: 50 FPS Lighting Engine (same core as lightingInit() & away from Core 0 Wi-Fi ISRs)
+void taskLightingCore1(void* pv) {
+  lightingInit();
   TickType_t lastWake = xTaskGetTickCount();
   for (;;) {
-    vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(8)); // ~125 Hz target (120 FPS)
+    vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(20)); // 50 Hz: smooth & leaves ample RMT/CPU headroom
     CarTelemetry snap;
     portENTER_CRITICAL(&gTelMux);
     snap = gTel;
@@ -127,11 +128,10 @@ void setup() {
   gBootMs = millis();
   gTel.tempOk = true;
   hwInitAll();
-  lightingInit();
   netOtaInit(&gEngine, &gTel, &gTelMux);
 
   xTaskCreatePinnedToCore(taskControlCore1,  "TaskControl",  6144, nullptr, 4, nullptr, 1);
-  xTaskCreatePinnedToCore(taskLightingCore0, "TaskLighting", 4096, nullptr, 2, nullptr, 0);
+  xTaskCreatePinnedToCore(taskLightingCore1, "TaskLighting", 6144, nullptr, 2, nullptr, 1);
   Serial.printf("ESP32-S3 4WD RC Firmware v%s Ready. USB Bench Keys: [i]=I2C [e]=Encoders [t]=Temp/INA [b]=Buzzer\n",
                 FW_VERSION_STR);
 }
