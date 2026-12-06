@@ -113,6 +113,11 @@ class WsTelemetryClient(
                             onOtaError(reason)
                             onStatusMsg("OTA 拒绝: $reason")
                         }
+                        "err" -> {
+                            val reason = obj.optString("reason", "unknown")
+                            onOtaError(reason)
+                            onStatusMsg("车端错误: $reason")
+                        }
                         "ack" -> onAck(obj.optString("cmd", ""))
                         "tel" -> {
                             val rpmArr = obj.optJSONArray("wheelRpm")
