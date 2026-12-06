@@ -416,18 +416,18 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
         val rx = touchRightX
         val ry = touchRightY
         val axes = if (profile == 0) {
-            // 麦轮：左摇杆前后=油门 / 左右=横移，右摇杆水平=原地自转（steer 正数为左）。
+            // 麦轮：SpatialJoystick 向上为 +1f，左摇杆前后=油门 / 左右=横移，右摇杆水平=原地自转（steer 正数为左）。
             Axes4(
-                throttle = (-ly * 1000f).roundToInt(),
+                throttle = (ly * 1000f).roundToInt(),
                 brake = 0,
                 steer = (-rx * 1000f).roundToInt(),
                 strafe = (lx * 1000f).roundToInt()
             )
         } else {
-            // 漂移：左摇杆水平=转向，右摇杆垂直上=油门 / 下=刹车。
+            // 漂移：SpatialJoystick 向上为 +1f，左摇杆水平=转向，右摇杆垂直上=油门 / 下=刹车。
             Axes4(
-                throttle = if (ry < 0f) (-ry * 1000f).roundToInt() else 0,
-                brake = if (ry > 0f) (ry * 1000f).roundToInt() else 0,
+                throttle = if (ry > 0f) (ry * 1000f).roundToInt() else 0,
+                brake = if (ry < 0f) (-ry * 1000f).roundToInt() else 0,
                 steer = (-lx * 1000f).roundToInt(),
                 strafe = 0
             )
@@ -588,10 +588,12 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateCarCredentials(newPin: String, newApPass: String) {
         wsClient.sendSetCred(newPin, newApPass)
-        val updated = _configOta.value.activeProfile.copy(pin = newPin)
-        profileRepo.setSelectedProfile(updated)
-        _configOta.update {
-            it.copy(activeProfile = updated, profiles = profileRepo.getProfiles())
+        if (newPin.length >= 6) {
+            val updated = _configOta.value.activeProfile.copy(pin = newPin)
+            profileRepo.setSelectedProfile(updated)
+            _configOta.update {
+                it.copy(activeProfile = updated, profiles = profileRepo.getProfiles())
+            }
         }
         banner("已下发新的 PIN / 热点密码，车端生效后请重新连接")
     }
@@ -766,9 +768,12 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
             patchConfigOta {
                 it.copy(
                     otaState = OtaState.UPLOADING,
-                    updateStatus = "已获取一次性 Token，正在推送固件至备用分区..."
+                    updateStatus = "已获取一次性 Token，正在绑定车端 Wi-Fi 并推送固件至备用分区..."
                 )
             }
+            // 推车前强制刷新并绑定车端 Wi-Fi Socket，确保 5G 下载固件后推车严格走车端 Wi-Fi。
+            wifiNetwork.refresh()
+            otaUploader.updateCarSocketFactory(wifiNetwork.carSocketFactory())
             val res = otaUploader.uploadFirmware(carIp, token, cached) { prog ->
                 _transferProgress.value = prog
             }
