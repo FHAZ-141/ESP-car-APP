@@ -55,6 +55,7 @@ void taskControlCore1(void* pv) {
     tempOkSnap = gTel.tempOk;
     portEXIT_CRITICAL(&gTelMux);
 
+    nowMs = millis();
     MotorCommand cmd = gEngine.stepControl(nowMs, 0.01f, measRpm, yawRate, yawEst,
                                            tiltDeg, vbat, currSat, imuOk, tempOkSnap, inaOk);
     // One coherent snapshot (one engine lock) instead of 8 separate getters, so

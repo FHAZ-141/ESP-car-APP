@@ -354,7 +354,8 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
 
   // ---- Two-stage UDP network-jitter watchdog ----
   if (state_ == STATE_ARMED || state_ == STATE_SOFT_BRAKE) {
-    const uint32_t pktElapsed = hasPkt_ ? (nowMs - lastPktMs_) : UDP_HARD_LOCK_MS;
+    const uint32_t pktElapsed = !hasPkt_ ? UDP_HARD_LOCK_MS
+                                         : ((nowMs >= lastPktMs_) ? (nowMs - lastPktMs_) : 0u);
     if (pktElapsed >= UDP_HARD_LOCK_MS) {
       triggerFaultLocked(FAULT_UDP_TIMEOUT);
     } else if (pktElapsed >= UDP_SOFT_BRAKE_MS) {

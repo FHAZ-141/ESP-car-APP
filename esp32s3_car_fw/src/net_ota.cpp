@@ -602,7 +602,7 @@ void netOtaLoop() {
         }
       }
     } else {
-      udp.flush();
+      udp.clear();
     }
     pktSize = udp.parsePacket();
   }

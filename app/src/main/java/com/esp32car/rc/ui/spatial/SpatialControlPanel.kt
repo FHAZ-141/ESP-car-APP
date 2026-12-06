@@ -128,6 +128,24 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
     val fanPresets = listOf(0, 35, 60, 100)
 
     SectionHeader("WS2812B 120 颗空间灯效")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = if (cfg.autoSyncLightWithMode) "随模式联动：麦轮→穹光 / 差速→星轨 / 漂移→烈焰"
+            else "当前为手动灯效（已关闭随驾驶模式自动联动）",
+            style = SpatialTypography.telemetryCompact,
+            color = if (cfg.autoSyncLightWithMode) palette.armedGreen else palette.textSecondary,
+            modifier = Modifier.weight(1f)
+        )
+        SpatialSelectablePill(
+            text = if (cfg.autoSyncLightWithMode) "联动:开" else "联动:关",
+            selected = cfg.autoSyncLightWithMode,
+            onClick = { vm.setAutoSyncLightWithMode(!cfg.autoSyncLightWithMode) }
+        )
+    }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -136,7 +154,7 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
             SpatialSelectablePill(
                 text = name,
                 selected = cfg.lightMode == idx,
-                onClick = { vm.setLight(mode = idx) }
+                onClick = { vm.setLight(mode = idx, disableAutoSync = true) }
             )
         }
     }
@@ -146,9 +164,9 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
             colorHex = cfg.lightColorHex,
             pattern = cfg.lightPattern,
             speed = cfg.lightSpeed,
-            onColorChange = { hex -> vm.setLight(mode = 4, color = hex) },
-            onPatternChange = { pat -> vm.setLight(mode = 4, pattern = pat) },
-            onSpeedChange = { spd -> vm.setLight(mode = 4, speed = spd) }
+            onColorChange = { hex -> vm.setLight(mode = 4, color = hex, disableAutoSync = true) },
+            onPatternChange = { pat -> vm.setLight(mode = 4, pattern = pat, disableAutoSync = true) },
+            onSpeedChange = { spd -> vm.setLight(mode = 4, speed = spd, disableAutoSync = true) }
         )
     }
 

@@ -286,7 +286,7 @@ void hwApplyMotorCommand(const MotorCommand& cmd, bool q1On) {
     hwSetQ1Power(false);
     return;
   }
-  if (!pwmAttached) { attachDriverPwm(); pwmAttached = true; }
+  hwSetQ1Power(true);
   constexpr int MOTOR_DIR_SIGN[4] = {-1, 1, -1, 1}; // Bench-verified v3.4: M1(FL) & M3(RL) mirrored
   for (int i = 0; i < 4; i++) {
     int p1 = MOTOR_PINS[i][0], p2 = MOTOR_PINS[i][1];

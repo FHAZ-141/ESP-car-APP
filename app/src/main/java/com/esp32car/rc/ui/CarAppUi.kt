@@ -666,15 +666,21 @@ private fun ModeQuickControlCard(
                 )
             } else {
                 SpatialActionButton(
-                    text = "电子手刹 · 160ms",
+                    text = "手刹",
                     accent = palette.primaryAccent,
                     onClick = { vm.triggerHandbrakePulse() },
-                    modifier = Modifier.weight(1.3f)
+                    modifier = Modifier.weight(0.9f)
                 )
                 SpatialSelectablePill(
-                    text = if (drive.mode == 3) "Forza漂移" else "普通漂移",
+                    text = "正常差速",
+                    selected = drive.mode == 2,
+                    onClick = { vm.setDriveMode(2) },
+                    modifier = Modifier.weight(1f)
+                )
+                SpatialSelectablePill(
+                    text = "漂移甩尾",
                     selected = drive.mode == 3,
-                    onClick = { vm.setDriveMode(if (drive.mode == 3) 2 else 3) },
+                    onClick = { vm.setDriveMode(3) },
                     modifier = Modifier.weight(1f)
                 )
             }
