@@ -1,0 +1,385 @@
+package com.esp32s3.car.protocol
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+
+data class TelemetryState(
+    val connected: Boolean = false,
+    val fw: String = "2.2.0",
+    val fwCode: Int = 220,
+    val minVer: Int = 161,
+    val otaKeyReady: Boolean = true,
+    val safetyState: SafetyState = SafetyState.LOCKED,
+    val vbat: Float = 11.82f,
+    val curr: Float = 0.45f,
+    val currSat: Boolean = false,
+    val pwr: Float = 5.3f,
+    val fanDutyPct: Int = 0,
+    val torqueBias: Int = 50,
+    val macroId: Int = 0,
+    val matrixEnabled: Boolean = false,
+    val yawRateDps: Float = 0f,
+    val yawEstDeg: Float = 0f,
+    val slipEstDeg: Float = 0f,
+    val tiltDeg: Float = 0f,
+    val latUs: Int = 0,
+    val faultMask: Int = 0,
+    val imuOk: Boolean = true,
+    val inaOk: Boolean = true,
+    val tempOk: Boolean = true,
+    val wheelRpm: IntArray = intArrayOf(0, 0, 0, 0),
+    val lastAuthError: String? = null,
+    val authLockSec: Int = 0,
+    val lastOtaError: String? = null,
+    val lastCmdError: String? = null,
+    val lastAckCmd: String? = null
+) {
+    val batteryPercent: Int
+        get() = (((vbat - CarProtocolConfig.VBAT_FAULT_LOW) /
+            (CarProtocolConfig.VBAT_FULL - CarProtocolConfig.VBAT_FAULT_LOW)) * 100f)
+            .toInt().coerceIn(0, 100)
+}
+
+/**
+ * SoftAP 纯 Socket 级绑定（不劫持 5G 全局路由）+ WebSocket 81 + UDP 4210 + HTTP 80 OTA 统一通信层
+ */
+class CarNetworkClient(private val context: Context) {
+    private val _telemetry = MutableStateFlow(TelemetryState())
+    val telemetry: StateFlow<TelemetryState> = _telemetry
+
+    private var okHttp = OkHttpClient.Builder()
+        .pingInterval(10, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile private var boundWifiNetwork: Network? = null
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    private var ws: WebSocket? = null
+    private var udpSocket: DatagramSocket? = null
+    private var targetAddr: InetAddress = InetAddress.getByName(CarProtocolConfig.CAR_HOST)
+    @Volatile var sessionId: Long = 0L
+        private set
+    @Volatile var sessionKeyBytes: ByteArray? = null
+        private set
+    @Volatile var lastOtaToken: String? = null
+        private set
+
+    fun bindSoftApWifi() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                boundWifiNetwork = network
+                // 仅 Socket 级绑定，严禁 bindProcessToNetwork，保留手机 5G 外网并发能力
+                okHttp = okHttp.newBuilder().socketFactory(network.socketFactory).build()
+                udpSocket?.let { sock -> runCatching { network.bindSocket(sock) } }
+            }
+
+            override fun onLost(network: Network) {
+                if (boundWifiNetwork == network) boundWifiNetwork = null
+            }
+        }
+        wifiCallback = cb
+        runCatching { cm.registerNetworkCallback(req, cb) }
+    }
+
+    fun connectWebSocket(pin: String = CarProtocolConfig.DEFAULT_PIN, force: Boolean = false) {
+        ws?.close(1000, "reconnect")
+        val request = Request.Builder().url(CarProtocolConfig.WS_URL).build()
+        ws = okHttp.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val auth = JSONObject().apply {
+                    put("cmd", "auth")
+                    put("pin", pin)
+                    put("force", force)
+                }
+                webSocket.send(auth.toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleWsJson(webSocket, text)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket === ws) clearSessionState(authErr = null)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket === ws) clearSessionState(authErr = null)
+            }
+        })
+    }
+
+    private fun clearSessionState(authErr: String?, lockSec: Int = 0) {
+        sessionId = 0L
+        sessionKeyBytes = null
+        lastOtaToken = null
+        _telemetry.value = _telemetry.value.copy(
+            connected = false,
+            lastAuthError = authErr ?: _telemetry.value.lastAuthError,
+            authLockSec = lockSec
+        )
+    }
+
+    private fun handleWsJson(webSocket: WebSocket, text: String) {
+        val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
+        when (obj.optString("type")) {
+            "auth_ok" -> {
+                val keyHex = obj.optString("sessionKey", "")
+                if (keyHex.length == 32) {
+                    sessionId = obj.optLong("sessionId", 0L)
+                    sessionKeyBytes = UdpDriveCodec.hexToBytes(keyHex)
+                } else {
+                    sessionId = 0L
+                    sessionKeyBytes = null
+                }
+                _telemetry.value = _telemetry.value.copy(
+                    connected = sessionKeyBytes != null && sessionId != 0L,
+                    fw = obj.optString("fw", "2.2.0"),
+                    fwCode = obj.optInt("fwCode", 220),
+                    minVer = obj.optInt("minVer", 161),
+                    otaKeyReady = obj.optBoolean("otaKeyReady", false),
+                    lastAuthError = if (sessionKeyBytes == null) "INVALID_SESSION_KEY" else null,
+                    authLockSec = 0
+                )
+            }
+            "auth_err" -> {
+                val reason = obj.optString("reason", "AUTH_ERR")
+                val lockSec = obj.optInt("lockSec", if (reason == "LOCKED_OUT") 30 else 0)
+                clearSessionState(authErr = reason, lockSec = lockSec)
+                if (reason == "SESSION_TAKEN_OVER" || reason == "MAC_FLOOD_SESSION_RESET") {
+                    webSocket.close(1000, reason)
+                }
+            }
+            "ota_token" -> {
+                lastOtaToken = obj.optString("token", null)
+                _telemetry.value = _telemetry.value.copy(lastOtaError = null)
+            }
+            "ota_err" -> {
+                lastOtaToken = null
+                _telemetry.value = _telemetry.value.copy(
+                    lastOtaError = obj.optString("reason", "OTA_ERR")
+                )
+            }
+            "err" -> {
+                val cmd = obj.optString("cmd", "")
+                val reason = obj.optString("reason", "ERR")
+                _telemetry.value = _telemetry.value.copy(
+                    lastCmdError = if (cmd.isNotEmpty()) "$cmd:$reason" else reason
+                )
+            }
+            "ack" -> {
+                _telemetry.value = _telemetry.value.copy(
+                    lastAckCmd = obj.optString("cmd", ""),
+                    lastCmdError = null
+                )
+            }
+            "tel" -> {
+                val rpmArr = obj.optJSONArray("wheelRpm")
+                val rpms = IntArray(4) { idx -> rpmArr?.optInt(idx, 0) ?: 0 }
+                _telemetry.value = _telemetry.value.copy(
+                    connected = true,
+                    fw = obj.optString("fw", _telemetry.value.fw),
+                    fwCode = obj.optInt("fwCode", _telemetry.value.fwCode),
+                    safetyState = SafetyState.fromCode(obj.optInt("state", 0)),
+                    vbat = obj.optDouble("vbat", 11.8).toFloat(),
+                    curr = obj.optDouble("curr", 0.0).toFloat(),
+                    currSat = obj.optBoolean("currSat", false),
+                    pwr = obj.optDouble("pwr", 0.0).toFloat(),
+                    fanDutyPct = obj.optInt("fanDutyPct", 0),
+                    torqueBias = obj.optInt("torqueBias", _telemetry.value.torqueBias),
+                    macroId = obj.optInt("macroId", 0),
+                    matrixEnabled = obj.optBoolean("matrixEn", _telemetry.value.matrixEnabled),
+                    yawRateDps = obj.optDouble("yawRateDps", 0.0).toFloat(),
+                    yawEstDeg = obj.optDouble("yawEstDeg", 0.0).toFloat(),
+                    slipEstDeg = obj.optDouble("slipEstDeg", 0.0).toFloat(),
+                    tiltDeg = obj.optDouble("tiltDeg", 0.0).toFloat(),
+                    latUs = obj.optInt("latUs", 0),
+                    faultMask = obj.optInt("faultMask", 0),
+                    imuOk = obj.optBoolean("imuOk", true),
+                    inaOk = obj.optBoolean("inaOk", true),
+                    tempOk = obj.optBoolean("tempOk", true),
+                    wheelRpm = rpms
+                )
+            }
+        }
+    }
+
+    fun sendUdpDrive(input: DriveFrameInput) {
+        val key = sessionKeyBytes ?: return
+        val sid = sessionId
+        if (sid == 0L || !_telemetry.value.connected) return
+        val bytes = UdpDriveCodec.encodeSignedFrame(input.copy(sessionId = sid), key)
+        if (udpSocket == null || udpSocket!!.isClosed) {
+            val sock = DatagramSocket()
+            boundWifiNetwork?.let { runCatching { it.bindSocket(sock) } }
+            udpSocket = sock
+        }
+        val packet = DatagramPacket(bytes, bytes.size, targetAddr, CarProtocolConfig.UDP_DRIVE_PORT)
+        runCatching { udpSocket?.send(packet) }
+    }
+
+    fun sendLight(mode: Int, bright: Int, turn: Int, colorHex: String = "#00D4FF", pattern: Int = 1, speed: Int = 5) {
+        val json = JSONObject().apply {
+            put("cmd", "set_light")
+            put("mode", mode.coerceIn(0, 7))
+            put("bright", bright.coerceIn(0, 255))
+            put("turn", turn.coerceIn(0, 3))
+            put("color", colorHex)
+            put("pattern", pattern.coerceIn(0, 3))
+            put("speed", speed.coerceIn(1, 10))
+        }
+        ws?.send(json.toString())
+    }
+
+    fun sendMatrixSign(enable: Boolean, colorHex: String, rows: List<String>) {
+        val json = JSONObject().apply {
+            put("cmd", "set_matrix")
+            put("enable", enable)
+            put("color", colorHex)
+            put("rows", JSONArray(rows))
+        }
+        ws?.send(json.toString())
+    }
+
+    fun sendFan(duty: Int) {
+        ws?.send(JSONObject().put("cmd", "set_fan").put("duty", duty.coerceIn(0, 100)).toString())
+    }
+
+    fun sendBuzzer(freq: Int? = null, ms: Int? = null, warn: Boolean = false, song: Boolean = false) {
+        val json = JSONObject().put("cmd", "buzzer")
+        when {
+            warn -> json.put("warn", true)
+            song -> json.put("song", true)
+            else -> {
+                json.put("freq", freq ?: CarProtocolConfig.HORN_SHORT_FREQ)
+                json.put("ms", ms ?: CarProtocolConfig.HORN_SHORT_MS)
+            }
+        }
+        ws?.send(json.toString())
+    }
+
+    /** v2.2 自定义蜂鸣器音符序列（最多 128 个，f=0 为休止符） */
+    fun sendBuzzerSequence(notes: List<Pair<Int, Int>>) {
+        val arr = JSONArray()
+        notes.take(128).forEach { (freq, durMs) ->
+            arr.put(JSONObject().put("f", freq.coerceIn(0, 8000)).put("ms", durMs.coerceIn(0, 5000)))
+        }
+        ws?.send(JSONObject().put("cmd", "buzzer_seq").put("notes", arr).toString())
+    }
+
+    fun sendTorqueBias(frontPct: Int) {
+        ws?.send(JSONObject().put("cmd", "set_torque_bias").put("frontPct", frontPct.coerceIn(0, 100)).toString())
+    }
+
+    fun sendHeadlessZero() {
+        ws?.send(JSONObject().put("cmd", "headless_zero").toString())
+    }
+
+    fun sendGyroCal() {
+        ws?.send(JSONObject().put("cmd", "gyro_cal").toString())
+    }
+
+    fun sendSetCred(newPin: String, newApPass: String) {
+        ws?.send(JSONObject().put("cmd", "set_cred").put("newPin", newPin).put("newApPass", newApPass).toString())
+    }
+
+    fun requestOtaToken() {
+        val tel = _telemetry.value
+        if (!tel.connected) {
+            _telemetry.value = tel.copy(lastOtaError = "NOT_CONNECTED")
+            return
+        }
+        if (!tel.otaKeyReady) {
+            _telemetry.value = tel.copy(lastOtaError = "OTA_PUBKEY_NOT_CONFIGURED")
+            return
+        }
+        lastOtaToken = null
+        ws?.send(JSONObject().put("cmd", "req_ota").toString())
+    }
+
+    fun uploadSignedOtaResult(
+        firmwareBytes: ByteArray,
+        token: String,
+        fwVersionCode: Int,
+        minVersionCode: Int,
+        sha256Hex: String,
+        ecdsaSigHex: String
+    ): Result<String> {
+        val tel = _telemetry.value
+        if (!tel.otaKeyReady) return Result.failure(IllegalStateException("OTA_PUBKEY_NOT_CONFIGURED"))
+        if (fwVersionCode < tel.minVer) return Result.failure(IllegalArgumentException("ROLLBACK_BLOCKED($fwVersionCode<${tel.minVer})"))
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("firmware", "firmware.bin", firmwareBytes.toRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        val req = Request.Builder()
+            .url(CarProtocolConfig.OTA_URL)
+            .header("X-OTA-Token", token)
+            .header("X-FW-VersionCode", fwVersionCode.toString())
+            .header("X-FW-MinVersionCode", minVersionCode.toString())
+            .header("X-FW-Size", firmwareBytes.size.toString())
+            .header("X-FW-SHA256", sha256Hex.lowercase())
+            .header("X-FW-SigHex", ecdsaSigHex)
+            .post(body)
+            .build()
+        lastOtaToken = null // 一次性令牌发出即清空
+        return runCatching {
+            okHttp.newCall(req).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) respBody.ifBlank { "OK" }
+                else {
+                    val errMsg = "HTTP_${resp.code}:${respBody.take(120)}"
+                    _telemetry.value = _telemetry.value.copy(lastOtaError = errMsg)
+                    throw IllegalStateException(errMsg)
+                }
+            }
+        }
+    }
+
+    fun uploadSignedOta(
+        firmwareBytes: ByteArray,
+        token: String,
+        fwVersionCode: Int,
+        minVersionCode: Int,
+        sha256Hex: String,
+        ecdsaSigHex: String
+    ): Boolean = uploadSignedOtaResult(
+        firmwareBytes, token, fwVersionCode, minVersionCode, sha256Hex, ecdsaSigHex
+    ).isSuccess
+
+    fun close() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        wifiCallback = null
+        boundWifiNetwork = null
+        ws?.close(1000, "dispose")
+        ws = null
+        udpSocket?.close()
+        udpSocket = null
+        clearSessionState(authErr = null)
+    }
+}
