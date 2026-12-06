@@ -185,15 +185,31 @@ class WsTelemetryClient(
 
     // ---- 便捷指令 -------------------------------------------------------------
 
-    /** v1.6.0 set_light：mode=0..3 / bright=0..255 / turn=0..3（关闭/左/右/双闪）。 */
-    fun sendLight(mode: Int, bright: Int, turn: Int) {
+    /** v1.6.1 set_light：mode=0..4 / bright=0..255 / turn=0..3（关闭/左/右/双闪）/ color=#RRGGBB / pattern=0..3 / speed=1..10。 */
+    fun sendLight(
+        mode: Int,
+        bright: Int,
+        turn: Int,
+        color: String = "#00D4FF",
+        pattern: Int = 1,
+        speed: Int = 5
+    ) {
+        val cleanHex = normalizeHexColor(color)
         sendJson(
             JSONObject()
                 .put("cmd", "set_light")
-                .put("mode", mode.coerceIn(0, 3))
+                .put("mode", mode.coerceIn(0, 4))
                 .put("bright", bright.coerceIn(0, 255))
                 .put("turn", turn.coerceIn(0, 3))
+                .put("color", cleanHex)
+                .put("pattern", pattern.coerceIn(0, 3))
+                .put("speed", speed.coerceIn(1, 10))
         )
+    }
+
+    private fun normalizeHexColor(raw: String): String {
+        val stripped = raw.trim().removePrefix("#").uppercase()
+        return if (stripped.length == 6 && isHex(stripped)) "#$stripped" else "#00D4FF"
     }
 
     /** v1.6.0 set_fan：仅手动占空比 duty=0..100，不发送任何温度 / 自动温控字段。 */

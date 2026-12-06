@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -121,7 +123,7 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
     val palette = LocalSpatialPalette.current
     val cfg by vm.configOta.collectAsState()
 
-    val lightModes = listOf("0 穹光呼吸", "1 星轨流光", "2 夜雨烈焰", "3 警灯双闪")
+    val lightModes = listOf("0 穹光呼吸", "1 星轨流光", "2 夜雨烈焰", "3 警灯双闪", "4 自定义")
     val turnModes = listOf("关闭", "左转流水", "右转流水", "应急双闪")
     val fanPresets = listOf(0, 35, 60, 100)
 
@@ -134,9 +136,20 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
             SpatialSelectablePill(
                 text = name,
                 selected = cfg.lightMode == idx,
-                onClick = { vm.setLight(mode = idx, brightness = cfg.lightBrightness, turn = cfg.turnSignal) }
+                onClick = { vm.setLight(mode = idx) }
             )
         }
+    }
+
+    if (cfg.lightMode == 4) {
+        CustomLightEditorCard(
+            colorHex = cfg.lightColorHex,
+            pattern = cfg.lightPattern,
+            speed = cfg.lightSpeed,
+            onColorChange = { hex -> vm.setLight(mode = 4, color = hex) },
+            onPatternChange = { pat -> vm.setLight(mode = 4, pattern = pat) },
+            onSpeedChange = { spd -> vm.setLight(mode = 4, speed = spd) }
+        )
     }
 
     SectionHeader("转向与应急灯语")
@@ -215,6 +228,241 @@ private fun LightFanBuzzerPane(vm: CarViewModel) {
         SpatialActionButton(text = "🎵 演奏《春日影》", accent = palette.secondaryAccent, onClick = { vm.playHaruhikage() })
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomLightEditorCard(
+    colorHex: String,
+    pattern: Int,
+    speed: Int,
+    onColorChange: (String) -> Unit,
+    onPatternChange: (Int) -> Unit,
+    onSpeedChange: (Int) -> Unit
+) {
+    val palette = LocalSpatialPalette.current
+    val presets = listOf(
+        "冰蓝" to "#00D4FF",
+        "烈焰红" to "#FF2A4B",
+        "极光绿" to "#00E676",
+        "赛博紫" to "#B347FF",
+        "琥珀金" to "#FFB300",
+        "纯白" to "#FFFFFF"
+    )
+    val patterns = listOf("0 常亮", "1 呼吸", "2 跑马", "3 彩虹")
+
+    val rgb = remember(colorHex) { parseHexRgb(colorHex) }
+    val previewColor = Color(rgb.first, rgb.second, rgb.third)
+    var hexInput by remember(colorHex) { mutableStateOf(colorHex) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, previewColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(previewColor)
+                        .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                )
+                Text("自定义灯效参数 (mode=4)", style = SpatialTypography.pillTitle, color = palette.textPrimary)
+            }
+            Text(colorHex.uppercase(), style = SpatialTypography.telemetryCompact, color = previewColor)
+        }
+
+        // 预设色块快捷选择
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            presets.forEach { (name, hex) ->
+                val pRgb = parseHexRgb(hex)
+                val swatchColor = Color(pRgb.first, pRgb.second, pRgb.third)
+                val selected = colorHex.equals(hex, ignoreCase = true)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (selected) swatchColor.copy(alpha = 0.24f)
+                            else Color.White.copy(alpha = 0.05f)
+                        )
+                        .border(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) swatchColor else Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .clickable {
+                            hexInput = hex
+                            onColorChange(hex)
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                    )
+                    Text(
+                        text = name,
+                        style = SpatialTypography.telemetryCompact,
+                        color = if (selected) palette.textPrimary else palette.textSecondary
+                    )
+                }
+            }
+        }
+
+        // RGB 三通道微调 + Hex 直输
+        RgbChannelSlider(
+            label = "R",
+            value = rgb.first,
+            accent = Color(0xFFFF4D6D),
+            onChange = { r ->
+                val next = formatHexRgb(r, rgb.second, rgb.third)
+                hexInput = next
+                onColorChange(next)
+            }
+        )
+        RgbChannelSlider(
+            label = "G",
+            value = rgb.second,
+            accent = Color(0xFF00E676),
+            onChange = { g ->
+                val next = formatHexRgb(rgb.first, g, rgb.third)
+                hexInput = next
+                onColorChange(next)
+            }
+        )
+        RgbChannelSlider(
+            label = "B",
+            value = rgb.third,
+            accent = Color(0xFF38BDF8),
+            onChange = { b ->
+                val next = formatHexRgb(rgb.first, rgb.second, b)
+                hexInput = next
+                onColorChange(next)
+            }
+        )
+
+        OutlinedTextField(
+            value = hexInput,
+            onValueChange = { raw ->
+                val filtered = raw.uppercase().filter { it == '#' || it in '0'..'9' || it in 'A'..'F' }.take(7)
+                hexInput = filtered
+                val body = filtered.removePrefix("#")
+                if (body.length == 6) {
+                    onColorChange("#$body")
+                }
+            },
+            label = { Text("自定义 Hex (#RRGGBB)", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // 样式胶囊选择
+        Text("灯效样式", style = SpatialTypography.pillTitle, color = palette.textSecondary)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            patterns.forEachIndexed { idx, label ->
+                SpatialSelectablePill(
+                    text = label,
+                    selected = pattern == idx,
+                    onClick = { onPatternChange(idx) }
+                )
+            }
+        }
+
+        // 动画速度滑块 1..10
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("动画速度", style = SpatialTypography.pillTitle, color = palette.textSecondary)
+            Text("$speed / 10", style = SpatialTypography.telemetryCompact, color = palette.primaryAccent)
+        }
+        Slider(
+            value = speed.toFloat(),
+            onValueChange = { onSpeedChange(it.roundToInt().coerceIn(1, 10)) },
+            valueRange = 1f..10f,
+            steps = 8,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.primaryAccent,
+                activeTrackColor = palette.primaryAccent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.14f)
+            )
+        )
+    }
+}
+
+@Composable
+private fun RgbChannelSlider(
+    label: String,
+    value: Int,
+    accent: Color,
+    onChange: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            style = SpatialTypography.telemetryCompact.copy(fontWeight = FontWeight.Bold),
+            color = accent,
+            modifier = Modifier.width(16.dp)
+        )
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.roundToInt().coerceIn(0, 255)) },
+            valueRange = 0f..255f,
+            modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = accent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.12f)
+            )
+        )
+        Text(
+            text = value.toString().padStart(3, ' '),
+            style = SpatialTypography.telemetryCompact,
+            color = accent,
+            modifier = Modifier.width(30.dp)
+        )
+    }
+}
+
+private fun parseHexRgb(hex: String): Triple<Int, Int, Int> {
+    val clean = hex.trim().removePrefix("#")
+    if (clean.length != 6) return Triple(0, 212, 255)
+    val r = clean.substring(0, 2).toIntOrNull(16) ?: return Triple(0, 212, 255)
+    val g = clean.substring(2, 4).toIntOrNull(16) ?: return Triple(0, 212, 255)
+    val b = clean.substring(4, 6).toIntOrNull(16) ?: return Triple(0, 212, 255)
+    return Triple(r, g, b)
+}
+
+private fun formatHexRgb(r: Int, g: Int, b: Int): String =
+    "#%02X%02X%02X".format(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
 
 @Composable
 private fun CalibrationDiagPane(vm: CarViewModel) {

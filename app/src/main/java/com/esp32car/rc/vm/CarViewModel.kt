@@ -49,6 +49,9 @@ data class ConfigOtaState(
     val lightMode: Int = 0,
     val lightBrightness: Int = 180,
     val turnSignal: Int = 0,
+    val lightColorHex: String = "#00D4FF",
+    val lightPattern: Int = 1, // 0=常亮, 1=呼吸, 2=流光跑马, 3=彩虹渐变
+    val lightSpeed: Int = 5,   // 1..10
     val fanDutyPct: Int = 0,
     val latestManifest: UpdateManifest? = null,
     val cachedFirmware: CachedFirmwareMeta? = null,
@@ -72,6 +75,9 @@ data class UiState(
     val lightMode: Int = 0,
     val lightBrightness: Int = 180,
     val turnSignal: Int = 0,
+    val lightColorHex: String = "#00D4FF",
+    val lightPattern: Int = 1, // 0=常亮, 1=呼吸, 2=流光跑马, 3=彩虹渐变
+    val lightSpeed: Int = 5,   // 1..10
     val fanDutyPct: Int = 0,
     val useLanSource: Boolean = false,
     val githubManifestUrl: String = "",
@@ -547,14 +553,34 @@ class CarViewModel(app: Application) : AndroidViewModel(app) {
     fun setLight(
         mode: Int = _configOta.value.lightMode,
         brightness: Int = _configOta.value.lightBrightness,
-        turn: Int = _configOta.value.turnSignal
+        turn: Int = _configOta.value.turnSignal,
+        color: String = _configOta.value.lightColorHex,
+        pattern: Int = _configOta.value.lightPattern,
+        speed: Int = _configOta.value.lightSpeed
     ) {
-        // v1.6.0：mode=0..3 / bright=0..255 / turn=0..3（0关闭、1左、2右、3双闪）。
-        val m = mode.coerceIn(0, 3)
+        // v1.6.1：mode=0..4 / bright=0..255 / turn=0..3（0关闭、1左、2右、3双闪）/ color=#RRGGBB / pattern=0..3 / speed=1..10。
+        val m = mode.coerceIn(0, 4)
         val bright = brightness.coerceIn(0, 255)
         val t = turn.coerceIn(0, 3)
-        patchConfigOta { it.copy(lightMode = m, lightBrightness = bright, turnSignal = t) }
-        wsClient.sendLight(m, bright, t)
+        val hexBody = color.trim().removePrefix("#").uppercase()
+        val c = if (hexBody.length == 6 && hexBody.all { it in '0'..'9' || it in 'A'..'F' }) {
+            "#$hexBody"
+        } else {
+            _configOta.value.lightColorHex
+        }
+        val pat = pattern.coerceIn(0, 3)
+        val spd = speed.coerceIn(1, 10)
+        patchConfigOta {
+            it.copy(
+                lightMode = m,
+                lightBrightness = bright,
+                turnSignal = t,
+                lightColorHex = c,
+                lightPattern = pat,
+                lightSpeed = spd
+            )
+        }
+        wsClient.sendLight(m, bright, t, c, pat, spd)
     }
 
     /** 旧版 UI 使用的 `setLight(bright = ...)` 兼容重载；新 UI 请使用上面的三参数方法。 */
