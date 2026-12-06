@@ -27,8 +27,14 @@ void hwTickFanPwm();
 // so FAULT_TEMP_OFFLINE can never be raised.
 void hwUpdateThermalFan(float& tempC, uint8_t& fanDutyPct, uint8_t& fanLevel, bool& tempOk);
 
+struct BuzzerNote {
+  uint16_t freq;
+  uint16_t durMs;
+};
+
 void hwBuzzerBeep(uint16_t freqHz, uint16_t durMs);
 void hwBuzzerPlayHaruhikage();
+void hwBuzzerPlaySequence(const BuzzerNote* notes, size_t count);
 // Non-blocking two-beep warning (1800 Hz 80 ms -> 60 ms silence -> 1800 Hz 80 ms),
 // advanced by hwBuzzerTick().
 void hwBuzzerWarnPulse();

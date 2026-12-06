@@ -1,15 +1,28 @@
 #pragma once
 #include <stdint.h>
+#include "car_config.h"
 #include "car_state.h"
 
+struct TailMatrixConfig {
+  bool     enabled = false;
+  uint32_t color   = 0xFFD600u;
+  char     rows[MATRIX_ROWS][MATRIX_COLS + 1] = {
+      "000000000000000000",
+      "000000000000000000",
+      "000000000000000000",
+      "000000000000000000"
+  };
+};
+
 struct NetRuntimeConfig {
-  uint8_t  lightMode;       // 0..3 presets, 4=custom
-  uint8_t  lightBrightness;
-  uint8_t  turnSignal;      // 0=off, 1=left, 2=right, 3=hazard
-  uint8_t  fanDutyPct;      // 0..100 App manual fan PWM
-  uint32_t lightColor;      // 0xRRGGBB custom color (mode=4)
-  uint8_t  lightPattern;    // 0=solid, 1=breath, 2=chase, 3=rainbow
-  uint8_t  lightSpeed;      // 1..10 animation speed
+  uint8_t          lightMode;       // 0..7
+  uint8_t          lightBrightness; // 0..255
+  uint8_t          turnSignal;      // 0=off, 1=left, 2=right, 3=hazard
+  uint8_t          fanDutyPct;      // 0..100 manual fan PWM
+  uint32_t         lightColor;      // 0xRRGGBB custom color (mode=4)
+  uint8_t          lightPattern;    // 0=solid, 1=breath, 2=chase, 3=rainbow
+  uint8_t          lightSpeed;      // 1..10 animation speed
+  TailMatrixConfig matrix;          // v2.2 4x18 tail pixel sign
 };
 
 void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYPE* telMux);

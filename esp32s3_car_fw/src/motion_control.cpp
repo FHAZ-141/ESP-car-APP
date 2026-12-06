@@ -289,17 +289,18 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
     gear_ = newGear;
   }
 
-  // 7. Edge-triggered macro control (interrupted by brake or manual stick).
+  // 7. Edge-triggered macro control (v2.2: macroId 1..8; aborted immediately on any stick, handbrake, or macroId=0).
   const uint8_t mId  = pkt.macroCtrl & 0x0F;
   const uint8_t mSeq = (pkt.macroCtrl >> 4) & 0x0F;
-  if (pkt.brake > 50 || abs(static_cast<int>(pkt.throttle)) > 120 ||
-      abs(static_cast<int>(pkt.steer)) > 120 || abs(static_cast<int>(pkt.strafe)) > 120) {
+  const bool manualAbort = !areInputsZero(pkt) || ((pkt.flags & FLAG_HANDBRAKE) != 0);
+  if (manualAbort) {
     activeMacroId_ = 0;
   } else if (mSeq != lastMacroSeq_) {
     lastMacroSeq_ = mSeq;
-    if (state_ == STATE_ARMED && hasLease && mId != 0) {
+    if (state_ == STATE_ARMED && hasLease && mId >= 1 && mId <= 8) {
       activeMacroId_ = mId;
       macroStartMs_ = nowMs;
+      macroStartYawDeg_ = 1e9f; // sentinel: latched on first stepControl tick
     } else {
       activeMacroId_ = 0;
     }
@@ -387,44 +388,112 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       tgt[i] = (fabsf(measRpm[i]) > 30.0f) ? (measRpm[i] * 0.45f) : 0.0f;
     }
   } else {
-    // Active macro override (max 1.8s safety cap per macro).
-    if (activeMacroId_ != 0 && (nowMs - macroStartMs_ > 1800)) {
-      activeMacroId_ = 0;
-    }
-
     float maxRpm = MOTOR_MAX_RPM_NOM;
     if (faultMask_ & FAULT_LOW_VBAT) maxRpm *= 0.55f;
     if (!imuOk) maxRpm *= 0.60f; // Degraded speed cap when IMU is offline
     if (!inaOk) maxRpm *= 0.50f; // Current-blind protection when INA226 is offline
 
     if (activeMacroId_ != 0) {
-      // Concrete closed-loop wheel targets for edge-triggered macros.
-      const uint32_t mElapsed = nowMs - macroStartMs_;
+      if (macroStartYawDeg_ > 1e8f) macroStartYawDeg_ = yawEstDeg;
+      const uint32_t mElapsed = (nowMs >= macroStartMs_) ? (nowMs - macroStartMs_) : 0u;
+      const float yawDelta = fabsf(yawEstDeg - macroStartYawDeg_);
+
+      // v2.2 Closed-loop Macro Engine (macroId 1..8)
       if (profile_ == PROFILE_MECANUM) {
-        if (activeMacroId_ == 1) {
-          // Macro 1: controlled 360-deg CCW spin.
-          const float spin = maxRpm * 0.55f;
-          tgt[0] = -spin; tgt[1] = +spin; tgt[2] = -spin; tgt[3] = +spin;
-        } else {
-          // Macro 2: right-then-left crab dodge.
-          const float dir = (mElapsed < 900) ? 1.0f : -1.0f;
-          const float stf = maxRpm * 0.50f * dir;
-          tgt[0] = +stf; tgt[1] = -stf; tgt[2] = -stf; tgt[3] = +stf;
+        switch (activeMacroId_) {
+          case 1: { // 360-deg CCW spin
+            if ((imuOk && yawDelta >= 358.0f) || mElapsed >= 2400u) {
+              activeMacroId_ = 0;
+            } else {
+              const float spin = maxRpm * 0.55f;
+              tgt[0] = -spin; tgt[1] = +spin; tgt[2] = -spin; tgt[3] = +spin;
+            }
+            break;
+          }
+          case 2: { // 90-deg left turn
+            if ((imuOk && yawDelta >= 88.0f) || mElapsed >= 1200u) {
+              activeMacroId_ = 0;
+            } else {
+              const float spin = maxRpm * 0.45f;
+              tgt[0] = -spin; tgt[1] = +spin; tgt[2] = -spin; tgt[3] = +spin;
+            }
+            break;
+          }
+          case 3: { // 180-deg U-turn
+            if ((imuOk && yawDelta >= 178.0f) || mElapsed >= 1600u) {
+              activeMacroId_ = 0;
+            } else {
+              const float spin = maxRpm * 0.50f;
+              tgt[0] = -spin; tgt[1] = +spin; tgt[2] = -spin; tgt[3] = +spin;
+            }
+            break;
+          }
+          case 4: { // Figure-8 demo (3.2s alternating arcs)
+            if (mElapsed >= 3200u) {
+              activeMacroId_ = 0;
+            } else {
+              const float dir = (mElapsed < 1600u) ? 1.0f : -1.0f;
+              const float fwd = maxRpm * 0.48f;
+              const float yaw = maxRpm * 0.28f * dir;
+              tgt[0] = fwd - yaw; tgt[1] = fwd + yaw;
+              tgt[2] = fwd - yaw; tgt[3] = fwd + yaw;
+            }
+            break;
+          }
+          default:
+            activeMacroId_ = 0;
+            break;
         }
       } else {
-        if (activeMacroId_ == 1) {
-          // Macro 1: drift flick-in (rear overdrive + left turn).
-          tgt[0] = maxRpm * 0.35f; tgt[1] = maxRpm * 0.55f;
-          tgt[2] = maxRpm * 0.25f; tgt[3] = maxRpm * 0.78f;
-        } else {
-          // Macro 2: 180-deg J-turn (brief rear brake pulse then counter-spin).
-          if (mElapsed < HANDBRAKE_LOCK_MS) {
-            useRearBrake = true;
-            tgt[0] = maxRpm * 0.30f; tgt[1] = maxRpm * 0.55f;
-          } else {
-            tgt[0] = -maxRpm * 0.30f; tgt[1] = +maxRpm * 0.60f;
-            tgt[2] = -maxRpm * 0.55f; tgt[3] = +maxRpm * 0.75f;
+        switch (activeMacroId_) {
+          case 5: { // Drift Donut (2.5s)
+            if (mElapsed >= 2500u) {
+              activeMacroId_ = 0;
+            } else {
+              tgt[0] = maxRpm * 0.30f; tgt[1] = maxRpm * 0.58f;
+              tgt[2] = maxRpm * 0.22f; tgt[3] = maxRpm * 0.85f;
+            }
+            break;
           }
+          case 6: { // 180-deg J-Turn (1.5s)
+            if (mElapsed >= 1500u) {
+              activeMacroId_ = 0;
+            } else if (mElapsed < HANDBRAKE_LOCK_MS) {
+              useRearBrake = true;
+              tgt[0] = maxRpm * 0.30f; tgt[1] = maxRpm * 0.55f;
+            } else {
+              tgt[0] = -maxRpm * 0.30f; tgt[1] = +maxRpm * 0.60f;
+              tgt[2] = -maxRpm * 0.55f; tgt[3] = +maxRpm * 0.78f;
+            }
+            break;
+          }
+          case 7: { // Launch Control (0.8s preheat hold + 1.2s full throttle)
+            if (mElapsed >= 2000u) {
+              activeMacroId_ = 0;
+            } else if (mElapsed < 800u) {
+              useAllBrake = true;
+            } else {
+              tgt[0] = maxRpm; tgt[1] = maxRpm; tgt[2] = maxRpm; tgt[3] = maxRpm;
+            }
+            break;
+          }
+          case 8: { // Continuous Slalom Drift (3.0s)
+            if (mElapsed >= 3000u) {
+              activeMacroId_ = 0;
+            } else {
+              const float dir = (((mElapsed / 750u) & 1u) == 0u) ? 1.0f : -1.0f;
+              const float fwd = maxRpm * 0.72f;
+              const float diff = maxRpm * 0.32f * dir;
+              tgt[0] = clampf(fwd - diff * 0.6f, -maxRpm, maxRpm);
+              tgt[1] = clampf(fwd + diff * 0.6f, -maxRpm, maxRpm);
+              tgt[2] = clampf(fwd - diff * 1.1f, -maxRpm, maxRpm);
+              tgt[3] = clampf(fwd + diff * 1.1f, -maxRpm, maxRpm);
+            }
+            break;
+          }
+          default:
+            activeMacroId_ = 0;
+            break;
         }
       }
     } else {
@@ -462,8 +531,8 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
           float vx = thr;
           float vy = stf;
           if ((lastPkt_.flags & FLAG_HEADLESS) && imuOk) {
-            // Body = R(-yaw) * field: operator-relative "push forward".
-            const float rad = yawEstDeg * 0.01745329f;
+            // Body = R(-(yaw - offset)) * field: operator-relative "push forward".
+            const float rad = (yawEstDeg - headlessYawOffsetDeg_) * 0.01745329f;
             const float c = cosf(rad), s = sinf(rad);
             const float rx = vx * c + vy * s;
             const float ry = -vx * s + vy * c;
@@ -552,6 +621,16 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
     }
   }
 
+  // ---- v2.2 Front/Rear Torque Bias (frontPct 0..100, default 50 = 1.0/1.0) ----
+  if (!useAllBrake && !softDecelActive) {
+    const float frontScale = clampf(static_cast<float>(torqueBiasFrontPct_) / 50.0f, 0.0f, 1.0f);
+    const float rearScale  = clampf(static_cast<float>(100u - torqueBiasFrontPct_) / 50.0f, 0.0f, 1.0f);
+    tgt[0] *= frontScale;
+    tgt[1] *= frontScale;
+    tgt[2] *= rearScale;
+    tgt[3] *= rearScale;
+  }
+
   // ---- 4-wheel closed-loop velocity PID -> AT8236 PWM & bridge mode ----
   for (int i = 0; i < 4; i++) {
     cmd.targetRpm[i] = tgt[i];
@@ -594,12 +673,33 @@ MotionSafetyEngine::Snapshot MotionSafetyEngine::snapshot(uint32_t nowMs) const 
   s.faultMask = faultMask_;
   s.q1On = (state_ == STATE_ARMED || state_ == STATE_SOFT_BRAKE);
   s.hasPkt = hasPkt_;
-  s.lastPktAgeMs = hasPkt_ ? (nowMs - lastPktMs_) : 0xFFFFFFFFu;
+  s.lastPktAgeMs = hasPkt_ ? ((nowMs >= lastPktMs_) ? (nowMs - lastPktMs_) : 0u) : 0xFFFFFFFFu;
   s.lastPktSeq = lastPkt_.seq;
   s.activeMacroId = activeMacroId_;
+  s.torqueBiasFrontPct = torqueBiasFrontPct_;
   s.slipEstDeg = slipEstDeg_;
   s.tempSensorPresent = tempSensorPresent_;
   return s;
+}
+
+void MotionSafetyEngine::setTorqueBias(uint8_t frontPct) {
+  StateLock guard(*this);
+  torqueBiasFrontPct_ = (frontPct > 100u) ? 100u : frontPct;
+}
+
+uint8_t MotionSafetyEngine::getTorqueBias() const {
+  StateLock guard(*this);
+  return torqueBiasFrontPct_;
+}
+
+void MotionSafetyEngine::zeroHeadlessHeading(float currentYawDeg) {
+  StateLock guard(*this);
+  headlessYawOffsetDeg_ = currentYawDeg;
+}
+
+float MotionSafetyEngine::getHeadlessYawOffset() const {
+  StateLock guard(*this);
+  return headlessYawOffsetDeg_;
 }
 
 SafetyState MotionSafetyEngine::getSafetyState() const { StateLock guard(*this); return state_; }

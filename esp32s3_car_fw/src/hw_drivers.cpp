@@ -521,8 +521,14 @@ static void hwBuzzerPlayNote(const Note& n) {
   else hwBuzzerSilence();
 }
 
+static BuzzerNote customSeqBuf[BUZZER_MAX_SEQ];
+static size_t     customSeqLen = 0;
+static size_t     customSeqIdx = 0;
+static bool       buzPlayingSeq = false;
+
 void hwBuzzerBeep(uint16_t freqHz, uint16_t durMs) {
   buzPlayingSong = false;
+  buzPlayingSeq  = false;
   buzPlayingWarn = false;
   if (freqHz > 0) { tone(PIN_BUZZER, freqHz); buzStopMs = millis() + durMs; }
   else { hwBuzzerSilence(); buzStopMs = 0; }
@@ -530,14 +536,32 @@ void hwBuzzerBeep(uint16_t freqHz, uint16_t durMs) {
 
 void hwBuzzerPlayHaruhikage() {
   buzPlayingSong = true;
+  buzPlayingSeq  = false;
   buzPlayingWarn = false;
   songIdx = 0;
   buzStopMs = millis();
 }
 
+void hwBuzzerPlaySequence(const BuzzerNote* notes, size_t count) {
+  if (!notes || count == 0) {
+    buzPlayingSeq = false;
+    hwBuzzerSilence();
+    return;
+  }
+  const size_t n = (count > BUZZER_MAX_SEQ) ? BUZZER_MAX_SEQ : count;
+  for (size_t i = 0; i < n; i++) customSeqBuf[i] = notes[i];
+  customSeqLen   = n;
+  customSeqIdx   = 0;
+  buzPlayingSong = false;
+  buzPlayingWarn = false;
+  buzPlayingSeq  = true;
+  buzStopMs      = millis();
+}
+
 void hwBuzzerWarnPulse() {
   // Non-blocking: only arms the two-beep pattern, hwBuzzerTick() advances it.
   buzPlayingSong = false;
+  buzPlayingSeq  = false;
   buzPlayingWarn = true;
   warnIdx = 0;
   buzStopMs = millis(); // first note starts on the next tick
@@ -545,7 +569,18 @@ void hwBuzzerWarnPulse() {
 
 void hwBuzzerTick() {
   uint32_t now = millis();
-  if (buzPlayingSong) {
+  if (buzPlayingWarn) {
+    if (now >= buzStopMs) {
+      if (warnIdx < WARN_LEN) {
+        const Note& n = WARN_DOUBLE_BEEP[warnIdx++];
+        hwBuzzerPlayNote(n);
+        buzStopMs = now + n.durMs;
+      } else {
+        buzPlayingWarn = false;
+        hwBuzzerSilence();
+      }
+    }
+  } else if (buzPlayingSong) {
     if (now >= buzStopMs) {
       if (songIdx < SONG_LEN) {
         const Note& n = HARUHIKAGE_MOTIF[songIdx++];
@@ -556,14 +591,15 @@ void hwBuzzerTick() {
         hwBuzzerSilence();
       }
     }
-  } else if (buzPlayingWarn) {
+  } else if (buzPlayingSeq) {
     if (now >= buzStopMs) {
-      if (warnIdx < WARN_LEN) {
-        const Note& n = WARN_DOUBLE_BEEP[warnIdx++];
-        hwBuzzerPlayNote(n);
-        buzStopMs = now + n.durMs;
+      if (customSeqIdx < customSeqLen) {
+        const BuzzerNote& bn = customSeqBuf[customSeqIdx++];
+        if (bn.freq > 0) tone(PIN_BUZZER, bn.freq);
+        else hwBuzzerSilence();
+        buzStopMs = now + bn.durMs;
       } else {
-        buzPlayingWarn = false;
+        buzPlayingSeq = false;
         hwBuzzerSilence();
       }
     }

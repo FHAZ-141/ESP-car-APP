@@ -90,6 +90,9 @@ struct CarTelemetry {
   DriveSubMode activeMode = MODE_MECANUM_STD;
   uint8_t  activeGear = 2;
   uint8_t  activePivot = PIVOT_CENTER;
+  uint8_t  torqueBiasFrontPct = 50; // v2.2: 0..100 (default 50 = 50:50)
+  uint8_t  activeMacroId = 0;       // v2.2: 0=none, 1..8=active macro
+  bool     matrixEnabled = false;   // v2.2: 4x18 tail pixel sign active
   bool     q1CmdOn = false;
   float    vbatV = 0.0f;
   float    currA = 0.0f;
@@ -128,6 +131,12 @@ public:
   void setTempSensorPresent(bool present);
   bool isTempSensorPresent() const;
 
+  // v2.2 extensions (thread-safe, callable from Core 0 WS handler)
+  void setTorqueBias(uint8_t frontPct);
+  uint8_t getTorqueBias() const;
+  void zeroHeadlessHeading(float currentYawDeg);
+  float getHeadlessYawOffset() const;
+
   // ---- Core 0: packet ingest (locks internally) ----
   void onValidUdpPacket(const UdpDrivePacket& pkt, uint32_t nowMs);
   void triggerFault(uint16_t faultBit);
@@ -152,6 +161,7 @@ public:
     uint32_t lastPktAgeMs;   // 0xFFFFFFFF when no packet has ever arrived
     uint16_t lastPktSeq;
     uint8_t  activeMacroId;
+    uint8_t  torqueBiasFrontPct;
     float    slipEstDeg;
     bool     tempSensorPresent;
   };
@@ -211,6 +221,10 @@ private:
   uint8_t lastMacroSeq_ = 0;
   uint8_t activeMacroId_ = 0;
   uint32_t macroStartMs_ = 0;
+  float macroStartYawDeg_ = 0.0f;
+
+  uint8_t torqueBiasFrontPct_ = 50; // 0..100 (default 50 = 50:50)
+  float headlessYawOffsetDeg_ = 0.0f;
 
   bool handbrakeActive_ = false;
   uint32_t handbrakeStartMs_ = 0;
