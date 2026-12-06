@@ -1,0 +1,595 @@
+#include "hw_drivers.h"
+#include "car_config.h"
+#include <Arduino.h>
+#include <Wire.h>
+#include "driver/pcnt.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+namespace {
+constexpr int MOTOR_PINS[4][2] = {
+  {PIN_M1_IN1, PIN_M1_IN2},
+  {PIN_M2_IN1, PIN_M2_IN2},
+  {PIN_M3_IN1, PIN_M3_IN2},
+  {PIN_M4_IN1, PIN_M4_IN2}
+};
+constexpr int ENC_PINS[4][2] = {
+  {PIN_ENC_M1_A, PIN_ENC_M1_B},
+  {PIN_ENC_M2_A, PIN_ENC_M2_B},
+  {PIN_ENC_M3_A, PIN_ENC_M3_B},
+  {PIN_ENC_M4_A, PIN_ENC_M4_B}
+};
+constexpr pcnt_unit_t PCNT_UNITS[4] = {
+  PCNT_UNIT_0, PCNT_UNIT_1, PCNT_UNIT_2, PCNT_UNIT_3
+};
+
+int32_t encAccum[4] = {0, 0, 0, 0};
+bool    imuPresent  = false;
+bool    inaPresent  = false;
+float   gyroZBiasDps = 0.0f;
+float   yawRateFilt  = 0.0f;
+float   yawEstAccum  = 0.0f;
+float   refGx        = 0.0f;
+float   refGy        = 0.0f;
+float   refGz        = 1.0f;
+float   accFiltX     = 0.0f;
+float   accFiltY     = 0.0f;
+float   accFiltZ     = 1.0f;
+
+SemaphoreHandle_t i2cMutex = nullptr;
+volatile bool imuCalRequested = false;
+
+// ---- Fan soft PWM: 50 Hz (20 ms) with 1 % (200 us) steps, fully esp_timer driven ----
+// PIN_FAN_PWM (GPIO 12) intentionally uses ZERO LEDC channels: the ESP32-S3's 8 LEDC
+// channels are all consumed by the 4x2 motor driver inputs.
+constexpr uint64_t FAN_PWM_PERIOD_US = 20000ULL; // 50 Hz
+constexpr uint64_t FAN_PWM_STEP_US   = 200ULL;   // 1 % of the 20 ms period
+volatile uint8_t  cachedFanDuty = 0;
+uint8_t  cachedFanLvl  = 0;
+bool     fanTimerReady  = false;
+esp_timer_handle_t fanPeriodTimer = nullptr;
+esp_timer_handle_t fanLowTimer    = nullptr;
+
+// ---- Shared I2C health (debounce + bus recovery) ----
+constexpr uint8_t I2C_FAIL_LIMIT          = 3;  // consecutive failures before the link is reported down
+constexpr uint8_t I2C_RECOVER_RETRY_EVERY = 50; // while still down, retry recovery every N failures
+bool    imuLinkOk = true;                       // debounced link state actually reported to the safety layer
+bool    inaLinkOk = true;
+uint8_t imuFailStreak = 0;
+uint8_t inaFailStreak = 0;
+float   lastTiltDeg   = 0.0f;
+float   cachedVbatV = 0.0f, cachedCurrA = 0.0f, cachedPwrW = 0.0f;
+bool    cachedCurrSat = false;
+
+// v1.6: the vehicle carries no DS18B20; thermal telemetry is a fixed placeholder so that
+// FAULT_TEMP_OFFLINE can never be raised.
+constexpr float HW_ASSUMED_TEMP_C = 25.0f;
+
+// Non-blocking buzzer & Haruhikage easter egg state
+struct Note { uint16_t freq; uint16_t durMs; };
+const Note HARUHIKAGE_MOTIF[] = {
+  {587, 260}, {659, 260}, {740, 260}, {880, 520},
+  {740, 260}, {659, 260}, {587, 520}, {0, 120},
+  {494, 260}, {587, 260}, {659, 520}, {587, 520}
+};
+constexpr uint8_t SONG_LEN = sizeof(HARUHIKAGE_MOTIF) / sizeof(Note);
+bool     buzPlayingSong = false;
+uint8_t  songIdx = 0;
+uint32_t buzStopMs = 0;
+
+// Two-beep warning pattern: 1800 Hz 80 ms -> 60 ms silence -> 1800 Hz 80 ms
+const Note WARN_DOUBLE_BEEP[] = {
+  {1800, 80}, {0, 60}, {1800, 80}
+};
+constexpr uint8_t WARN_LEN = sizeof(WARN_DOUBLE_BEEP) / sizeof(Note);
+bool     buzPlayingWarn = false;
+uint8_t  warnIdx = 0;
+
+bool i2cProbe(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
+}
+
+// Fan PWM timer callbacks (run in the ESP-IDF esp_timer task, never in an ISR):
+// one periodic timer marks the 20 ms cycle start (rising edge), one one-shot timer marks
+// the falling edge at duty * 200 us. Both are fully non-blocking w.r.t. loop().
+void fanPwmLowEdgeCb(void*) {
+  // 0 % must stay low; 100 % must stay high even if a stale falling edge was pending.
+  if (cachedFanDuty < 100) digitalWrite(PIN_FAN_PWM, LOW);
+}
+
+void fanPwmPeriodCb(void*) {
+  const uint8_t d = cachedFanDuty;
+  if (d == 0) { digitalWrite(PIN_FAN_PWM, LOW); return; }
+  if (d >= 100) { digitalWrite(PIN_FAN_PWM, HIGH); return; }
+  digitalWrite(PIN_FAN_PWM, HIGH); // rising edge at t = 0 of the 20 ms cycle
+  (void)esp_timer_stop(fanLowTimer); // drop a stale pending falling edge, if any
+  esp_timer_start_once(fanLowTimer, static_cast<uint64_t>(d) * FAN_PWM_STEP_US);
+}
+
+// Standard I2C bus-clear: clock 9 bits so a slave stuck holding SDA low releases it, then
+// issue a STOP and re-init the driver. MUST be called with i2cMutex held (Wire is torn down).
+void i2cBusRecoverLocked() {
+  Wire.end();
+  pinMode(PIN_I2C_SCL, OUTPUT);
+  pinMode(PIN_I2C_SDA, INPUT_PULLUP);
+  digitalWrite(PIN_I2C_SCL, HIGH);
+  delayMicroseconds(5);
+  for (int i = 0; i < 9; i++) {
+    digitalWrite(PIN_I2C_SCL, LOW);
+    delayMicroseconds(5);
+    digitalWrite(PIN_I2C_SCL, HIGH);
+    delayMicroseconds(5);
+  }
+  pinMode(PIN_I2C_SDA, OUTPUT);
+  digitalWrite(PIN_I2C_SDA, LOW);  // SDA low while SCL high -> START (resets slave bit counter)
+  delayMicroseconds(5);
+  digitalWrite(PIN_I2C_SCL, LOW);
+  delayMicroseconds(5);
+  digitalWrite(PIN_I2C_SDA, HIGH); // SDA high while SCL low
+  delayMicroseconds(5);
+  digitalWrite(PIN_I2C_SCL, HIGH); // -> STOP, bus idle
+  delayMicroseconds(5);
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
+}
+
+// One failed transfer: debounce it. Returns true once the link must be reported as down.
+// MUST be called with i2cMutex held.
+bool i2cNoteFailure(uint8_t& streak) {
+  if (streak < 255) streak++;
+  if (streak < I2C_FAIL_LIMIT) return false; // single-shot glitch: keep the last valid state
+  if (streak == I2C_FAIL_LIMIT || (streak % I2C_RECOVER_RETRY_EVERY) == 0) {
+    i2cBusRecoverLocked();                   // 9-SCL pulse unlock + Wire.begin() re-init
+  }
+  return true;
+}
+
+// True 4x quadrature PCNT decoding (Channel 0 on A-phase + Channel 1 on B-phase -> matches ENC_PPR_NOM=828)
+void setupPcntUnit4x(int idx) {
+  pcnt_config_t ch0 = {};
+  ch0.pulse_gpio_num = ENC_PINS[idx][0];
+  ch0.ctrl_gpio_num  = ENC_PINS[idx][1];
+  ch0.unit           = PCNT_UNITS[idx];
+  ch0.channel        = PCNT_CHANNEL_0;
+  ch0.pos_mode       = PCNT_COUNT_INC;
+  ch0.neg_mode       = PCNT_COUNT_DEC;
+  ch0.lctrl_mode     = PCNT_MODE_REVERSE;
+  ch0.hctrl_mode     = PCNT_MODE_KEEP;
+  ch0.counter_h_lim  = 30000;
+  ch0.counter_l_lim  = -30000;
+  pcnt_unit_config(&ch0);
+
+  pcnt_config_t ch1 = {};
+  ch1.pulse_gpio_num = ENC_PINS[idx][1];
+  ch1.ctrl_gpio_num  = ENC_PINS[idx][0];
+  ch1.unit           = PCNT_UNITS[idx];
+  ch1.channel        = PCNT_CHANNEL_1;
+  ch1.pos_mode       = PCNT_COUNT_DEC;
+  ch1.neg_mode       = PCNT_COUNT_INC;
+  ch1.lctrl_mode     = PCNT_MODE_REVERSE;
+  ch1.hctrl_mode     = PCNT_MODE_KEEP;
+  ch1.counter_h_lim  = 30000;
+  ch1.counter_l_lim  = -30000;
+  pcnt_unit_config(&ch1);
+
+  pcnt_set_filter_value(PCNT_UNITS[idx], 100);
+  pcnt_filter_enable(PCNT_UNITS[idx]);
+  pcnt_counter_pause(PCNT_UNITS[idx]);
+  pcnt_counter_clear(PCNT_UNITS[idx]);
+  pcnt_counter_resume(PCNT_UNITS[idx]);
+}
+
+void setDriverPinsHiZ() {
+  for (int i = 0; i < 4; i++) {
+    ledcDetach(MOTOR_PINS[i][0]);
+    ledcDetach(MOTOR_PINS[i][1]);
+    pinMode(MOTOR_PINS[i][0], INPUT);
+    pinMode(MOTOR_PINS[i][1], INPUT);
+  }
+}
+
+void attachDriverPwm() {
+  for (int i = 0; i < 4; i++) {
+    ledcAttach(MOTOR_PINS[i][0], 20000, 8);
+    ledcAttach(MOTOR_PINS[i][1], 20000, 8);
+    ledcWrite(MOTOR_PINS[i][0], 0);
+    ledcWrite(MOTOR_PINS[i][1], 0);
+  }
+}
+bool pwmAttached = false;
+} // namespace
+
+void hwInitAll() {
+  i2cMutex = xSemaphoreCreateMutex();
+
+  // 1. Force Q1 OFF immediately at boot (paired with external 10k pulldown)
+  pinMode(PIN_Q1_PWR_EN, OUTPUT);
+  digitalWrite(PIN_Q1_PWR_EN, LOW);
+  setDriverPinsHiZ();
+  pwmAttached = false;
+
+  // 2. Buzzer (low-level active -> HIGH = silent)
+  pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_BUZZER, HIGH);
+
+  // 3. Fan 50Hz software PWM on GPIO 12 (0 LEDC channels used, since ESP32-S3's 8 LEDC
+  //    channels are all used by 4x2 motors). Two esp_timer timers generate the 1 %-step edges.
+  pinMode(PIN_FAN_PWM, OUTPUT);
+  digitalWrite(PIN_FAN_PWM, LOW);
+  cachedFanDuty = 0;
+  cachedFanLvl  = 0;
+  if (!fanTimerReady) {
+    esp_timer_create_args_t periodArgs = {};
+    periodArgs.callback = &fanPwmPeriodCb;
+    periodArgs.dispatch_method = ESP_TIMER_TASK;
+    periodArgs.name = "fan_pwm_period";
+    periodArgs.skip_unhandled_events = true; // never burst-replay missed 20 ms ticks
+
+    esp_timer_create_args_t lowArgs = {};
+    lowArgs.callback = &fanPwmLowEdgeCb;
+    lowArgs.dispatch_method = ESP_TIMER_TASK;
+    lowArgs.name = "fan_pwm_low";
+
+    if (esp_timer_create(&periodArgs, &fanPeriodTimer) == ESP_OK &&
+        esp_timer_create(&lowArgs, &fanLowTimer) == ESP_OK &&
+        esp_timer_start_periodic(fanPeriodTimer, FAN_PWM_PERIOD_US) == ESP_OK) {
+      fanTimerReady = true;
+    } else {
+      fanTimerReady = false;
+      Serial.println(F("[FAN] esp_timer create/start failed -> loop() polling fallback"));
+    }
+  }
+
+  // 4. 4x PCNT Hardware Quadrature Encoders (4x mode)
+  for (int i = 0; i < 4; i++) setupPcntUnit4x(i);
+
+  // 5. Shared I2C (GY-521 + INA226)
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
+  imuPresent = i2cProbe(I2C_ADDR_MPU6050);
+  if (imuPresent) {
+    Wire.beginTransmission(I2C_ADDR_MPU6050);
+    Wire.write(0x6B); Wire.write(0x00); // Wake MPU-6050
+    Wire.endTransmission();
+    Wire.beginTransmission(I2C_ADDR_MPU6050);
+    Wire.write(0x1B); Wire.write(0x10); // ±1000 deg/s
+    Wire.endTransmission();
+    hwCalibrateImuZero();
+  }
+  inaPresent = i2cProbe(I2C_ADDR_INA226);
+  if (inaPresent) {
+    Wire.beginTransmission(I2C_ADDR_INA226);
+    Wire.write(0x00); Wire.write(0x45); Wire.write(0x27);
+    Wire.endTransmission();
+  }
+  imuLinkOk = imuPresent;
+  inaLinkOk = inaPresent;
+  imuFailStreak = 0;
+  inaFailStreak = 0;
+
+  // 6. DS18B20 removed in v1.6: the vehicle is not fitted with a temperature sensor,
+  //    so no OneWire/DallasTemperature polling and no FAULT_TEMP_OFFLINE source.
+}
+
+void hwSetQ1Power(bool on) {
+  if (!on) {
+    if (pwmAttached) { setDriverPinsHiZ(); pwmAttached = false; }
+    digitalWrite(PIN_Q1_PWR_EN, LOW);
+  } else {
+    digitalWrite(PIN_Q1_PWR_EN, HIGH);
+    if (!pwmAttached) { attachDriverPwm(); pwmAttached = true; }
+  }
+}
+
+void hwApplyMotorCommand(const MotorCommand& cmd, bool q1On) {
+  if (!q1On) {
+    hwSetQ1Power(false);
+    return;
+  }
+  if (!pwmAttached) { attachDriverPwm(); pwmAttached = true; }
+  constexpr int MOTOR_DIR_SIGN[4] = {-1, 1, -1, 1}; // Bench-verified v3.4: M1(FL) & M3(RL) mirrored
+  for (int i = 0; i < 4; i++) {
+    int p1 = MOTOR_PINS[i][0], p2 = MOTOR_PINS[i][1];
+    int signedPwm = cmd.pwmOut[i] * MOTOR_DIR_SIGN[i];
+    if (cmd.bridgeMode[i] == BRIDGE_BRAKE) {
+      ledcWrite(p1, 255);
+      ledcWrite(p2, 255);
+    } else if (cmd.bridgeMode[i] == BRIDGE_COAST || signedPwm == 0) {
+      ledcWrite(p1, 0);
+      ledcWrite(p2, 0);
+    } else if (signedPwm > 0) {
+      ledcWrite(p1, signedPwm);
+      ledcWrite(p2, 0);
+    } else {
+      ledcWrite(p1, 0);
+      ledcWrite(p2, -signedPwm);
+    }
+  }
+}
+
+void hwReadEncodersRpm(float dtSec, float outRpm[4], int32_t outCounts[4]) {
+  constexpr int ENC_DIR_SIGN[4] = {-1, 1, -1, 1}; // Bench-verified v3.4: M1(FL) & M3(RL) mirrored
+  for (int i = 0; i < 4; i++) {
+    int16_t raw = 0;
+    pcnt_get_counter_value(PCNT_UNITS[i], &raw);
+    pcnt_counter_clear(PCNT_UNITS[i]);
+    int32_t cnt = static_cast<int32_t>(raw) * ENC_DIR_SIGN[i];
+    encAccum[i] += cnt;
+    outCounts[i] = encAccum[i];
+    outRpm[i] = (dtSec > 0.001f) ? (static_cast<float>(cnt) / ENC_PPR_NOM) * (60.0f / dtSec) : 0.0f;
+  }
+}
+
+void hwRequestImuCalibration() {
+  imuCalRequested = true;
+}
+
+bool hwProcessPendingImuCal() {
+  if (!imuCalRequested) return false;
+  imuCalRequested = false;
+  hwCalibrateImuZero();
+  return true;
+}
+
+void hwCalibrateImuZero() {
+  if (!imuPresent) return;
+  if (i2cMutex) xSemaphoreTake(i2cMutex, portMAX_DELAY);
+  float sumGz = 0.0f, sumAx = 0.0f, sumAy = 0.0f, sumAz = 0.0f;
+  int valid = 0;
+  for (int i = 0; i < 100; i++) {
+    Wire.beginTransmission(I2C_ADDR_MPU6050);
+    Wire.write(0x3B);
+    if (Wire.endTransmission(false) == 0 && Wire.requestFrom(I2C_ADDR_MPU6050, (uint8_t)14) == 14) {
+      int16_t ax = (Wire.read() << 8) | Wire.read();
+      int16_t ay = (Wire.read() << 8) | Wire.read();
+      int16_t az = (Wire.read() << 8) | Wire.read();
+      Wire.read(); Wire.read();
+      Wire.read(); Wire.read();
+      Wire.read(); Wire.read();
+      int16_t gz = (Wire.read() << 8) | Wire.read();
+      sumAx += ax / 16384.0f;
+      sumAy += ay / 16384.0f;
+      sumAz += az / 16384.0f;
+      sumGz += gz / 32.8f;
+      valid++;
+    }
+    delay(5);
+  }
+  if (valid > 20) {
+    gyroZBiasDps = sumGz / static_cast<float>(valid);
+    yawEstAccum = 0.0f;
+    float gx = sumAx / static_cast<float>(valid);
+    float gy = sumAy / static_cast<float>(valid);
+    float gzRef = sumAz / static_cast<float>(valid);
+    float gMag = sqrtf(gx * gx + gy * gy + gzRef * gzRef);
+    if (gMag > 0.5f) {
+      refGx = gx / gMag;
+      refGy = gy / gMag;
+      refGz = gzRef / gMag;
+      accFiltX = refGx;
+      accFiltY = refGy;
+      accFiltZ = refGz;
+    }
+  }
+  if (i2cMutex) xSemaphoreGive(i2cMutex);
+}
+
+void hwReadImu(float dtSec, float& yawRateDps, float& yawEstDeg, float& tiltDeg, bool& imuOk) {
+  if (!imuPresent) { yawRateDps = 0.0f; yawEstDeg = yawEstAccum; tiltDeg = 0.0f; imuOk = false; return; }
+  if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(5)) != pdTRUE) {
+    // Bus busy (another task owns I2C) is NOT a sensor failure: hold the last valid state.
+    yawRateDps = yawRateFilt; yawEstDeg = yawEstAccum; tiltDeg = lastTiltDeg; imuOk = imuLinkOk;
+    return;
+  }
+
+  Wire.beginTransmission(I2C_ADDR_MPU6050);
+  Wire.write(0x3B);
+  const bool ok = (Wire.endTransmission(false) == 0) &&
+                  (Wire.requestFrom(I2C_ADDR_MPU6050, (uint8_t)14) == 14);
+  if (!ok) {
+    const bool linkDown = i2cNoteFailure(imuFailStreak); // may run 9-SCL recovery under the mutex
+    if (linkDown) imuLinkOk = false;
+    if (i2cMutex) xSemaphoreGive(i2cMutex);
+    // Single/double glitch: report the previous good values and the previous ok state.
+    yawRateDps = yawRateFilt; yawEstDeg = yawEstAccum; tiltDeg = lastTiltDeg; imuOk = imuLinkOk;
+    return;
+  }
+  int16_t ax = (Wire.read() << 8) | Wire.read();
+  int16_t ay = (Wire.read() << 8) | Wire.read();
+  int16_t az = (Wire.read() << 8) | Wire.read();
+  Wire.read(); Wire.read();
+  Wire.read(); Wire.read();
+  Wire.read(); Wire.read();
+  int16_t gz = (Wire.read() << 8) | Wire.read();
+  if (i2cMutex) xSemaphoreGive(i2cMutex);
+
+  imuFailStreak = 0;
+  imuLinkOk = true;
+
+  float gzDps = (gz / 32.8f) - gyroZBiasDps;
+  yawRateFilt += 0.35f * (gzDps - yawRateFilt);
+  yawRateDps = yawRateFilt;
+  yawEstAccum += yawRateDps * dtSec;
+  yawEstDeg = yawEstAccum;
+
+  float axf = ax / 16384.0f, ayf = ay / 16384.0f, azf = az / 16384.0f;
+  float mag = sqrtf(axf * axf + ayf * ayf + azf * azf);
+  // Reject transient shock/impact spikes (<0.4g or >2.2g) and low-pass filter
+  // gravity vector (~80ms tau at 100Hz) so motor jolt vibration cannot false-trip rollover.
+  if (mag >= 0.4f && mag <= 2.2f) {
+    constexpr float ACC_LPF_ALPHA = 0.12f;
+    accFiltX += ACC_LPF_ALPHA * ((axf / mag) - accFiltX);
+    accFiltY += ACC_LPF_ALPHA * ((ayf / mag) - accFiltY);
+    accFiltZ += ACC_LPF_ALPHA * ((azf / mag) - accFiltZ);
+  }
+  float fMag = sqrtf(accFiltX * accFiltX + accFiltY * accFiltY + accFiltZ * accFiltZ);
+  float dot = (fMag > 0.2f) ? ((accFiltX * refGx + accFiltY * refGy + accFiltZ * refGz) / fMag) : 1.0f;
+  tiltDeg = (fMag > 0.2f) ? acosf(constrain(dot, -1.0f, 1.0f)) * 57.29578f : 0.0f;
+  lastTiltDeg = tiltDeg;
+  imuOk = true;
+}
+
+void hwReadIna226(float& vbatV, float& currA, float& pwrW, bool& sat, bool& inaOk) {
+  if (!inaPresent) { vbatV = 0; currA = 0; pwrW = 0; sat = false; inaOk = false; return; }
+  if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(5)) != pdTRUE) {
+    // Bus busy: not a sensor failure, keep the last valid sample so no false Vbat-low fault.
+    vbatV = cachedVbatV; currA = cachedCurrA; pwrW = cachedPwrW; sat = cachedCurrSat; inaOk = inaLinkOk;
+    return;
+  }
+
+  auto readReg16 = [](uint8_t reg, uint16_t& val) -> bool {
+    Wire.beginTransmission(I2C_ADDR_INA226);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) return false;
+    if (Wire.requestFrom(I2C_ADDR_INA226, (uint8_t)2) != 2) return false;
+    val = (Wire.read() << 8) | Wire.read();
+    return true;
+  };
+  uint16_t shuntRaw = 0, busRaw = 0;
+  bool ok = readReg16(0x01, shuntRaw) && readReg16(0x02, busRaw);
+  if (!ok) {
+    const bool linkDown = i2cNoteFailure(inaFailStreak); // may run 9-SCL recovery under the mutex
+    if (linkDown) inaLinkOk = false;
+    if (i2cMutex) xSemaphoreGive(i2cMutex);
+    vbatV = cachedVbatV; currA = cachedCurrA; pwrW = cachedPwrW; sat = cachedCurrSat; inaOk = inaLinkOk;
+    return;
+  }
+  if (i2cMutex) xSemaphoreGive(i2cMutex);
+
+  inaFailStreak = 0;
+  inaLinkOk = true;
+
+  float shuntV = static_cast<int16_t>(shuntRaw) * 2.5e-6f;
+  vbatV = busRaw * 1.25e-3f;
+  currA = shuntV / INA226_SHUNT_OHM;
+  pwrW  = vbatV * fabsf(currA);
+  sat   = fabsf(currA) >= INA226_SAT_AMP;
+
+  cachedVbatV  = vbatV;
+  cachedCurrA  = currA;
+  cachedPwrW   = pwrW;
+  cachedCurrSat = sat;
+  inaOk = true;
+}
+
+void hwSetFanManualDuty(uint8_t dutyPct) {
+  const uint8_t d = (dutyPct > 100) ? 100 : dutyPct;
+  if (d == cachedFanDuty) return; // unchanged duty: never re-arm / reset the PWM state
+  cachedFanDuty = d;
+  cachedFanLvl = (d == 0) ? 0 : (d < 50 ? 1 : (d < 80 ? 2 : 3));
+
+  if (!fanTimerReady) { hwTickFanPwm(); return; } // legacy polling fallback path
+
+  // Immediate rail handling; intermediate duties are latched at the next 20 ms cycle edge.
+  if (d == 0) {
+    (void)esp_timer_stop(fanLowTimer);
+    digitalWrite(PIN_FAN_PWM, LOW);
+  } else if (d >= 100) {
+    (void)esp_timer_stop(fanLowTimer);
+    digitalWrite(PIN_FAN_PWM, HIGH);
+  }
+}
+
+void hwTickFanPwm() {
+  // The esp_timer PWM owns the pin whenever it started successfully; this hook is only a
+  // fallback for the (unexpected) case where timer creation failed at boot.
+  if (fanTimerReady) return;
+  if (cachedFanDuty == 0 || cachedFanDuty >= 100) return; // rails are driven by hwSetFanManualDuty()
+  uint32_t phaseUs = micros() % static_cast<uint32_t>(FAN_PWM_PERIOD_US);
+  digitalWrite(PIN_FAN_PWM,
+               (phaseUs < static_cast<uint32_t>(cachedFanDuty) * FAN_PWM_STEP_US) ? HIGH : LOW);
+}
+
+void hwUpdateThermalFan(float& tempC, uint8_t& fanDutyPct, uint8_t& fanLevel, bool& tempOk) {
+  // v1.6: no DS18B20 fitted on the vehicle. Keep the exact API for main.cpp/net_ota.cpp,
+  // but never poll OneWire and never report an offline sensor (so FAULT_TEMP_OFFLINE stays clear).
+  hwTickFanPwm(); // no-op while the esp_timer PWM owns GPIO 12
+  tempC      = HW_ASSUMED_TEMP_C;
+  fanDutyPct = cachedFanDuty;
+  fanLevel   = cachedFanLvl;
+  tempOk     = true;
+}
+
+// File-local buzzer helpers (Note has internal linkage -> keep these static).
+static void hwBuzzerSilence() {
+  noTone(PIN_BUZZER);
+  digitalWrite(PIN_BUZZER, HIGH); // low-level active buzzer -> HIGH = silent
+}
+
+static void hwBuzzerPlayNote(const Note& n) {
+  if (n.freq > 0) tone(PIN_BUZZER, n.freq);
+  else hwBuzzerSilence();
+}
+
+void hwBuzzerBeep(uint16_t freqHz, uint16_t durMs) {
+  buzPlayingSong = false;
+  buzPlayingWarn = false;
+  if (freqHz > 0) { tone(PIN_BUZZER, freqHz); buzStopMs = millis() + durMs; }
+  else { hwBuzzerSilence(); buzStopMs = 0; }
+}
+
+void hwBuzzerPlayHaruhikage() {
+  buzPlayingSong = true;
+  buzPlayingWarn = false;
+  songIdx = 0;
+  buzStopMs = millis();
+}
+
+void hwBuzzerWarnPulse() {
+  // Non-blocking: only arms the two-beep pattern, hwBuzzerTick() advances it.
+  buzPlayingSong = false;
+  buzPlayingWarn = true;
+  warnIdx = 0;
+  buzStopMs = millis(); // first note starts on the next tick
+}
+
+void hwBuzzerTick() {
+  uint32_t now = millis();
+  if (buzPlayingSong) {
+    if (now >= buzStopMs) {
+      if (songIdx < SONG_LEN) {
+        const Note& n = HARUHIKAGE_MOTIF[songIdx++];
+        hwBuzzerPlayNote(n);
+        buzStopMs = now + n.durMs;
+      } else {
+        buzPlayingSong = false;
+        hwBuzzerSilence();
+      }
+    }
+  } else if (buzPlayingWarn) {
+    if (now >= buzStopMs) {
+      if (warnIdx < WARN_LEN) {
+        const Note& n = WARN_DOUBLE_BEEP[warnIdx++];
+        hwBuzzerPlayNote(n);
+        buzStopMs = now + n.durMs;
+      } else {
+        buzPlayingWarn = false;
+        hwBuzzerSilence();
+      }
+    }
+  } else if (buzStopMs != 0 && now >= buzStopMs) {
+    hwBuzzerSilence();
+    buzStopMs = 0;
+  }
+}
+
+void hwRunUsbBenchSelfTest(char cmd) {
+  if (cmd == 'i') {
+    Serial.printf("[BENCH] I2C MPU6050=%s(link=%d,fail=%u) INA226=%s(link=%d,fail=%u)\n",
+                  imuPresent ? "OK" : "MISSING", imuLinkOk ? 1 : 0, (unsigned)imuFailStreak,
+                  inaPresent ? "OK" : "MISSING", inaLinkOk ? 1 : 0, (unsigned)inaFailStreak);
+  } else if (cmd == 'e') {
+    Serial.printf("[BENCH] 4x Enc Counts: FL=%ld FR=%ld RL=%ld RR=%ld\n",
+                  (long)encAccum[0], (long)encAccum[1], (long)encAccum[2], (long)encAccum[3]);
+  } else if (cmd == 't') {
+    Serial.printf("[BENCH] Temp=%.1fC (fixed, DS18B20 disabled) Fan=%u%% Lv.%u FanTimer=%d\n",
+                  HW_ASSUMED_TEMP_C, (unsigned)cachedFanDuty, (unsigned)cachedFanLvl,
+                  fanTimerReady ? 1 : 0);
+  } else if (cmd == 'b') {
+    Serial.println(F("[BENCH] Playing Haruhikage motif..."));
+    hwBuzzerPlayHaruhikage();
+  } else if (cmd == 'w') {
+    Serial.println(F("[BENCH] Double-beep warning..."));
+    hwBuzzerWarnPulse();
+  }
+}
