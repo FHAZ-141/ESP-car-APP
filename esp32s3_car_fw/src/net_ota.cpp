@@ -151,19 +151,13 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
         return;
       }
       ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"SESSION_TAKEN_OVER\"}");
-      otaTokenValid = false;
     }
 
     const char* pin = doc["pin"] | "";
     if (activePairPin != String(pin)) {
       pinFailCount++;
-      if (pinFailCount >= 5) {
-        pinLockUntilMs = now + 30000;
-        pinFailCount = 0;
-        ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"LOCKED_OUT\",\"lockSec\":30}");
-      } else {
-        ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"BAD_PIN\"}");
-      }
+      if (pinFailCount >= 5) { pinLockUntilMs = now + 30000; pinFailCount = 0; }
+      ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"BAD_PIN\"}");
       return;
     }
     pinFailCount = 0;
@@ -638,25 +632,32 @@ void netOtaLoop() {
       UdpDrivePacket pkt;
       udp.read(reinterpret_cast<uint8_t*>(&pkt), UDP_PACKET_BYTES);
       uint32_t now = millis();
-      if (pkt.magic == UDP_MAGIC_HEADER && pkt.sessionId == sessionId && verifyUdpMacTag(sessionKey, pkt)) {
-        if (isSeqNewer(pkt.seq, lastUdpSeq, hasPrevSeq)) {
-          lastUdpSeq = pkt.seq;
-          hasPrevSeq = true;
-          const uint32_t rxStampUs = micros();
-          portENTER_CRITICAL(gMux);
-          lastUdpRxUs      = rxStampUs;
-          lastUdpRxPending = true;
-          portEXIT_CRITICAL(gMux);
-          gEngine->onValidUdpPacket(pkt, now);
-        }
-      } else {
-        // Rate-limit forged/malformed UDP packets -> invalidate session on flood
-        if (now - badMacWindowMs > 1000) { badMacWindowMs = now; badMacCount = 0; }
-        if (++badMacCount > 20) {
-          sessionActive = false;
-          hasPrevSeq = false;
-          otaTokenValid = false;
-          ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"MAC_FLOOD_SESSION_RESET\"}");
+      if (pkt.magic == UDP_MAGIC_HEADER && pkt.sessionId == sessionId) {
+        if (verifyUdpMacTag(sessionKey, pkt)) {
+          if (isSeqNewer(pkt.seq, lastUdpSeq, hasPrevSeq)) {
+            lastUdpSeq = pkt.seq;
+            hasPrevSeq = true;
+            // Stamp the instant a genuinely authenticated frame is accepted, so
+            // Core 1's post-hwApplyMotorCommand() sample covers the whole
+            // UDP-RX -> engine ingest -> PWM apply chain.
+            const uint32_t rxStampUs = micros();
+            portENTER_CRITICAL(gMux);
+            lastUdpRxUs      = rxStampUs;
+            lastUdpRxPending = true;
+            portEXIT_CRITICAL(gMux);
+            // MotionSafetyEngine::onValidUdpPacket() takes its own leaf lock, so
+            // the old outer gMux section only widened the critical path; the
+            // engine's contract explicitly allows calling it unwrapped.
+            gEngine->onValidUdpPacket(pkt, now);
+          }
+        } else {
+          // Rate-limit forged UDP packets -> invalidate session on flood
+          if (now - badMacWindowMs > 1000) { badMacWindowMs = now; badMacCount = 0; }
+          if (++badMacCount > 20) {
+            sessionActive = false;
+            hasPrevSeq = false;
+            ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"MAC_FLOOD_SESSION_RESET\"}");
+          }
         }
       }
     } else {

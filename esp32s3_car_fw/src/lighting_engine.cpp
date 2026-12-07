@@ -1,4 +1,5 @@
 #include "lighting_engine.h"
+#include "lighting_matrix.h"
 #include "car_config.h"
 #include <math.h>
 #include <string.h>
@@ -76,16 +77,8 @@ inline uint16_t idxFront(uint8_t x)  { return (x < 16) ? (15 - x) : 0; }
 inline uint16_t idxUnderL(uint8_t y) { return (y < 16) ? (16 + y) : 16; }
 inline uint16_t idxUnderR(uint8_t y) { return (y < 16) ? (47 - y) : 32; }
 
-#ifndef REAR_SERPENTINE
-#define REAR_SERPENTINE 1
-#endif
 inline uint16_t rearXY(uint8_t col, uint8_t row) {
-  if (row >= 4 || col >= 18) return 48;
-  uint8_t invRow = 3 - row;
-  uint16_t offset = (REAR_SERPENTINE && (invRow % 2 == 1))
-      ? (invRow * 18 + col)
-      : (invRow * 18 + (17 - col));
-  return 48 + offset;
+  return rearMatrixIndex(col, row);
 }
 
 inline uint16_t loopLed(uint16_t p) {
@@ -484,18 +477,7 @@ void renderTrackTelemetry(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& te
   }
 }
 
-// ---- L0.5: v2.2 Tail 4x18 Pixel Sign (above L0, below L3/L4/L6/L7) ----
-void applyTailMatrixOverlay(LightRgb leds[LED_TOTAL_COUNT], const LightMatrixOverlay& m) {
-  const LightRgb onCol = rgbFromHex(m.color);
-  const LightRgb offCol = rgbOf(0, 0, 0);
-  for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
-    const char* rowStr = m.rows[r];
-    for (uint8_t c = 0; c < MATRIX_COLS; c++) {
-      bool lit = (rowStr != nullptr && rowStr[c] == '1');
-      leds[rearXY(c, r)] = lit ? onCol : offCol;
-    }
-  }
-}
+// L0.5 applyTailMatrixOverlay() is provided by lighting_matrix.h / lighting_matrix.cpp
 
 // ---- L1: Forza Drift Chevrons ----
 void applyDriftChevrons(LightRgb leds[LED_TOTAL_COUNT], float dt) {

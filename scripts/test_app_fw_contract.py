@@ -1,63 +1,86 @@
-import hashlib
-import hmac
 import os
-import struct
+import re
+import sys
 
 ROOT_APP = r'e:\Deepseek Workspace\esp32s3_car_android_v2.0'
-ROOT_FW = r'E:\esp32s3_car_fw_v1.6'
-checks = 0
-fails = 0
+ROOT_FW_REPO = os.path.join(ROOT_APP, 'esp32s3_car_fw')
+ROOT_FW_E = r'E:\esp32s3_car_fw_v1.6'
+ROOT_FW_WS = r'e:\Deepseek Workspace\esp32s3_car_fw_v1.6'
 
+failures = []
 
 def check(cond, msg):
-    global checks, fails
-    checks += 1
-    if not cond:
-        fails += 1
-        print(f'[FAIL] {msg}')
-    else:
+    if cond:
         print(f'[PASS] {msg}')
+    else:
+        print(f'[FAIL] {msg}')
+        failures.append(msg)
 
+# 1. Firmware 3-way parity check (repo == E:\ == workspace)
+fw_files = [
+    r'include\car_config.h', r'include\car_protocol.h', r'include\car_state.h',
+    r'include\hw_drivers.h', r'include\lighting_engine.h', r'include\lighting_matrix.h',
+    r'include\macro_controller.h', r'include\net_ota.h', r'include\udp_crypto.h',
+    r'src\main.cpp', r'src\hw_drivers.cpp', r'src\motion_control.cpp',
+    r'src\macro_controller.cpp', r'src\udp_crypto.cpp', r'src\lighting_engine.cpp',
+    r'src\lighting_matrix.cpp', r'src\net_ota.cpp',
+]
+for rel in fw_files:
+    p_repo = os.path.join(ROOT_FW_REPO, rel)
+    p_e = os.path.join(ROOT_FW_E, rel)
+    p_ws = os.path.join(ROOT_FW_WS, rel)
+    ok = os.path.exists(p_repo) and os.path.exists(p_e) and os.path.exists(p_ws)
+    if ok:
+        b1 = open(p_repo, 'rb').read()
+        b2 = open(p_e, 'rb').read()
+        b3 = open(p_ws, 'rb').read()
+        ok = (b1 == b2 == b3)
+    check(ok, f'FW 3-way parity: {rel}')
 
-def sha256_file(path):
-    return hashlib.sha256(open(path, 'rb').read()).hexdigest()
+# 2. App v2.2 Kotlin sources & manifest/icon presence
+app_base = os.path.join(ROOT_APP, r'app\src\main')
+kt_base = os.path.join(app_base, r'java\com\esp32s3\car')
+required_app_files = [
+    os.path.join(app_base, 'AndroidManifest.xml'),
+    os.path.join(app_base, r'res\mipmap-anydpi-v26\ic_launcher.xml'),
+    os.path.join(app_base, r'res\mipmap-xxxhdpi\ic_launcher.png'),
+    os.path.join(app_base, r'res\xml\file_paths.xml'),
+    os.path.join(kt_base, 'MainActivity.kt'),
+    os.path.join(kt_base, r'protocol\CarProtocolConfig.kt'),
+    os.path.join(kt_base, r'protocol\CarNetworkClient.kt'),
+    os.path.join(kt_base, r'protocol\UdpDriveCodec.kt'),
+    os.path.join(kt_base, r'protocol\MatrixPresets.kt'),
+    os.path.join(kt_base, r'protocol\AppUpdateManager.kt'),
+    os.path.join(kt_base, r'input\GamepadController.kt'),
+    os.path.join(kt_base, r'ui\CockpitTheme.kt'),
+    os.path.join(kt_base, r'ui\CockpitScreen.kt'),
+    os.path.join(kt_base, r'ui\CockpitDrawer.kt'),
+]
+for f in required_app_files:
+    check(os.path.exists(f), f'App file exists: {os.path.relpath(f, ROOT_APP)}')
 
+# 3. Protocol contract checks across App <-> FW
+net_kt = open(os.path.join(kt_base, r'protocol\CarNetworkClient.kt'), encoding='utf-8').read()
+cfg_kt = open(os.path.join(kt_base, r'protocol\CarProtocolConfig.kt'), encoding='utf-8').read()
+main_kt = open(os.path.join(kt_base, 'MainActivity.kt'), encoding='utf-8').read()
+screen_kt = open(os.path.join(kt_base, r'ui\CockpitScreen.kt'), encoding='utf-8').read()
+drawer_kt = open(os.path.join(kt_base, r'ui\CockpitDrawer.kt'), encoding='utf-8').read()
+manifest_xml = open(os.path.join(app_base, 'AndroidManifest.xml'), encoding='utf-8').read()
+net_cpp = open(os.path.join(ROOT_FW_REPO, r'src\net_ota.cpp'), encoding='utf-8').read()
 
-# 1. Firmware source parity between E:\esp32s3_car_fw_v1.6 and Monorepo esp32s3_car_fw
-for rel in [
-    r'src\motion_control.cpp',
-    r'src\main.cpp',
-    r'src\hw_drivers.cpp',
-    r'src\net_ota.cpp',
-    r'src\lighting_engine.cpp',
-    r'include\car_config.h',
-    r'include\net_ota.h',
-    r'include\lighting_engine.h',
-]:
-    p1 = os.path.join(ROOT_FW, rel)
-    p2 = os.path.join(ROOT_APP, 'esp32s3_car_fw', rel)
-    check(os.path.exists(p2) and sha256_file(p1) == sha256_file(p2), f'FW parity: {rel}')
+for cmd in ['set_light', 'set_matrix', 'set_torque_bias', 'headless_zero', 'buzzer', 'buzzer_seq', 'set_fan', 'gyro_cal', 'set_cred', 'req_ota']:
+    check((f'"{cmd}"' in net_kt) and (f'"{cmd}"' in net_cpp), f'WS command parity: {cmd}')
 
-# 2. App UI & ViewModel contract checks
-ui_txt = open(os.path.join(ROOT_APP, r'app\src\main\java\com\esp32car\rc\ui\CarAppUi.kt'), encoding='utf-8').read()
-vm_txt = open(os.path.join(ROOT_APP, r'app\src\main\java\com\esp32car\rc\vm\CarViewModel.kt'), encoding='utf-8').read()
-panel_txt = open(os.path.join(ROOT_APP, r'app\src\main\java\com\esp32car\rc\ui\spatial\SpatialControlPanel.kt'), encoding='utf-8').read()
+check('TARGET_UI_FPS = 120f' in cfg_kt and 'requestHighRefreshRate120Hz' in main_kt, '120fps refresh lock configured')
+check('withFrameNanos' in screen_kt and 'TELEMETRY_SMOOTH_RATE' in screen_kt, '120fps VSYNC telemetry interpolation')
+check('android:icon="@mipmap/ic_launcher"' in manifest_xml, 'App icon wired in AndroidManifest.xml')
+check('BatteryHudPill' in screen_kt and 'HandbrakeHoldButton' in screen_kt, '4-bar battery icon & drift handbrake present')
+check('TriZoneLedPreview' in drawer_kt and 'onMatrixToggleCell' in drawer_kt, 'Tri-zone LED preview & 4x18 hand-draw matrix present')
+check('onUpdateCredentials' in drawer_kt and 'onPlayBuzzerSeq' in drawer_kt, 'set_cred & custom buzzer_seq UI present')
 
-check('text = "正常差速"' in ui_txt and 'vm.setDriveMode(2)' in ui_txt, 'CarAppUi has Drift Normal (mode=2) pill')
-check('text = "漂移甩尾"' in ui_txt and 'vm.setDriveMode(3)' in ui_txt, 'CarAppUi has Drift Forza (mode=3) pill')
-check('autoSyncLightWithMode: Boolean = true' in vm_txt, 'CarViewModel has autoSyncLightWithMode')
-check('fun setAutoSyncLightWithMode(enabled: Boolean)' in vm_txt, 'CarViewModel has setAutoSyncLightWithMode')
-check('private fun recommendedLightModeFor(' in vm_txt, 'CarViewModel has recommendedLightModeFor')
-check('setAutoSyncLightWithMode(!cfg.autoSyncLightWithMode)' in panel_txt, 'SpatialControlPanel has mode-light sync toggle')
-check('"4 自定义"' in panel_txt and 'cfg.lightMode == 4' in panel_txt, 'SpatialControlPanel has custom light mode=4')
-
-# 3. 36-byte UDP packet layout & 96-bit HMAC-SHA256 verification
-key = bytes.fromhex('00112233445566778899aabbccddeeff')
-header = struct.pack('<HHIBBBBBhhhhBBB', 0xAA55, 1, 0x89ABCDEF, 0x11, 1, 2, 2, 0, 500, 0, 600, 0, 35, 0, 0)
-check(len(header) == 24, 'UDP header is exactly 24 bytes')
-mac12 = hmac.new(key, header, hashlib.sha256).digest()[:12]
-pkt = header + mac12
-check(len(pkt) == 36, 'UDP full frame is exactly 36 bytes')
-
-print(f'\nCONTRACT TESTS SUMMARY: checks={checks}, fails={fails}')
-raise SystemExit(0 if fails == 0 else 1)
+if failures:
+    print(f'\nFAILED ({len(failures)} checks):')
+    for f in failures:
+        print(' -', f)
+    sys.exit(1)
+print('\nALL CONTRACT CHECKS PASSED!')
