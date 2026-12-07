@@ -152,7 +152,7 @@
 - `bit 1 (0x02)` `FLAG_ESTOP`：最高优先级软急停（立即切断 Q1 并锁存）
 - `bit 2 (0x04)` `FLAG_HANDBRAKE`：漂移后轮动态抱死手刹（Normal & Forza 均可用）
 - `bit 3 (0x08)` `FLAG_HEADLESS`：麦轮无头坐标旋转（IMU 离线时自动降级关闭）
-- `bit 4 (0x10)` `FLAG_CTRL_LEASE`：前台控制租约标志（退后台/手柄断连必须置 `0`，否则触发 `FAULT_LEASE_LOST`）
+- `bit 4 (0x10)` `FLAG_CTRL_LEASE`：前台控制租约标志（退后台 `onStop` / 手柄断连必须置 `0`，否则触发 `FAULT_LEASE_LOST`；`onPause` 仅顶栏警告“即将释放控制权”以避免通知/系统弹窗误锁，半透明弹窗期间仍可能短暂持权，需实车验证 A/B）
 
 ---
 

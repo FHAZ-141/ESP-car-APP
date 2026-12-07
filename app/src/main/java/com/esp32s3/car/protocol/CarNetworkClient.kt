@@ -20,10 +20,15 @@ import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 data class TelemetryState(
     val connected: Boolean = false,
+    val telemetryStale: Boolean = true,
+    val reconnecting: Boolean = false,
+    val reconnectAttempt: Int = 0,
     val fw: String = "2.2.0",
     val fwCode: Int = 220,
     val minVer: Int = 161,
@@ -83,6 +88,22 @@ class CarNetworkClient(private val context: Context) {
     @Volatile var lastOtaToken: String? = null
         private set
 
+    // WS 自动重连（带上限指数退避，默认 force=false）
+    private val reconnectExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "ws-reconnect").apply { isDaemon = true }
+    }
+    @Volatile private var reconnectFuture: ScheduledFuture<*>? = null
+    @Volatile private var closed = false
+    @Volatile private var autoReconnectSuppressed = false
+    @Volatile private var lastPin: String = CarProtocolConfig.DEFAULT_PIN
+    @Volatile private var lastConfirmedCarState: SafetyState? = null
+    @Volatile private var reconnectAttemptCount = 0
+
+    companion object {
+        private const val RECONNECT_BASE_MS = 1000L
+        private const val RECONNECT_MAX_MS = 10000L
+    }
+
     fun bindSoftApWifi() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
@@ -96,6 +117,10 @@ class CarNetworkClient(private val context: Context) {
                 // 仅 Socket 级绑定，严禁 bindProcessToNetwork，保留手机 5G 外网并发能力
                 okHttp = okHttp.newBuilder().socketFactory(network.socketFactory).build()
                 udpSocket?.let { sock -> runCatching { network.bindSocket(sock) } }
+                if (!closed && !_telemetry.value.connected && !autoReconnectSuppressed) {
+                    reconnectAttemptCount = 0
+                    scheduleReconnect(delayOverrideMs = 200L)
+                }
             }
 
             override fun onLost(network: Network) {
@@ -107,10 +132,18 @@ class CarNetworkClient(private val context: Context) {
     }
 
     fun connectWebSocket(pin: String = CarProtocolConfig.DEFAULT_PIN, force: Boolean = false) {
-        ws?.close(1000, "reconnect")
+        if (closed) return
+        lastPin = pin
+        autoReconnectSuppressed = false
+        cancelPendingReconnect()
+        val oldWs = ws
+        ws = null
+        oldWs?.close(1000, "reconnect")
+
         val request = Request.Builder().url(CarProtocolConfig.WS_URL).build()
-        ws = okHttp.newWebSocket(request, object : WebSocketListener() {
+        val newWs = okHttp.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== ws) return
                 val auth = JSONObject().apply {
                     put("cmd", "auth")
                     put("pin", pin)
@@ -120,17 +153,72 @@ class CarNetworkClient(private val context: Context) {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== ws) return
                 handleWsJson(webSocket, text)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (webSocket === ws) clearSessionState(authErr = null)
+                if (webSocket === ws) {
+                    ws = null
+                    clearSessionState(authErr = null)
+                    if (!closed && !autoReconnectSuppressed) {
+                        scheduleReconnect()
+                    }
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (webSocket === ws) clearSessionState(authErr = null)
+                if (webSocket === ws) {
+                    ws = null
+                    clearSessionState(authErr = null)
+                    if (!closed && !autoReconnectSuppressed) {
+                        scheduleReconnect()
+                    }
+                }
             }
         })
+        ws = newWs
+    }
+
+    /** 用户显式点击「强制接管」或手动重连 */
+    fun forceTakeoverWebSocket(pin: String = lastPin) {
+        reconnectAttemptCount = 0
+        connectWebSocket(pin = pin, force = true)
+    }
+
+    fun manualReconnectWebSocket(pin: String = lastPin) {
+        reconnectAttemptCount = 0
+        connectWebSocket(pin = pin, force = shouldAutoForceTakeover())
+    }
+
+    /** 仅在明确得知车端处于 LOCKED / FAULT_LATCHED 时，自动重连才允许 force=true */
+    private fun shouldAutoForceTakeover(): Boolean =
+        lastConfirmedCarState == SafetyState.LOCKED || lastConfirmedCarState == SafetyState.FAULT_LATCHED
+
+    private fun cancelPendingReconnect() {
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
+    }
+
+    private fun scheduleReconnect(delayOverrideMs: Long? = null) {
+        if (closed || autoReconnectSuppressed) return
+        cancelPendingReconnect()
+        val attempt = (++reconnectAttemptCount).coerceAtLeast(1)
+        val expShift = (attempt - 1).coerceAtMost(4)
+        val delayMs = delayOverrideMs ?: (RECONNECT_BASE_MS shl expShift).coerceAtMost(RECONNECT_MAX_MS)
+        _telemetry.value = _telemetry.value.copy(
+            connected = false,
+            telemetryStale = true,
+            reconnecting = true,
+            reconnectAttempt = attempt
+        )
+        runCatching {
+            reconnectFuture = reconnectExecutor.schedule({
+                if (!closed && !autoReconnectSuppressed && !_telemetry.value.connected) {
+                    connectWebSocket(pin = lastPin, force = shouldAutoForceTakeover())
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun clearSessionState(authErr: String?, lockSec: Int = 0) {
@@ -139,6 +227,8 @@ class CarNetworkClient(private val context: Context) {
         lastOtaToken = null
         _telemetry.value = _telemetry.value.copy(
             connected = false,
+            telemetryStale = true,
+            reconnecting = false,
             lastAuthError = authErr ?: _telemetry.value.lastAuthError,
             authLockSec = lockSec
         )
@@ -156,8 +246,17 @@ class CarNetworkClient(private val context: Context) {
                     sessionId = 0L
                     sessionKeyBytes = null
                 }
+                val ok = sessionKeyBytes != null && sessionId != 0L
+                if (ok) {
+                    reconnectAttemptCount = 0
+                    cancelPendingReconnect()
+                }
                 _telemetry.value = _telemetry.value.copy(
-                    connected = sessionKeyBytes != null && sessionId != 0L,
+                    connected = ok,
+                    // 刚认证成功尚未收到首帧实时 tel 前，仍标记 telemetryStale=true，防止展示断连前的旧状态
+                    telemetryStale = true,
+                    reconnecting = false,
+                    reconnectAttempt = 0,
                     fw = obj.optString("fw", "2.2.0"),
                     fwCode = obj.optInt("fwCode", 220),
                     minVer = obj.optInt("minVer", 161),
@@ -169,9 +268,16 @@ class CarNetworkClient(private val context: Context) {
             "auth_err" -> {
                 val reason = obj.optString("reason", "AUTH_ERR")
                 val lockSec = obj.optInt("lockSec", if (reason == "LOCKED_OUT") 30 else 0)
+                if (reason == "BAD_PIN" || reason == "SESSION_TAKEN_OVER") {
+                    // 密码错误或被其他客户端接管时，停止自动重连，避免死循环锁 PIN 或互相抢占
+                    autoReconnectSuppressed = true
+                    cancelPendingReconnect()
+                }
                 clearSessionState(authErr = reason, lockSec = lockSec)
                 if (reason == "SESSION_TAKEN_OVER" || reason == "MAC_FLOOD_SESSION_RESET") {
                     webSocket.close(1000, reason)
+                } else if (reason == "LOCKED_OUT" && !closed) {
+                    scheduleReconnect(delayOverrideMs = lockSec.coerceAtLeast(30) * 1000L)
                 }
             }
             "ota_token" -> {
@@ -200,11 +306,15 @@ class CarNetworkClient(private val context: Context) {
             "tel" -> {
                 val rpmArr = obj.optJSONArray("wheelRpm")
                 val rpms = IntArray(4) { idx -> rpmArr?.optInt(idx, 0) ?: 0 }
+                val parsedState = SafetyState.fromCode(obj.optInt("state", 0))
+                lastConfirmedCarState = parsedState
                 _telemetry.value = _telemetry.value.copy(
                     connected = true,
+                    telemetryStale = false,
+                    reconnecting = false,
                     fw = obj.optString("fw", _telemetry.value.fw),
                     fwCode = obj.optInt("fwCode", _telemetry.value.fwCode),
-                    safetyState = SafetyState.fromCode(obj.optInt("state", 0)),
+                    safetyState = parsedState,
                     vbat = obj.optDouble("vbat", 11.8).toFloat(),
                     curr = obj.optDouble("curr", 0.0).toFloat(),
                     currSat = obj.optBoolean("currSat", false),
@@ -372,6 +482,10 @@ class CarNetworkClient(private val context: Context) {
     ).isSuccess
 
     fun close() {
+        closed = true
+        autoReconnectSuppressed = true
+        cancelPendingReconnect()
+        runCatching { reconnectExecutor.shutdownNow() }
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         wifiCallback = null
