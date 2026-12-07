@@ -33,6 +33,7 @@ object CarProtocolConfig {
     const val FLAG_HANDBRAKE = 0x04
     const val FLAG_HEADLESS = 0x08
     const val FLAG_CTRL_LEASE = 0x10
+    const val FLAG_USER_LOCK = 0x20 // 用户主动安静锁车 -> STATE_LOCKED（不触发 FAULT_LATCHED / L7 红闪）
 
     // 5. 3S 电池电压阈值（对齐 FW 1.6.1+ L6 与 FAULT_LOW_VBAT）
     const val VBAT_FULL = 12.60f
@@ -107,10 +108,17 @@ enum class DriveModePreset(
     val displayName: String,
     val isMecanum: Boolean
 ) {
+    // 麦轮枚举保留用于协议向后兼容，常规 UI 默认隐藏
     MECANUM_HEADED(0, 1, false, 0, "麦轮有头", true),
     MECANUM_HEADLESS(0, 1, true, 5, "麦轮无头", true),
+    DRIFT_STREET(1, 4, false, 0, "普通模式", false),
     DRIFT_NORMAL(1, 2, false, 1, "漂移正常", false),
-    DRIFT_FORZA(1, 3, false, 2, "Forza", false)
+    DRIFT_FORZA(1, 3, false, 2, "Forza", false);
+
+    companion object {
+        /** 下版常规 UI 仅提供三种漂移胎模式，默认普通模式 */
+        val VISIBLE_MODES: List<DriveModePreset> = listOf(DRIFT_STREET, DRIFT_NORMAL, DRIFT_FORZA)
+    }
 }
 
 enum class MacroPreset(val macroId: Int, val title: String, val isMecanum: Boolean) {

@@ -61,7 +61,7 @@ void MotionSafetyEngine::reset() {
 void MotionSafetyEngine::resetLocked() {
   state_ = STATE_LOCKED;
   faultMask_ = FAULT_NONE;
-  mode_ = (profile_ == PROFILE_MECANUM) ? MODE_MECANUM_STD : MODE_DRIFT_NORMAL;
+  mode_ = (profile_ == PROFILE_MECANUM) ? MODE_MECANUM_STD : MODE_DRIFT_STREET;
   gear_ = 2;
   pivot_ = PIVOT_CENTER;
   memset(&lastPkt_, 0, sizeof(lastPkt_));
@@ -73,6 +73,8 @@ void MotionSafetyEngine::resetLocked() {
   macroStartMs_ = 0;
   handbrakeStartMs_ = 0;
   handbrakeActive_ = false;
+  rolloverTiming_ = false;
+  rolloverExceedStartMs_ = 0;
   for (int i = 0; i < 4; i++) { pidInteg_[i] = 0.0f; pidPrevErr_[i] = 0.0f; }
   prevYawErr_ = 0.0f;
   slipEstDeg_ = 0.0f;
@@ -85,8 +87,9 @@ void MotionSafetyEngine::setProfile(TireProfile prof) {
   StateLock guard(*this);
   if (state_ == STATE_LOCKED || state_ == STATE_FAULT_LATCHED) {
     profile_ = prof;
-    mode_ = (prof == PROFILE_MECANUM) ? MODE_MECANUM_STD : MODE_DRIFT_NORMAL;
+    mode_ = (prof == PROFILE_MECANUM) ? MODE_MECANUM_STD : MODE_DRIFT_STREET;
     prevYawErr_ = 0.0f;
+    slipEstDeg_ = 0.0f;
   }
 }
 
@@ -169,6 +172,20 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
     return;
   }
 
+  // 2.5 User-initiated quiet lock (e.g. gamepad B button): transitions cleanly
+  //     to STATE_LOCKED (Q1 OFF, calm locked LED, NO FAULT_LATCHED / L7 strobe).
+  if ((pkt.flags & FLAG_USER_LOCK) != 0 &&
+      (state_ == STATE_ARMED || state_ == STATE_SOFT_BRAKE)) {
+    state_ = STATE_LOCKED;
+    activeMacroId_ = 0;
+    handbrakeActive_ = false;
+    rolloverTiming_ = false;
+    rolloverExceedStartMs_ = 0;
+    for (int i = 0; i < 4; i++) { pidInteg_[i] = 0.0f; pidPrevErr_[i] = 0.0f; }
+    prevUnlockBit_ = (pkt.flags & FLAG_UNLOCK_REQ) != 0;
+    return;
+  }
+
   // 3. Profile switch allowed ONLY when Q1 is OFF (LOCKED or FAULT_LATCHED).
   if (state_ == STATE_LOCKED || state_ == STATE_FAULT_LATCHED) {
     if (pkt.profile <= PROFILE_DRIFT) {
@@ -208,8 +225,15 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
     pivot_ = (pkt.pivotCenter <= PIVOT_REAR) ? pkt.pivotCenter
                                              : static_cast<uint8_t>(PIVOT_CENTER);
   } else {
-    const DriveSubMode newMode = (pkt.mode == MODE_DRIFT_FORZA) ? MODE_DRIFT_FORZA
-                                                                : MODE_DRIFT_NORMAL;
+    // Explicitly recognize STREET / NORMAL / FORZA; invalid drift submode falls back to MODE_DRIFT_STREET.
+    DriveSubMode newMode = MODE_DRIFT_STREET;
+    if (pkt.mode == MODE_DRIFT_FORZA) {
+      newMode = MODE_DRIFT_FORZA;
+    } else if (pkt.mode == MODE_DRIFT_NORMAL) {
+      newMode = MODE_DRIFT_NORMAL;
+    } else if (pkt.mode == MODE_DRIFT_STREET) {
+      newMode = MODE_DRIFT_STREET;
+    }
     const uint8_t newGear = (pkt.gear >= 1 && pkt.gear <= 4) ? pkt.gear : 2;
     if (newMode != mode_ || newGear != gear_) prevYawErr_ = 0.0f; // no D-kick
     mode_ = newMode;
@@ -272,12 +296,23 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
   if (tempSensorPresent_ && !tempOk) faultMask_ |= FAULT_TEMP_OFFLINE;
   else faultMask_ &= ~FAULT_TEMP_OFFLINE;
 
-  // ---- Rollover hard protection (valid only while the IMU is online) ----
-  // Includes SOFT_BRAKE: a car that keeps tilting during the jitter window must
-  // still cut Q1 instead of waiting for the lease to come back.
+  // ---- Rollover hard protection with sustained-duration debounce ----
+  // Valid only while IMU is online in ARMED/SOFT_BRAKE; requires tilt > 55 deg
+  // sustained for ROLLOVER_DEBOUNCE_MS (default 300ms) so transient acceleration
+  // spikes do not false-trip, while a real rollover still cuts Q1 safely.
   if (imuOk && fabsf(tiltDeg) > ROLLOVER_DEG &&
       (state_ == STATE_ARMED || state_ == STATE_SOFT_BRAKE)) {
-    triggerFaultLocked(FAULT_ROLLOVER);
+    if (!rolloverTiming_) {
+      rolloverTiming_ = true;
+      rolloverExceedStartMs_ = nowMs;
+    } else if ((nowMs >= rolloverExceedStartMs_) &&
+               ((nowMs - rolloverExceedStartMs_) >= ROLLOVER_DEBOUNCE_MS)) {
+      rolloverTiming_ = false;
+      triggerFaultLocked(FAULT_ROLLOVER);
+    }
+  } else {
+    rolloverTiming_ = false;
+    rolloverExceedStartMs_ = 0;
   }
 
   // ---- Two-stage UDP network-jitter watchdog ----
@@ -353,6 +388,8 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
 
       if (!useAllBrake && !softDecelActive) {
         if (profile_ == PROFILE_MECANUM) {
+          // Clear drift yaw-tracking error when leaving drift profile so no stale value lingers.
+          slipEstDeg_ = 0.0f;
           // ---- Mecanum inverse kinematics (v2.4) -------------------------
           //  fl = vx + vy - w*wF     fr = vx - vy + w*wF
           //  rl = vx - vy - w*wR     rr = vx + vy + w*wR
@@ -404,21 +441,56 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
 
             const float speedFrac = clampf(fabsf(vEstMs) / 1.38f, 0.0f, 1.0f);
             const float wMaxDps = 220.0f - 90.0f * speedFrac;
-            const float omegaTarget = wMaxDps * str;
+            const float omegaTarget = (mode_ == MODE_DRIFT_STREET)
+                ? 0.0f
+                : (wMaxDps * str);
 
-            // TSM yaw-rate closed loop (automatically disabled if IMU offline).
-            const float tsmScale = imuOk ? clampf(lastPkt_.tsmGain / 100.0f, 0.0f, 1.0f) : 0.0f;
+            // TSM yaw-rate closed loop (disabled in STREET mode to avoid pulling straight driving off-line).
+            const float baseTsmScale = imuOk ? clampf(lastPkt_.tsmGain / 100.0f, 0.0f, 1.0f) : 0.0f;
+            const float tsmScale = (mode_ == MODE_DRIFT_STREET)
+                ? (baseTsmScale * STREET_TSM_GAIN_SCALE)
+                : baseTsmScale;
             const float errYaw = omegaTarget - yawRateDps;
             const float dErrYaw = (dtSec > 0.001f) ? (errYaw - prevYawErr_) / dtSec : 0.0f;
             prevYawErr_ = errYaw;
-            const float tsmDiff =
-                clampf(tsmScale * (params_.tsmKp * errYaw + params_.tsmKd * dErrYaw),
-                       -params_.tsmMaxDiffRpm, params_.tsmMaxDiffRpm);
+            const float tsmDiff = (tsmScale > 0.001f)
+                ? clampf(tsmScale * (params_.tsmKp * errYaw + params_.tsmKd * dErrYaw),
+                         -params_.tsmMaxDiffRpm, params_.tsmMaxDiffRpm)
+                : 0.0f;
 
-            slipEstDeg_ = imuOk ? clampf((omegaTarget - yawRateDps) * 0.18f, -60.0f, 60.0f)
-                                : 0.0f;
+            // Yaw tracking error (NOT true tire slip angle; never triggers faults):
+            // Suppress false spikes when driving straight (|str| < 0.08 & |yawRate| < 12 dps) + light LPF.
+            float rawSlip = 0.0f;
+            if (imuOk) {
+              const bool straightDriving = (fabsf(str) < 0.08f) && (fabsf(yawRateDps) < 12.0f);
+              if (!straightDriving) {
+                rawSlip = clampf((omegaTarget - yawRateDps) * 0.18f, -60.0f, 60.0f);
+              }
+            }
+            slipEstDeg_ += (rawSlip - slipEstDeg_) * 0.25f;
 
-            if (mode_ == MODE_DRIFT_FORZA) {
+            if (mode_ == MODE_DRIFT_STREET) {
+              // ---- Ordinary RC car feel (no servo, bicycle virtual steer) ----
+              // omega_des = v * tan(delta) / L; when speed ~ 0, omega_des ~ 0 (no tank spin).
+              const float vCmdMs = baseRpm * (3.1415926f * WHEEL_DRIFT_DIAM_M / 60.0f);
+              const bool nearlyStopped = (fabsf(thr) < 0.03f) && (fabsf(vEstMs) < 0.05f);
+              const float vEffMs = nearlyStopped
+                  ? 0.0f
+                  : ((fabsf(vCmdMs) >= fabsf(vEstMs)) ? vCmdMs : vEstMs);
+              const float deltaRad = str * (STREET_MAX_STEER_DEG * 0.01745329f);
+              const float omegaDesRad = (STREET_WHEELBASE_M > 0.02f)
+                  ? (vEffMs * tanf(deltaRad) / STREET_WHEELBASE_M)
+                  : 0.0f;
+              const float dvMs = 0.5f * omegaDesRad * STREET_TRACK_WIDTH_M;
+              const float rawDiffRpm = dvMs * (60.0f / (3.1415926f * WHEEL_DRIFT_DIAM_M));
+              // Bound yaw diff strictly below |baseRpm| so inner wheel never reverses into tank spin.
+              const float maxDiffRpm = fabsf(baseRpm) * 0.85f;
+              const float steerDiff = clampf(rawDiffRpm, -maxDiffRpm, maxDiffRpm);
+              tgt[0] = clampf(baseRpm - steerDiff, -maxRpm, maxRpm);
+              tgt[1] = clampf(baseRpm + steerDiff, -maxRpm, maxRpm);
+              tgt[2] = clampf(baseRpm - steerDiff * STREET_REAR_DIFF_RATIO, -maxRpm, maxRpm);
+              tgt[3] = clampf(baseRpm + steerDiff * STREET_REAR_DIFF_RATIO, -maxRpm, maxRpm);
+            } else if (mode_ == MODE_DRIFT_FORZA) {
               const float frontBase = clampf(avgFwdRpm + thr * 60.0f, -gearCap, gearCap);
               const float rearBase  = clampf(baseRpm * 1.18f, -gearCap, gearCap);
               const float steerDiff = str * maxRpm * 0.35f + tsmDiff;
@@ -434,9 +506,12 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
               tgt[3] = clampf(baseRpm + steerDiff * 0.85f, -maxRpm, maxRpm);
             }
 
-            // Handbrake rear AT8236 dynamic-brake short lock (160 ms capped) in
-            // BOTH Normal & Forza drift.  A held flag yields exactly one pulse;
-            // the flag must be released before a second pulse can start.
+            // Continuous handbrake hold (Street / Normal / Forza):
+            // - While FLAG_HANDBRAKE is held within HANDBRAKE_MAX_HOLD_MS: rear wheels
+            //   hold BRIDGE_BRAKE and front wheels cut drive (tgt=0 -> BRIDGE_COAST).
+            // - After HANDBRAKE_MAX_HOLD_MS thermal guard: release rear dynamic brake
+            //   to BRIDGE_COAST AND cut all 4 wheels to 0 (no silent torque recovery!).
+            //   Motor drive stays inhibited until the user releases A (!hb).
             const bool hb = (lastPkt_.flags & FLAG_HANDBRAKE) != 0;
             if (hb && !handbrakeActive_) {
               handbrakeActive_ = true;
@@ -444,8 +519,21 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
             } else if (!hb) {
               handbrakeActive_ = false;
             }
-            if (handbrakeActive_ && (nowMs - handbrakeStartMs_ <= HANDBRAKE_LOCK_MS)) {
-              useRearBrake = true;
+            if (handbrakeActive_) {
+              if ((nowMs - handbrakeStartMs_) <= HANDBRAKE_MAX_HOLD_MS) {
+                useRearBrake = true;
+                tgt[0] = 0.0f;
+                tgt[1] = 0.0f;
+                pidInteg_[0] = 0.0f;
+                pidInteg_[1] = 0.0f;
+              } else {
+                // Thermal guard reached: drop rear BRIDGE_BRAKE to COAST, keep all drive cut until A is released.
+                useRearBrake = false;
+                for (int i = 0; i < 4; i++) {
+                  tgt[i] = 0.0f;
+                  pidInteg_[i] = 0.0f;
+                }
+              }
             }
           }
         }

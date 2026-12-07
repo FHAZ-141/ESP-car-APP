@@ -22,7 +22,7 @@ data class GamepadAxes(
  * 2. 提供 400ms 连接保活检测 isAnyGamepadConnected()
  */
 class GamepadController(
-    private val onEstop: () -> Unit,
+    private val onUserLock: () -> Unit,
     private val onUnlock: () -> Unit,
     private val onGearDelta: (Int) -> Unit,
     private val onHorn: () -> Unit,
@@ -79,15 +79,25 @@ class GamepadController(
 
     fun onKeyDown(keyCode: Int, mode: DriveModePreset): Boolean {
         return when (keyCode) {
-            KeyEvent.KEYCODE_BUTTON_B -> { onEstop(); true }
+            // B 键改为请求用户安静锁车 (FLAG_USER_LOCK)，不再置 FLAG_ESTOP，避免误触 L7 红爆闪；急停保留在座舱 ESTOP 按钮
+            KeyEvent.KEYCODE_BUTTON_B -> { onUserLock(); true }
             KeyEvent.KEYCODE_BUTTON_Y -> { onUnlock(); true }
             KeyEvent.KEYCODE_BUTTON_X -> { onHorn(); true }
             KeyEvent.KEYCODE_BUTTON_L1 -> { onGearDelta(-1); true }
             KeyEvent.KEYCODE_BUTTON_R1 -> { onGearDelta(+1); true }
             KeyEvent.KEYCODE_BUTTON_START -> { onMacroToggle(); true }
+            // A 键在所有漂移胎模式（含普通模式）均为持续手刹；麦轮旋转中心不再占用 A，留给 SELECT 键
             KeyEvent.KEYCODE_BUTTON_A -> {
-                if (mode.isMecanum) onPivotCycle() else axes = axes.copy(handbrake = true)
+                axes = axes.copy(handbrake = true)
                 true
+            }
+            KeyEvent.KEYCODE_BUTTON_SELECT -> {
+                if (mode.isMecanum) {
+                    onPivotCycle()
+                    true
+                } else {
+                    false
+                }
             }
             else -> false
         }
@@ -115,7 +125,7 @@ class GamepadController(
                 throttleVal = ((axes.rt - axes.lt) * 1000f).toInt()
                 brakeVal = 0
             }
-            DriveModePreset.DRIFT_NORMAL -> {
+            DriveModePreset.DRIFT_STREET, DriveModePreset.DRIFT_NORMAL -> {
                 strafeVal = 0
                 steerVal = (-axes.lx * 1000f).toInt()
                 throttleVal = ((axes.rt - axes.lt) * 1000f).toInt()

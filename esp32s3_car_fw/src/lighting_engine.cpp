@@ -32,7 +32,9 @@
 //    L2: Reverse Lamps (ARMED + debounced mean wheelRpm < -20 for >= 100ms)
 //    L4: Brake Override (SOFT_BRAKE; dynamically yields outer 4 cols to active L3)
 //    L3: Turn Signal / Hazard Amber Flow (outer 4 cols rear + outer 4 front)
-//    L5: Locked Guard (LOCKED suppresses motion-only L1/L2/L4, keeps L0/L0.5/L3)
+//    L5: Locked Guard (LOCKED suppresses motion-only L1/L2/L4)
+//    L5b: Locked Ambient (LOCKED renders only the 0.25 Hz dim cool-blue breath below,
+//         keeps L3/L6 on top, and clamps the returned brightness to <= 45/255)
 //    L6: Low-Battery Corner Warning (1.0V < vbat < 10.2V w/ 10.6V hysteresis)
 //    L7: Fault Latched / E-Stop Strobe (STATE_FAULT_LATCHED overrides all 120 LEDs)
 // ============================================================================
@@ -568,6 +570,48 @@ void applyFaultStrobe(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   fillSolid(leds, (gClk.faultBlink < 0.40f) ? rgbOf(255, 0, 0) : rgbOf(18, 0, 0));
 }
 
+// ---- L5b: Locked Ambient (STATE_LOCKED) ----
+// The deliberate opposite of the L7 strobe: one full breath every 4 s (0.25 Hz), deep
+// cool blue, an almost black floor with a gentle peak. A locked/parked car must read as
+// "asleep" - quiet, clearly non-alerting, and drawing very little current - while the
+// 2 Hz full-red L7 fault flash stays unmistakable.
+constexpr float   LOCK_AMBIENT_BREATH_HZ  = 0.25f; // 4 s per breath (slow, never a blink)
+constexpr uint8_t LOCK_AMBIENT_MAX_BRIGHT = 45;    // hard ceiling on the returned brightness
+constexpr float   LOCK_AMBIENT_FLOOR      = 0.035f; // near-black at the bottom of the breath
+constexpr float   LOCK_AMBIENT_SWING      = 0.300f; // gentle peak gain on top of the floor
+
+void applyLockedAmbient(LightRgb leds[LED_TOTAL_COUNT], float dt) {
+  gClk.breath = advancePhase(gClk.breath, dt, LOCK_AMBIENT_BREATH_HZ);
+  const float breath = 0.5f - 0.5f * cosf(gClk.breath * TWO_PI_F); // 0..1 sinusoid
+  const float amp    = LOCK_AMBIENT_FLOOR + LOCK_AMBIENT_SWING * breath;
+
+  const LightRgb deep = rgbOf(0, 10, 34);   // sleep blue, barely lit
+  const LightRgb tip  = rgbOf(0, 105, 230); // the only slightly brighter peak
+
+  // Front signature bar: brightest in the middle, fading towards both ends.
+  for (uint8_t x = 0; x < 16; x++) {
+    const uint8_t d = (x < 8) ? static_cast<uint8_t>(7 - x) : static_cast<uint8_t>(x - 8);
+    const float e = static_cast<float>(d) / 7.0f;
+    leds[idxFront(x)] = mul1(mixf(tip, deep, e), amp * (1.0f - 0.45f * e));
+  }
+
+  // Underglow: symmetric left/right swell, no chase and no direction.
+  const LightRgb under = mixf(deep, tip, 0.55f);
+  for (uint8_t y = 0; y < 16; y++) {
+    const float g = static_cast<float>(y) / 15.0f;
+    const float sinc = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.breath + g * 3.14159265f);
+    const float v = amp * (0.72f + 0.28f * sinc);
+    leds[idxUnderL(y)] = mul1(under, v);
+    leds[idxUnderR(y)] = mul1(under, v);
+  }
+
+  // Rear 4x18 panel: flat dim wash so the tail stays uniformly asleep.
+  const LightRgb rear = mul1(mixf(deep, tip, 0.22f), amp * 1.10f);
+  for (uint8_t col = 0; col < 18; col++) {
+    for (uint8_t row = 0; row < 4; row++) leds[rearXY(col, row)] = rear;
+  }
+}
+
 } // namespace
 
 void lightingResetClock() {
@@ -602,10 +646,22 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
     return mapPerceptualBrightness(brightness);
   }
 
+  // L5b: STATE_LOCKED (user-initiated lock) gets its own dark, ultra-slow cool-blue
+  // ambient breath instead of the selected base mode. L3 turn/hazard and the L6
+  // low-battery corners stay composited on top exactly as before, and the returned
+  // brightness is hard-clamped so a locked car stays quiet and low-power.
+  if (tel.safetyState == STATE_LOCKED) {
+    applyLockedAmbient(outLeds, dt);
+    applyAmberTurns(outLeds, turnSignal, (turnSignal == 3), dt);      // L3
+    if (gClk.lowBatLatched) applyLowBatteryCorners(outLeds, dt);      // L6
+    const uint8_t cap = mapPerceptualBrightness(brightness);
+    return (cap > LOCK_AMBIENT_MAX_BRIGHT) ? LOCK_AMBIENT_MAX_BRIGHT : cap;
+  }
+
   uint8_t effBright = brightness;
   if (gClk.lowBatLatched && effBright > 100) effBright = 100;
 
-  // L0: Base effect (kept visible in LOCKED for preview)
+  // L0: Base effect (only reached outside LOCKED - LOCKED is rendered by L5b above)
   switch (lightMode) {
     case 0:  renderDomeBreath(outLeds, tel, dt); break;
     case 1:  renderStarTrail(outLeds, tel, dt); break;

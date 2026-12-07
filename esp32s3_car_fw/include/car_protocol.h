@@ -14,21 +14,23 @@ constexpr size_t   SESSION_KEY_LEN  = 16; // 128-bit hardware TRNG session key
 enum DriveFlags : uint8_t {
   FLAG_UNLOCK_REQ = (1u << 0), // Edge-triggered Q1 unlock (requires zero inputs + active lease)
   FLAG_ESTOP      = (1u << 1), // Highest-priority software E-STOP (latched!)
-  FLAG_HANDBRAKE  = (1u << 2), // Drift rear dynamic-brake short-lock (Normal & Forza)
+  FLAG_HANDBRAKE  = (1u << 2), // Drift rear dynamic-brake hold (Street / Normal / Forza)
   FLAG_HEADLESS   = (1u << 3), // Mecanum headless coordinate rotation (disabled if IMU offline)
-  FLAG_CTRL_LEASE = (1u << 4)  // Must be 1 while foreground app has live touch/gamepad lease
+  FLAG_CTRL_LEASE = (1u << 4), // Must be 1 while foreground app has live touch/gamepad lease
+  FLAG_USER_LOCK  = (1u << 5)  // User-initiated quiet lock -> STATE_LOCKED (no FAULT_LATCHED / L7 strobe)
 };
 
 enum TireProfile : uint8_t {
-  PROFILE_MECANUM = 0, // 68mm Mecanum (blue theme)
-  PROFILE_DRIFT   = 1  // 65mm PVC Drift (red theme, strafe disabled)
+  PROFILE_MECANUM = 0, // 68mm Mecanum (retained for backward compatibility)
+  PROFILE_DRIFT   = 1  // 65mm PVC Drift (default profile, strafe disabled)
 };
 
 enum DriveSubMode : uint8_t {
   MODE_IDLE          = 0,
   MODE_MECANUM_STD   = 1,
   MODE_DRIFT_NORMAL  = 2,
-  MODE_DRIFT_FORZA   = 3
+  MODE_DRIFT_FORZA   = 3,
+  MODE_DRIFT_STREET  = 4  // Ordinary RC car feel (bicycle virtual steer, no zero-speed tank spin)
 };
 
 enum PivotCenter : uint8_t {

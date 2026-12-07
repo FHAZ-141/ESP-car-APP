@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,10 +20,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.esp32s3.car.protocol.AppUpdateManager
+import com.esp32s3.car.protocol.CachedFirmwareMeta
 import com.esp32s3.car.protocol.CarProtocolConfig
 import com.esp32s3.car.protocol.MatrixPresets
 import com.esp32s3.car.protocol.SafetyState
 import com.esp32s3.car.protocol.TelemetryState
+import com.esp32s3.car.protocol.UpdateManifest
 
 /**
  * 右侧三页抽屉（独立拆分，便于后续 Agent 单独迭代灯效/外设/维护页）：
@@ -69,7 +73,12 @@ fun RightControlDrawer(
     otaProgressPct: Int,
     appUpdateStatusText: String,
     appUpdateProgressPct: Int,
-    hasAvailableAppUpdate: Boolean,
+    latestManifest: UpdateManifest?,
+    cachedFirmware: CachedFirmwareMeta?,
+    useUpdateMirror: Boolean,
+    manifestUrl: String,
+    onManifestUrlChange: (String) -> Unit,
+    onToggleUpdateMirror: (Boolean) -> Unit,
     onGyroCal: () -> Unit,
     onUpdateCredentials: (newPin: String, newApPass: String) -> Unit,
     onSelectFirmwareBin: () -> Unit,
@@ -77,6 +86,8 @@ fun RightControlDrawer(
     onStartFirmwareOta: () -> Unit,
     onCheckAppUpdate: () -> Unit,
     onInstallAppUpdate: () -> Unit,
+    onCacheFirmware: () -> Unit,
+    onStartCachedFirmwareOta: () -> Unit,
     onClose: () -> Unit
 ) {
     Column(
@@ -148,14 +159,21 @@ fun RightControlDrawer(
                 otaProgressPct = otaProgressPct,
                 appUpdateStatusText = appUpdateStatusText,
                 appUpdateProgressPct = appUpdateProgressPct,
-                hasAvailableAppUpdate = hasAvailableAppUpdate,
+                latestManifest = latestManifest,
+                cachedFirmware = cachedFirmware,
+                useUpdateMirror = useUpdateMirror,
+                manifestUrl = manifestUrl,
+                onManifestUrlChange = onManifestUrlChange,
+                onToggleUpdateMirror = onToggleUpdateMirror,
                 onGyroCal = onGyroCal,
                 onUpdateCredentials = onUpdateCredentials,
                 onSelectFirmwareBin = onSelectFirmwareBin,
                 onSelectFirmwareMeta = onSelectFirmwareMeta,
                 onStartFirmwareOta = onStartFirmwareOta,
                 onCheckAppUpdate = onCheckAppUpdate,
-                onInstallAppUpdate = onInstallAppUpdate
+                onInstallAppUpdate = onInstallAppUpdate,
+                onCacheFirmware = onCacheFirmware,
+                onStartCachedFirmwareOta = onStartCachedFirmwareOta
             )
         }
     }
@@ -380,39 +398,123 @@ private fun PeripheralsDrawerTab(
     onHeadlessZero: () -> Unit
 ) {
     var customSeqText by remember { mutableStateOf("523:160,659:160,784:200,0:40,1047:300") }
+    var seqFeedback by remember { mutableStateOf<String?>(null) }
 
-    Text("喇叭与音乐（内置《春日影》+ 自定义音符）", color = palette.textMuted, fontSize = 11.sp)
+    val buzzerPresets = remember {
+        listOf(
+            "礼貌双响" to "1400:90,0:70,1400:110",
+            "开机升调" to "523:120,659:120,784:140,1047:240",
+            "小星星" to "523:180,523:180,784:180,784:180,880:180,880:180,784:320",
+            "赛场提示" to "880:100,0:80,880:100,0:80,1760:260"
+        )
+    }
+    val pianoKeys = remember {
+        listOf(
+            "C5" to 523, "D5" to 587, "E5" to 659, "F5" to 698,
+            "G5" to 784, "A5" to 880, "B5" to 988, "C6" to 1047, "休" to 0
+        )
+    }
+
+    Text("喇叭与音乐（内置《春日影》+ 自定义音符）", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    Text(
+        "格式：频率Hz:时长ms，逗号分隔（0Hz=休止符，最多128段；需固件 ≥2.2.0，行驶中发声需刷本版非 LEDC 固件）",
+        color = palette.textMuted,
+        fontSize = 9.sp
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("短鸣", false, palette, onHornShort)
         DrawerChip("长鸣", false, palette, onHornLong)
         DrawerChip("双鸣", false, palette, onHornWarn)
         DrawerChip("《春日影》", true, palette, onPlaySong)
     }
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        buzzerPresets.forEach { (title, seq) ->
+            DrawerChip(title, customSeqText == seq, palette) {
+                customSeqText = seq
+                seqFeedback = "已载入预设「$title」"
+            }
+        }
+    }
+    Text("简易钢琴条（点按追加音符，仍可手动编辑文本）：", color = palette.textMuted, fontSize = 9.sp)
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        pianoKeys.forEach { (label, freq) ->
+            DrawerChip(label, false, palette) {
+                val seg = "$freq:180"
+                customSeqText = if (customSeqText.isBlank()) seg else "${customSeqText.trimEnd(',')},$seg"
+                seqFeedback = null
+            }
+        }
+        DrawerChip("清空", false, palette) {
+            customSeqText = ""
+            seqFeedback = null
+        }
+    }
     OutlinedTextField(
         value = customSeqText,
-        onValueChange = { customSeqText = it },
-        label = { Text("自定义音符 (Hz:ms, 逗号分隔)", fontSize = 10.sp) },
+        onValueChange = {
+            customSeqText = it
+            seqFeedback = null
+        },
+        label = { Text("自定义音符 (例: 523:160,659:160,0:40,784:220)", fontSize = 10.sp) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
     )
-    DrawerChip("播放自定义音符序列 (buzzer_seq)", false, palette) {
-        val parsed = customSeqText.split(",").mapNotNull { token ->
-            val parts = token.trim().split(":")
-            if (parts.size != 2) null
-            else {
-                val f = parts[0].trim().toIntOrNull()
-                val ms = parts[1].trim().toIntOrNull()
-                if (f != null && ms != null) f to ms else null
-            }
+    DrawerChip("播放自定义音符序列 (buzzer_seq)", true, palette) {
+        val tokens = customSeqText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) {
+            seqFeedback = "解析失败：音符序列为空，请输入如 523:160,659:160"
+            return@DrawerChip
         }
-        if (parsed.isNotEmpty()) onPlayBuzzerSeq(parsed)
+        if (tokens.size > 128) {
+            seqFeedback = "解析失败：超过 128 段上限（当前 ${tokens.size} 段）"
+            return@DrawerChip
+        }
+        val parsed = ArrayList<Pair<Int, Int>>(tokens.size)
+        var errorMsg: String? = null
+        for ((idx, token) in tokens.withIndex()) {
+            val parts = token.split(":")
+            if (parts.size != 2) {
+                errorMsg = "第 ${idx + 1} 段「$token」格式错误（应为 频率:时长）"
+                break
+            }
+            val f = parts[0].trim().toIntOrNull()
+            val ms = parts[1].trim().toIntOrNull()
+            if (f == null || ms == null) {
+                errorMsg = "第 ${idx + 1} 段「$token」含非整数"
+                break
+            }
+            if (f !in 0..8000 || ms !in 1..5000) {
+                errorMsg = "第 ${idx + 1} 段「$token」超范围（频率 0..8000Hz，时长 1..5000ms）"
+                break
+            }
+            parsed.add(f to ms)
+        }
+        if (errorMsg != null) {
+            seqFeedback = "解析失败：$errorMsg"
+        } else {
+            seqFeedback = "已下发 ${parsed.size} 段音符"
+            onPlayBuzzerSeq(parsed)
+        }
+    }
+    if (!seqFeedback.isNullOrBlank()) {
+        Text(
+            seqFeedback!!,
+            color = if (seqFeedback!!.startsWith("解析失败")) palette.danger else palette.ok,
+            fontSize = 10.sp
+        )
     }
 
     Text("散热风扇手动 PWM: $fanDuty%", color = palette.textPrimary, fontSize = 11.sp)
     Slider(value = fanDuty.toFloat(), onValueChange = { onFanChange(it.toInt()) }, valueRange = 0f..100f)
 
     Text(
-        if (telemetry.imuOk) "TSM 陀螺仪稳向: $tsmGain%" else "TSM 陀螺仪稳向: IMU 离线已自动禁用",
+        if (telemetry.imuOk) "TSM 陀螺仪稳向: $tsmGain%（普通模式默认关闭）" else "TSM 陀螺仪稳向: IMU 离线已自动禁用",
         color = if (telemetry.imuOk) palette.textPrimary else palette.warn,
         fontSize = 11.sp
     )
@@ -425,15 +527,13 @@ private fun PeripheralsDrawerTab(
 
     Text("前后扭矩分配: 前 $torqueFrontPct% : 后 ${100 - torqueFrontPct}%", color = palette.textPrimary, fontSize = 11.sp)
     Slider(value = torqueFrontPct.toFloat(), onValueChange = { onTorqueChange(it.toInt()) }, valueRange = 0f..100f)
-
-    Text("麦轮旋转中心 (pivotCenter)", color = palette.textMuted, fontSize = 11.sp)
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf("中心 (0)", "前轴 (1)", "后轴 (2)").forEachIndexed { idx, lbl ->
-            DrawerChip(lbl, pivotCenter == idx, palette) { onSelectPivot(idx) }
-        }
-    }
-
-    DrawerChip("无头航向一键回正 0° (headless_zero)", true, palette, onHeadlessZero)
+    // 麦轮旋转中心 (onSelectPivot) 与无头航向回正 (onHeadlessZero) 在漂移胎常规 UI 中隐藏，回调与协议实现保留
+    @Suppress("UNUSED_EXPRESSION")
+    pivotCenter
+    @Suppress("UNUSED_EXPRESSION")
+    onSelectPivot
+    @Suppress("UNUSED_EXPRESSION")
+    onHeadlessZero
 }
 
 @Composable
@@ -444,19 +544,28 @@ private fun MaintenanceDrawerTab(
     otaProgressPct: Int,
     appUpdateStatusText: String,
     appUpdateProgressPct: Int,
-    hasAvailableAppUpdate: Boolean,
+    latestManifest: UpdateManifest?,
+    cachedFirmware: CachedFirmwareMeta?,
+    useUpdateMirror: Boolean,
+    manifestUrl: String,
+    onManifestUrlChange: (String) -> Unit,
+    onToggleUpdateMirror: (Boolean) -> Unit,
     onGyroCal: () -> Unit,
     onUpdateCredentials: (String, String) -> Unit,
     onSelectFirmwareBin: () -> Unit,
     onSelectFirmwareMeta: () -> Unit,
     onStartFirmwareOta: () -> Unit,
     onCheckAppUpdate: () -> Unit,
-    onInstallAppUpdate: () -> Unit
+    onInstallAppUpdate: () -> Unit,
+    onCacheFirmware: () -> Unit,
+    onStartCachedFirmwareOta: () -> Unit
 ) {
-    val unlocked = telemetry.safetyState == SafetyState.LOCKED || telemetry.safetyState == SafetyState.FAULT_LATCHED
+    val telFresh = telemetry.connected && !telemetry.telemetryStale
+    val unlocked = telFresh && (telemetry.safetyState == SafetyState.LOCKED || telemetry.safetyState == SafetyState.FAULT_LATCHED)
     var newPin by remember { mutableStateOf("") }
     var newApPass by remember { mutableStateOf("") }
     var credHint by remember { mutableStateOf("PIN ≥ 6 位，AP 密码 ≥ 8 位（仅锁车态生效）") }
+    var showSourceEditor by remember { mutableStateOf(false) }
 
     // 1. 故障诊断明细（9 位掩码 + 传感器在线态）
     val activeFaults = CarProtocolConfig.decodeFaults(telemetry.faultMask)
@@ -515,44 +624,122 @@ private fun MaintenanceDrawerTab(
         Text(credHint, color = palette.textMuted, fontSize = 10.sp)
     }
 
-    // 3. 小车固件无线 OTA（锁车门禁）
-    Text(
-        "小车固件 OTA · FW ${telemetry.fw} (minVer ${telemetry.minVer}) · otaKey=${telemetry.otaKeyReady}",
-        color = palette.textPrimary,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold
-    )
-    if (unlocked) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            DrawerChip("选择固件 (.bin)", false, palette, onSelectFirmwareBin)
-            DrawerChip("选择签名 (.json)", false, palette, onSelectFirmwareMeta)
-        }
-        DrawerChip(
-            if (telemetry.otaKeyReady) "开始刷写小车固件 OTA" else "OTA_PUBKEY_NOT_CONFIGURED",
-            telemetry.otaKeyReady,
-            palette
-        ) { if (telemetry.otaKeyReady) onStartFirmwareOta() }
-    }
-    if (otaProgressPct > 0) {
-        LinearProgressIndicator(progress = { otaProgressPct / 100f }, modifier = Modifier.fillMaxWidth())
-    }
-    Text(otaStatusText, color = palette.textMuted, fontSize = 10.sp)
+    // 3. 远程更新与固件缓存（需连接外网 / 离开车端 SoftAP）
+    val hasNewApp = latestManifest != null && latestManifest.hasValidApk && latestManifest.appVersionCode > CarProtocolConfig.APP_VERSION_CODE
+    val hasValidRemoteFw = latestManifest != null && latestManifest.hasValidFirmware
+    val hasNewRemoteFw = hasValidRemoteFw && latestManifest!!.fwVersionCode > telemetry.fwCode
+    val cachedUpToDate = cachedFirmware != null && telFresh && cachedFirmware.fwVersionCode <= telemetry.fwCode
 
-    // 4. App 自身更新（全时可用，不受锁车限制）
     Text(
-        "App 更新 · 当前 v${CarProtocolConfig.APP_VERSION_NAME} (code ${CarProtocolConfig.APP_VERSION_CODE})",
-        color = palette.textPrimary,
+        "远程更新与固件缓存（需连外网/离开 SoftAP）",
+        color = palette.accent,
         fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold
+        fontWeight = FontWeight.Bold
     )
+    Text(
+        "App v${CarProtocolConfig.APP_VERSION_NAME} (code ${CarProtocolConfig.APP_VERSION_CODE}) · 车端 FW ${telemetry.fw} (code ${telemetry.fwCode}, minVer ${telemetry.minVer})",
+        color = palette.textPrimary,
+        fontSize = 10.sp
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        DrawerChip("检查更新 (App+固件)", true, palette, onCheckAppUpdate)
+        DrawerChip(if (useUpdateMirror) "镜像加速:开" else "镜像加速:关", useUpdateMirror, palette) {
+            onToggleUpdateMirror(!useUpdateMirror)
+        }
+        DrawerChip("源地址", showSourceEditor, palette) { showSourceEditor = !showSourceEditor }
+    }
+    if (showSourceEditor) {
+        OutlinedTextField(
+            value = manifestUrl,
+            onValueChange = onManifestUrlChange,
+            label = { Text("清单 URL（GitHub HTTPS 或局域网 HTTP）", fontSize = 10.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            DrawerChip("恢复默认 GitHub 源", false, palette) {
+                onManifestUrlChange(AppUpdateManager.DEFAULT_MANIFEST_URL)
+            }
+        }
+    }
+    if (latestManifest != null) {
+        val appLine = if (hasNewApp) {
+            "App 有新版：v${latestManifest.appVersionName} (code ${latestManifest.appVersionCode})"
+        } else {
+            "App 已最新：v${latestManifest.appVersionName} (code ${latestManifest.appVersionCode})"
+        }
+        val fwLine = when {
+            !hasValidRemoteFw -> "固件：清单未包含可刷固件（可跳过）"
+            hasNewRemoteFw -> "固件有新版：v${latestManifest.fwVersion} (code ${latestManifest.fwVersionCode} > 车端 ${telemetry.fwCode})"
+            else -> "固件：v${latestManifest.fwVersion} (code ${latestManifest.fwVersionCode} ≤ 车端 ${telemetry.fwCode}，可跳过，无需强制刷)"
+        }
+        Text(appLine, color = if (hasNewApp) palette.ok else palette.textMuted, fontSize = 10.sp)
+        Text(fwLine, color = if (hasNewRemoteFw) palette.ok else palette.textMuted, fontSize = 10.sp)
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        DrawerChip("检查 App 更新", false, palette, onCheckAppUpdate)
-        DrawerChip("下载并安装新版 APK", hasAvailableAppUpdate, palette, onInstallAppUpdate)
+        DrawerChip("下载并安装 APK", hasNewApp, palette, onInstallAppUpdate)
+        DrawerChip("缓存固件到本地", hasValidRemoteFw, palette, onCacheFirmware)
     }
     if (appUpdateProgressPct > 0) {
         LinearProgressIndicator(progress = { appUpdateProgressPct / 100f }, modifier = Modifier.fillMaxWidth())
     }
     Text(appUpdateStatusText, color = palette.textMuted, fontSize = 10.sp)
+
+    // 3.5 已缓存固件优先刷写（连回 SoftAP 且锁车后可用）
+    if (cachedFirmware != null) {
+        Text(
+            "已缓存固件：v${cachedFirmware.fwVersion} (code ${cachedFirmware.fwVersionCode}, ${cachedFirmware.fwSize / 1024}KB, sha=${cachedFirmware.fwSha256.take(10)}...)",
+            color = palette.textPrimary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        if (cachedUpToDate) {
+            Text(
+                "提示：缓存固件 code(${cachedFirmware.fwVersionCode}) ≤ 车端当前(${telemetry.fwCode})，默认无需强制刷写，可跳过",
+                color = palette.warn,
+                fontSize = 10.sp
+            )
+        }
+        DrawerChip(
+            when {
+                !telFresh -> "刷写已缓存固件（请先连回 SoftAP）"
+                !unlocked -> "当前 ARMED 行驶态，请先锁车再刷写"
+                !telemetry.otaKeyReady -> "OTA_PUBKEY_NOT_CONFIGURED"
+                cachedUpToDate -> "仍要刷写已缓存固件（非必需）"
+                else -> "刷写已缓存固件（优先）"
+            },
+            unlocked && telemetry.otaKeyReady && !cachedUpToDate,
+            palette
+        ) { onStartCachedFirmwareOta() }
+    } else {
+        Text("本地缓存：暂无已缓存固件（可在外网点击「缓存固件到本地」）", color = palette.textMuted, fontSize = 10.sp)
+    }
+
+    // 4. 本地文件离线兜底 OTA（SoftAP 锁车门禁）
+    Text(
+        "本地文件离线兜底 OTA · otaKey=${telemetry.otaKeyReady}",
+        color = palette.textPrimary,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        DrawerChip("选择固件 (.bin)", false, palette, onSelectFirmwareBin)
+        DrawerChip("选择签名 (.json)", false, palette, onSelectFirmwareMeta)
+    }
+    DrawerChip(
+        when {
+            !telFresh -> "开始刷写本地固件（请先连回 SoftAP）"
+            !unlocked -> "当前 ARMED 行驶态，请先锁车再刷写"
+            !telemetry.otaKeyReady -> "OTA_PUBKEY_NOT_CONFIGURED"
+            else -> "开始刷写本地固件"
+        },
+        unlocked && telemetry.otaKeyReady,
+        palette
+    ) { onStartFirmwareOta() }
+    if (otaProgressPct > 0) {
+        LinearProgressIndicator(progress = { otaProgressPct / 100f }, modifier = Modifier.fillMaxWidth())
+    }
+    Text(otaStatusText, color = palette.textMuted, fontSize = 10.sp)
 }
 
 @Composable

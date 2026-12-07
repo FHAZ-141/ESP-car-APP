@@ -148,7 +148,15 @@ void setup() {
 void loop() {
   netOtaLoop();
   hwBuzzerTick();
-  hwSetFanManualDuty(netGetUiConfig().fanDutyPct);
+  // Fan policy: a locked / latched car must not keep blowing. Force 0 % in LOCKED and
+  // FAULT_LATCHED; only ARMED / SOFT_BRAKE pass the UI duty through. No deep sleep here,
+  // so the SoftAP stays reachable for wake-up.
+  const SafetyState fanState = gEngine.getSafetyState();
+  const bool fanForcedOff = (fanState == STATE_LOCKED || fanState == STATE_FAULT_LATCHED);
+  const uint8_t fanDutyReq =
+      fanForcedOff ? static_cast<uint8_t>(0)
+                   : static_cast<uint8_t>(netGetUiConfig().fanDutyPct);
+  hwSetFanManualDuty(fanDutyReq);
 
   float tempC = 0; uint8_t fanDuty = 0, fanLvl = 0; bool tempOk = true;
   hwUpdateThermalFan(tempC, fanDuty, fanLvl, tempOk);

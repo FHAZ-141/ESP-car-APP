@@ -5,10 +5,10 @@
 // identical pair as -DFW_VERSION_STR=\"1.6.0\" / -DFW_VERSION_CODE=160, so these
 // fallbacks are only used by host builds and must be bumped together.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "2.2.0"
+#define FW_VERSION_STR "2.2.4"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 220U
+#define FW_VERSION_CODE 215U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
@@ -61,6 +61,7 @@ constexpr float    INA226_SHUNT_OHM = 0.010f; // R010 -> ±8.19A measurement ran
 constexpr float    INA226_SAT_AMP   = 8.05f;  // Saturation warning threshold
 constexpr float    VBAT_LOW_WARN_V  = 9.90f;  // 3S software warning (3S BMS handles single-cell cutoff)
 constexpr float    ROLLOVER_DEG     = 55.0f;  // Auto-cutoff tilt threshold
+constexpr uint32_t ROLLOVER_DEBOUNCE_MS = 300; // [待实车标定] Sustained >55 deg confirmation (200-400ms) before FAULT_ROLLOVER
 
 constexpr uint16_t LED_TOTAL_COUNT  = 120;    // 0..15 front DRL, 16..47 underglow, 48..119 rear 4x18
 constexpr uint16_t LED_MAX_MA       = 1500;   // FastLED software power limit (paired with 1.85A FU2 PPTC)
@@ -70,7 +71,8 @@ constexpr uint8_t  BUZZER_MAX_SEQ   = 128;    // v2.2 custom buzzer_seq note cap
 
 constexpr uint32_t UDP_SOFT_BRAKE_MS = 200;   // Network jitter level 1 -> smooth ramp-down
 constexpr uint32_t UDP_HARD_LOCK_MS  = 1500;  // Network loss level 2 -> latch Q1 OFF
-constexpr uint32_t HANDBRAKE_LOCK_MS = 160;   // AT8236 IN1=H,IN2=H rear dynamic brake pulse
+constexpr uint32_t HANDBRAKE_LOCK_MS = 160;   // Legacy short-pulse constant (retained for compatibility)
+constexpr uint32_t HANDBRAKE_MAX_HOLD_MS = 5000; // Continuous rear dynamic-brake hold thermal guard (ms)
 
 constexpr float    FAN_TEMP_OFF_C   = 42.0f;
 constexpr float    FAN_TEMP_MID_C   = 45.0f;
@@ -78,10 +80,17 @@ constexpr float    FAN_TEMP_FULL_C  = 55.0f;
 constexpr uint8_t  FAN_DUTY_MID_PCT = 55;
 
 // Nominal motor/wheel specs (PCNT 4x quadrature: 11PPR * 4 * 18.8 = 827.2 -> 828; verify on bench)
-constexpr float    WHEEL_MEC_DIAM_M   = 0.068f;
-constexpr float    WHEEL_DRIFT_DIAM_M = 0.065f;
-constexpr float    MOTOR_MAX_RPM_NOM  = 407.0f;
-constexpr float    ENC_PPR_NOM        = 828.0f;
+constexpr float    WHEEL_MEC_DIAM_M         = 0.068f;
+constexpr float    WHEEL_DRIFT_DIAM_M       = 0.065f;
+constexpr float    MOTOR_MAX_RPM_NOM        = 407.0f;
+constexpr float    ENC_PPR_NOM              = 828.0f;
+// Street mode (MODE_DRIFT_STREET) virtual bicycle-model parameters:
+// 注意：以下轴距/轮距/转角初值未经实车标定，务必待实车标定后按实测微调！
+constexpr float    STREET_WHEELBASE_M       = 0.145f; // [待实车标定] 虚拟轴距 L (m)
+constexpr float    STREET_TRACK_WIDTH_M     = 0.125f; // [待实车标定] 左右轮距 W (m)
+constexpr float    STREET_MAX_STEER_DEG     = 30.0f;  // [待实车标定] 温和虚拟前轮最大转角 (±25..35 deg)
+constexpr float    STREET_REAR_DIFF_RATIO   = 1.04f;  // [待实车标定] 极轻后轴差速系数 (远小于 Forza 1.10/0.55)
+constexpr float    STREET_TSM_GAIN_SCALE    = 0.0f;   // 普通模式默认关闭 TSM，避免伪 SLIP 把直行纠歪
 
 // Dev-only fallback defaults (blocked when -DPRODUCTION_BUILD is active; runtime NVS overrides)
 #ifndef DEFAULT_AP_SSID
