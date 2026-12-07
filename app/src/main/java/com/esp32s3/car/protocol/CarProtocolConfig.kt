@@ -1,7 +1,9 @@
 package com.esp32s3.car.protocol
 
+import com.esp32s3.car.BuildConfig
+
 /**
- * 集中式协议与参数配置表（后续上传改写参数只改此文件即可）
+ * 集中式协议与参数配置表（唯一参数入口，后续改端口/PIN/挡位/更新地址只改此文件）
  * 严格对齐 CAR_INTERFACE_AND_FEATURES.md (v2.1.4 / FW 1.6.1+) + v2.2 扩展契约
  */
 object CarProtocolConfig {
@@ -46,6 +48,44 @@ object CarProtocolConfig {
     const val HORN_SHORT_FREQ = 1400
     const val HORN_SHORT_MS = 120
     const val HORN_LONG_MS = 600
+
+    // 8. App 自身更新清单地址（与车端 SoftAP 解耦，外网环境拉取比对 versionCode）
+    val APP_VERSION_NAME: String = BuildConfig.VERSION_NAME
+    val APP_VERSION_CODE: Int = BuildConfig.VERSION_CODE
+    const val APP_UPDATE_MANIFEST_URL =
+        "https://github.com/FHAZ-141/ESP-car-APP/releases/latest/download/manifest.json"
+
+    // 9. 120fps 高刷渲染与 20Hz 遥测平滑插值参数
+    const val TARGET_UI_FPS = 120f
+    const val TELEMETRY_SMOOTH_RATE = 24f // 20Hz -> 120fps 指数平滑系数
+
+    // 10. 8 种基础灯效名称（严格对应 FW lighting_engine.cpp mode 0..7）
+    val LIGHT_MODE_NAMES = listOf(
+        "0 穹光呼吸",
+        "1 星轨流光",
+        "2 夜雨烈焰",
+        "3 警灯双闪",
+        "4 自定义",
+        "5 赛博脉冲",
+        "6 极光波浪",
+        "7 赛道遥测"
+    )
+
+    // 11. 9 位故障掩码说明（严格对应 FW car_state.h FaultBits 0x0001..0x0100）
+    val FAULT_BIT_LABELS = listOf(
+        0x0001 to "ESTOP 软急停锁存",
+        0x0002 to "UDP 通信超时 (1.5s)",
+        0x0004 to "翻滚倾角保护 (>55°)",
+        0x0008 to "3S 欠压告警 (<9.90V)",
+        0x0010 to "INA226 电流饱和 (>8.05A)",
+        0x0020 to "IMU 离线 (TSM/无头关闭, 60%限速)",
+        0x0040 to "温度传感器离线 (提示)",
+        0x0080 to "INA226 离线 (50%限速)",
+        0x0100 to "控制租约丢失 (退后台/手柄断开)"
+    )
+
+    fun decodeFaults(mask: Int): List<String> =
+        FAULT_BIT_LABELS.filter { (bit, _) -> (mask and bit) != 0 }.map { it.second }
 }
 
 enum class SafetyState(val code: Int, val label: String) {
