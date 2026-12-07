@@ -89,7 +89,12 @@ fun CockpitRootScreen(
     otaProgressPct: Int,
     appUpdateStatusText: String,
     appUpdateProgressPct: Int,
-    hasAvailableAppUpdate: Boolean,
+    latestManifest: UpdateManifest?,
+    cachedFirmware: CachedFirmwareMeta?,
+    useUpdateMirror: Boolean,
+    manifestUrl: String,
+    onManifestUrlChange: (String) -> Unit,
+    onToggleUpdateMirror: (Boolean) -> Unit,
     onGyroCal: () -> Unit,
     onUpdateCredentials: (newPin: String, newApPass: String) -> Unit,
     onSelectFirmwareBin: () -> Unit,
@@ -97,12 +102,15 @@ fun CockpitRootScreen(
     onStartFirmwareOta: () -> Unit,
     onCheckAppUpdate: () -> Unit,
     onInstallAppUpdate: () -> Unit,
+    onCacheFirmware: () -> Unit,
+    onStartCachedFirmwareOta: () -> Unit,
     onTouchAxes: (throttle: Int, brake: Int, steer: Int, strafe: Int, handbrake: Boolean) -> Unit
 ) {
     val palette = if (activeMode.isMecanum) CockpitThemes.MecanumTactileCyan else CockpitThemes.DriftArcadeWhiteYellow
     var drawerOpen by remember { mutableStateOf(false) }
     var drawerTab by remember { mutableIntStateOf(0) }
     var simLayer by remember { mutableIntStateOf(0) }
+    var statusDetailsExpanded by remember { mutableStateOf(false) }
 
     // 合并双摇杆与手刹触控状态，避免单侧松手覆盖另一侧输入
     var touchThrottle by remember { mutableIntStateOf(0) }
@@ -151,14 +159,14 @@ fun CockpitRootScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 1. 顶部常驻栏（电量 + 连接/租约/回中 + 故障角标 + 解锁 + 抽屉 + ESTOP）
+            // 1. 顶部三段常驻栏（左=大号中文安全态，中=电量+连接+租约紧凑显示，右=抽屉+ESTOP）
             TopHudBar(
                 palette = palette,
                 telemetry = telemetry,
-                gamepadConnected = gamepadConnected,
                 hasControlLease = hasControlLease,
                 leasePauseWarning = leasePauseWarning,
-                inputsCentered = inputsCentered,
+                statusDetailsExpanded = statusDetailsExpanded,
+                onToggleStatusDetails = { statusDetailsExpanded = !statusDetailsExpanded },
                 onOpenFaults = {
                     drawerTab = 2
                     drawerOpen = true
@@ -168,7 +176,6 @@ fun CockpitRootScreen(
                     clearLocalTouch()
                     onUnlock()
                 },
-                onReconnect = onReconnect,
                 onToggleDrawer = {
                     drawerOpen = !drawerOpen
                     if (drawerOpen) onMacroOpenChange(false)
@@ -176,14 +183,16 @@ fun CockpitRootScreen(
                 onEstop = onEstop
             )
 
-            // 1.5 主 HUD 常显诊断条（故障中文原因 / 断连与强制接管 / 租约告警 / 解锁反馈）
+            // 1.5 单告警优先级全宽条（EdgeTX 优先级：断连 > 故障 > 租约 > 解锁反馈 > 输入未回中）+ 按需次要详情
             CockpitStatusBanner(
                 palette = palette,
                 telemetry = telemetry,
+                gamepadConnected = gamepadConnected,
                 hasControlLease = hasControlLease,
                 leasePauseWarning = leasePauseWarning,
                 inputsCentered = inputsCentered,
                 unlockFeedback = unlockFeedback,
+                statusDetailsExpanded = statusDetailsExpanded,
                 onOpenFaults = {
                     drawerTab = 2
                     drawerOpen = true
@@ -208,9 +217,8 @@ fun CockpitRootScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (!gamepadConnected) {
-                        TouchControlStick(stickSize, palette, if (activeMode.isMecanum) "平移/油门" else "左右转向") { x, y ->
+                        TouchControlStick(stickSize, palette, if (activeMode.isMecanum) "左右平移" else "左右转向") { x, _ ->
                             if (activeMode.isMecanum) {
-                                touchThrottle = (y * 1000).toInt()
                                 touchStrafe = (x * 1000).toInt()
                             } else {
                                 touchSteer = (-x * 1000).toInt()
@@ -223,8 +231,17 @@ fun CockpitRootScreen(
                                 pushTouch()
                             }
                         }
-                        TouchControlStick(stickSize, palette, if (activeMode.isMecanum) "原地转向" else "油门/刹车") { x, y ->
+                        TouchControlStick(
+                            stickSize,
+                            palette,
+                            when {
+                                activeMode.isMecanum -> "油门/原地转向"
+                                activeMode == DriveModePreset.DRIFT_FORZA -> "油门/刹车"
+                                else -> "油门/倒车"
+                            }
+                        ) { x, y ->
                             if (activeMode.isMecanum) {
+                                touchThrottle = (y * 1000).toInt()
                                 touchSteer = (-x * 1000).toInt()
                             } else if (activeMode == DriveModePreset.DRIFT_FORZA && y < 0f) {
                                 touchThrottle = 0
@@ -244,9 +261,8 @@ fun CockpitRootScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (!gamepadConnected) {
-                        TouchControlStick(stickSize, palette, if (activeMode.isMecanum) "平移/油门" else "左右转向") { x, y ->
+                        TouchControlStick(stickSize, palette, if (activeMode.isMecanum) "左右平移" else "左右转向") { x, _ ->
                             if (activeMode.isMecanum) {
-                                touchThrottle = (y * 1000).toInt()
                                 touchStrafe = (x * 1000).toInt()
                             } else {
                                 touchSteer = (-x * 1000).toInt()
@@ -275,9 +291,14 @@ fun CockpitRootScreen(
                             TouchControlStick(
                                 stickSize,
                                 palette,
-                                if (activeMode == DriveModePreset.DRIFT_FORZA) "油门/刹车" else if (activeMode.isMecanum) "原地转向" else "油门/倒车"
+                                when {
+                                    activeMode.isMecanum -> "油门/原地转向"
+                                    activeMode == DriveModePreset.DRIFT_FORZA -> "油门/刹车"
+                                    else -> "油门/倒车"
+                                }
                             ) { x, y ->
                                 if (activeMode.isMecanum) {
+                                    touchThrottle = (y * 1000).toInt()
                                     touchSteer = (-x * 1000).toInt()
                                 } else if (activeMode == DriveModePreset.DRIFT_FORZA && y < 0f) {
                                     touchThrottle = 0
@@ -298,17 +319,15 @@ fun CockpitRootScreen(
                 GamepadHintStrip(palette = palette, mode = activeMode)
             }
 
-            // 4. 底部高频快捷条（4模式 + 1-4挡 + 麦轮旋转中心 + 转向/双闪 + 喇叭 + 动作预设）
+            // 4. 底部高频快捷条（普通/漂移正常/Forza + 1-4挡 + 转向/双闪 + 喇叭 + 动作预设）
             BottomQuickBar(
                 palette = palette,
                 activeMode = activeMode,
                 gear = gear,
-                pivotCenter = pivotCenter,
                 turnMode = turnMode,
                 macroOpen = macroOpen,
                 onSelectMode = onSelectMode,
                 onSelectGear = onSelectGear,
-                onSelectPivot = onSelectPivot,
                 onSelectTurn = onSelectTurn,
                 onHornShort = onHornShort,
                 onToggleMacro = {
@@ -370,7 +389,12 @@ fun CockpitRootScreen(
                 otaProgressPct = otaProgressPct,
                 appUpdateStatusText = appUpdateStatusText,
                 appUpdateProgressPct = appUpdateProgressPct,
-                hasAvailableAppUpdate = hasAvailableAppUpdate,
+                latestManifest = latestManifest,
+                cachedFirmware = cachedFirmware,
+                useUpdateMirror = useUpdateMirror,
+                manifestUrl = manifestUrl,
+                onManifestUrlChange = onManifestUrlChange,
+                onToggleUpdateMirror = onToggleUpdateMirror,
                 onGyroCal = onGyroCal,
                 onUpdateCredentials = onUpdateCredentials,
                 onSelectFirmwareBin = onSelectFirmwareBin,
@@ -378,6 +402,8 @@ fun CockpitRootScreen(
                 onStartFirmwareOta = onStartFirmwareOta,
                 onCheckAppUpdate = onCheckAppUpdate,
                 onInstallAppUpdate = onInstallAppUpdate,
+                onCacheFirmware = onCacheFirmware,
+                onStartCachedFirmwareOta = onStartCachedFirmwareOta,
                 onClose = { drawerOpen = false }
             )
         }
@@ -388,13 +414,12 @@ fun CockpitRootScreen(
 private fun TopHudBar(
     palette: CockpitPalette,
     telemetry: TelemetryState,
-    gamepadConnected: Boolean,
     hasControlLease: Boolean,
     leasePauseWarning: Boolean,
-    inputsCentered: Boolean,
+    statusDetailsExpanded: Boolean,
+    onToggleStatusDetails: () -> Unit,
     onOpenFaults: () -> Unit,
     onUnlock: () -> Unit,
-    onReconnect: () -> Unit,
     onToggleDrawer: () -> Unit,
     onEstop: () -> Unit
 ) {
@@ -406,30 +431,47 @@ private fun TopHudBar(
         telemetry.vbat < CarProtocolConfig.VBAT_WARN_TRIGGER -> palette.warn
         else -> palette.ok
     }
-    // 断连或遥测过期时禁止展示旧故障数，防止误导
     val activeFaultCount = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask).size else 0
 
-    val connText = when {
-        telFresh -> "已连接"
-        telemetry.connected && telemetry.telemetryStale -> "等待遥测"
-        telemetry.reconnecting -> "重连#${telemetry.reconnectAttempt}"
-        else -> "未连接"
+    // 左段：大号中文安全态（对齐 QGC Fly Toolbar 主状态）
+    val safetyText = when {
+        !telFresh -> "遥测过期"
+        telemetry.safetyState == SafetyState.LOCKED -> "已锁定 · 点按解锁"
+        telemetry.safetyState == SafetyState.ARMED -> "已解锁行驶"
+        telemetry.safetyState == SafetyState.SOFT_BRAKE -> "软刹"
+        telemetry.safetyState == SafetyState.FAULT_LATCHED -> "故障锁存"
+        else -> telemetry.safetyState.label
     }
-    val connColor = when {
-        telFresh -> palette.ok
-        telemetry.reconnecting || telemetry.connected -> palette.warn
-        else -> palette.danger
+    val safetyColor = when {
+        !telFresh -> palette.warn
+        telemetry.safetyState == SafetyState.ARMED -> palette.ok
+        telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger
+        telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn
+        else -> palette.accent
+    }
+    val safetyBg = when {
+        !telFresh -> palette.warn.copy(alpha = 0.16f)
+        telemetry.safetyState == SafetyState.ARMED -> palette.ok.copy(alpha = 0.16f)
+        telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger.copy(alpha = 0.22f)
+        telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn.copy(alpha = 0.18f)
+        else -> palette.accent.copy(alpha = 0.16f)
     }
 
-    val leaseText = when {
-        leasePauseWarning -> "即将释放控制权"
-        hasControlLease -> "租约有效"
-        else -> "无控制租约"
+    val connText = when {
+        telFresh -> "已连"
+        telemetry.connected && telemetry.telemetryStale -> "等遥测"
+        telemetry.reconnecting -> "重连#${telemetry.reconnectAttempt}"
+        else -> "断连"
     }
-    val leaseColor = when {
+    val leaseText = when {
+        leasePauseWarning -> "将失权"
+        hasControlLease -> "有租约"
+        else -> "无租约"
+    }
+    val linkSummaryColor = when {
+        !telFresh || !hasControlLease -> palette.danger
         leasePauseWarning -> palette.warn
-        hasControlLease -> palette.ok
-        else -> palette.danger
+        else -> palette.ok
     }
 
     Row(
@@ -437,12 +479,32 @@ private fun TopHudBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 1) 左段：大号中文安全态（点击显式触发解锁）
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(palette.cornerRadius))
+                .background(safetyBg)
+                .border(1.5.dp, safetyColor, RoundedCornerShape(palette.cornerRadius))
+                .clickable(onClick = onUnlock)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = safetyText,
+                color = safetyColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
+
+        // 2) 中段：电量 + 连接 + 租约紧凑显示（点击展开/收起次要详情）
         Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 左上角 3S 电量胶囊（% + vbat + 4 格图标）
             BatteryHudPill(
                 percent = telemetry.batteryPercent,
                 vbat = telemetry.vbat,
@@ -450,39 +512,16 @@ private fun TopHudBar(
                 color = batColor,
                 palette = palette
             )
-            // 连接状态胶囊（常显）
+            Spacer(Modifier.width(6.dp))
             HudPill(
-                text = connText,
-                borderColor = connColor,
-                textColor = connColor,
+                text = "$connText · $leaseText ${if (statusDetailsExpanded) "▲" else "▾"}",
+                borderColor = linkSummaryColor,
+                textColor = linkSummaryColor,
                 palette = palette,
-                onClick = if (!telemetry.connected) onReconnect else null
+                onClick = onToggleStatusDetails
             )
-            // 控制租约胶囊（常显）
-            HudPill(
-                text = leaseText,
-                borderColor = leaseColor,
-                textColor = leaseColor,
-                palette = palette
-            )
-            // 本地输入回中胶囊（常显）
-            HudPill(
-                text = if (inputsCentered) "输入回中" else "输入未回中",
-                borderColor = if (inputsCentered) palette.panelBorder else palette.warn,
-                textColor = if (inputsCentered) palette.textMuted else palette.warn,
-                palette = palette
-            )
-            // 电流 / 功率 / 延迟胶囊
-            HudPill(
-                text = if (telFresh) "${"%.1f".format(telemetry.curr)}A · ${"%.1f".format(telemetry.pwr)}W · ${telemetry.latUs}µs" else "--A · --W · 过期",
-                borderColor = if (telFresh && telemetry.currSat) palette.danger else palette.panelBorder,
-                textColor = if (telFresh && telemetry.currSat) palette.danger else palette.textPrimary,
-                palette = palette
-            )
-            if (gamepadConnected) {
-                HudPill(text = "手柄 400ms", borderColor = palette.accent, textColor = palette.accent, palette = palette)
-            }
             if (activeFaultCount > 0) {
+                Spacer(Modifier.width(6.dp))
                 HudPill(
                     text = "故障×$activeFaultCount",
                     borderColor = palette.danger,
@@ -492,22 +531,9 @@ private fun TopHudBar(
                 )
             }
         }
-        Spacer(Modifier.width(6.dp))
+
+        // 3) 右段：外设抽屉 + 红底 ESTOP（保持强对比色与独立触控区）
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            val stateColor = when {
-                !telFresh -> palette.warn
-                telemetry.safetyState == SafetyState.ARMED -> palette.ok
-                telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger
-                else -> palette.accent
-            }
-            val stateLabel = if (telFresh) telemetry.safetyState.label else "遥测过期"
-            HudPill(
-                text = stateLabel,
-                borderColor = stateColor,
-                textColor = stateColor,
-                palette = palette,
-                onClick = onUnlock
-            )
             HudPill(
                 text = "外设抽屉",
                 borderColor = palette.panelBorder,
@@ -532,101 +558,164 @@ private fun TopHudBar(
 private fun CockpitStatusBanner(
     palette: CockpitPalette,
     telemetry: TelemetryState,
+    gamepadConnected: Boolean,
     hasControlLease: Boolean,
     leasePauseWarning: Boolean,
     inputsCentered: Boolean,
     unlockFeedback: String?,
+    statusDetailsExpanded: Boolean,
     onOpenFaults: () -> Unit,
     onReconnect: () -> Unit,
     onForceTakeover: () -> Unit
 ) {
     val telFresh = telemetry.connected && !telemetry.telemetryStale
     val activeFaults = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask) else emptyList()
-    // 已 ARMED 正常行驶时推摇杆属于正常驾驶，不弹出“输入未回中”横幅；仅在未解锁、故障锁存或解锁失败时提示
-    val showNotCenteredBanner = !inputsCentered && (
+    val hasCarFault = telFresh && (telemetry.safetyState == SafetyState.FAULT_LATCHED || activeFaults.isNotEmpty())
+    val hasLeaseIssue = leasePauseWarning || (
+        !hasControlLease && (
+            telemetry.safetyState == SafetyState.ARMED ||
+                telemetry.safetyState == SafetyState.SOFT_BRAKE ||
+                (telFresh && (telemetry.faultMask and 0x0100) != 0)
+            )
+        )
+    val hasUnlockMsg = !unlockFeedback.isNullOrBlank()
+    val showNotCenteredAlert = !inputsCentered && (
         !telFresh ||
             telemetry.safetyState == SafetyState.LOCKED ||
             telemetry.safetyState == SafetyState.FAULT_LATCHED ||
-            !unlockFeedback.isNullOrBlank()
+            hasUnlockMsg
         )
-    val showBanner = !telFresh || activeFaults.isNotEmpty() || !hasControlLease || leasePauseWarning || showNotCenteredBanner || !unlockFeedback.isNullOrBlank()
-    if (!showBanner) return
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (!telFresh) {
+    // 1) 单告警优先级全宽条（EdgeTX 单告警：遥测丢失/断连 > 车端故障 > 租约异常 > 解锁反馈 > 输入未回中）
+    val bannerColor: Color?
+    val bannerText: String?
+    val showReconnectActions: Boolean
+    val showFaultDetailAction: Boolean
+
+    when {
+        !telFresh -> {
             val errDetail = telemetry.lastAuthError?.let { " ($it)" } ?: ""
-            val offlineMsg = when {
+            bannerColor = palette.danger
+            bannerText = when {
                 telemetry.connected && telemetry.telemetryStale -> "已认证，等待首帧实时遥测..."
                 telemetry.reconnecting -> "连接已断开，正在第 ${telemetry.reconnectAttempt} 次自动重连$errDetail"
                 else -> "连接已断开，遥测已过期（已停发 UDP）$errDetail"
             }
-            HudPill(
-                text = offlineMsg,
-                borderColor = palette.danger,
-                textColor = palette.danger,
-                palette = palette
-            )
-            if (!telemetry.connected) {
-                HudPill(
-                    text = "立即重连",
-                    borderColor = palette.accent,
-                    textColor = palette.accent,
-                    palette = palette,
-                    onClick = onReconnect
+            showReconnectActions = !telemetry.connected
+            showFaultDetailAction = false
+        }
+        hasCarFault -> {
+            bannerColor = palette.danger
+            bannerText = if (activeFaults.isNotEmpty()) {
+                "车端故障：${activeFaults.joinToString(" · ")}"
+            } else {
+                "车端故障锁存，请检查后显式点按解锁"
+            }
+            showReconnectActions = false
+            showFaultDetailAction = true
+        }
+        hasLeaseIssue -> {
+            bannerColor = if (leasePauseWarning) palette.warn else palette.danger
+            bannerText = if (leasePauseWarning) {
+                "即将释放控制权（失焦/弹窗，退后台后撤销租约）"
+            } else {
+                "控制租约已撤销，请回中后显式解锁"
+            }
+            showReconnectActions = false
+            showFaultDetailAction = false
+        }
+        hasUnlockMsg -> {
+            bannerColor = palette.warn
+            bannerText = unlockFeedback!!
+            showReconnectActions = false
+            showFaultDetailAction = false
+        }
+        showNotCenteredAlert -> {
+            bannerColor = palette.warn
+            bannerText = "输入未回中：请松开摇杆/扳机后再解锁"
+            showReconnectActions = false
+            showFaultDetailAction = false
+        }
+        else -> {
+            bannerColor = null
+            bannerText = null
+            showReconnectActions = false
+            showFaultDetailAction = false
+        }
+    }
+
+    // 2) 次要信息（电流/功率/延迟、输入回中、手柄状态）仅在未解锁、故障、解锁失败或展开状态详情时显示
+    val showSecondaryDetails = statusDetailsExpanded || !telFresh || telemetry.safetyState != SafetyState.ARMED || hasCarFault || hasUnlockMsg
+
+    if (bannerText == null && !showSecondaryDetails) return
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (bannerText != null && bannerColor != null) {
+            val shape = RoundedCornerShape(palette.cornerRadius)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(bannerColor.copy(alpha = 0.16f))
+                    .border(1.dp, bannerColor, shape)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(bannerColor)
                 )
-                HudPill(
-                    text = "强制接管",
-                    borderColor = palette.warn,
-                    textColor = palette.warn,
-                    palette = palette,
-                    onClick = onForceTakeover
+                Text(
+                    text = bannerText,
+                    color = bannerColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
+                if (showReconnectActions) {
+                    HudPill(
+                        text = "立即重连",
+                        borderColor = palette.accent,
+                        textColor = palette.accent,
+                        palette = palette,
+                        onClick = onReconnect
+                    )
+                    HudPill(
+                        text = "强制接管",
+                        borderColor = palette.warn,
+                        textColor = palette.warn,
+                        palette = palette,
+                        onClick = onForceTakeover
+                    )
+                }
+                if (showFaultDetailAction) {
+                    HudPill(
+                        text = "故障明细",
+                        borderColor = palette.danger,
+                        textColor = palette.danger,
+                        palette = palette,
+                        onClick = onOpenFaults
+                    )
+                }
             }
         }
-        if (leasePauseWarning) {
-            HudPill(
-                text = "即将释放控制权（当前失焦/弹窗，退后台将撤销租约）",
-                borderColor = palette.warn,
-                textColor = palette.warn,
-                palette = palette
-            )
-        } else if (!hasControlLease) {
-            HudPill(
-                text = "控制租约已撤销，需回中后显式解锁",
-                borderColor = palette.danger,
-                textColor = palette.danger,
-                palette = palette
-            )
-        }
-        if (showNotCenteredBanner) {
-            HudPill(
-                text = "输入未回中：请松开摇杆/扳机后再解锁",
-                borderColor = palette.warn,
-                textColor = palette.warn,
-                palette = palette
-            )
-        }
-        if (activeFaults.isNotEmpty()) {
-            HudPill(
-                text = "车端故障：${activeFaults.joinToString(" · ")}",
-                borderColor = palette.danger,
-                textColor = palette.danger,
-                palette = palette,
-                onClick = onOpenFaults
-            )
-        }
-        if (!unlockFeedback.isNullOrBlank()) {
-            HudPill(
-                text = unlockFeedback,
-                borderColor = palette.warn,
-                textColor = palette.warn,
-                palette = palette
+
+        if (showSecondaryDetails) {
+            val metrics = if (telFresh) {
+                "${"%.1f".format(telemetry.curr)}A · ${"%.1f".format(telemetry.pwr)}W · ${telemetry.latUs}µs"
+            } else {
+                "--A · --W · 过期"
+            }
+            val inputLabel = if (inputsCentered) "输入回中" else "输入未回中"
+            val gpLabel = if (gamepadConnected) "手柄在线(400ms)" else "触控模式"
+            Text(
+                text = "$metrics  |  $inputLabel  |  $gpLabel",
+                color = if (telFresh && telemetry.currSat) palette.danger else palette.textMuted,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(horizontal = 4.dp)
             )
         }
     }
@@ -800,7 +889,7 @@ private fun Car3DViewport(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "YAW ${"%.1f".format(telemetry.yawRateDps)}°/s · SLIP ${"%.1f".format(telemetry.slipEstDeg)}° · TILT ${"%.1f".format(telemetry.tiltDeg)}°",
+                "YAW ${"%.1f".format(telemetry.yawRateDps)}°/s · 偏航误差 ${"%.1f".format(telemetry.slipEstDeg)}° · TILT ${"%.1f".format(telemetry.tiltDeg)}°",
                 color = if (tiltWarn) palette.danger else palette.textMuted,
                 fontSize = 10.sp
             )
@@ -830,7 +919,7 @@ private fun Car3DViewport(
                 else -> palette.accent
             }
 
-            val slipRot = smoothSlipDeg.coerceIn(-18f, 18f) * 0.6f
+            val slipRot = if (activeMode == DriveModePreset.DRIFT_STREET) 0f else smoothSlipDeg.coerceIn(-18f, 18f) * 0.6f
             rotate(degrees = slipRot, pivot = Offset(cx, cy)) {
                 val wheelCenters = listOf(
                     Offset(cx + w * 0.34f, cy - h * 0.68f), // FL
@@ -1018,11 +1107,11 @@ private fun TouchControlStick(
 private fun GamepadHintStrip(palette: CockpitPalette, mode: DriveModePreset) {
     val hintText = when (mode) {
         DriveModePreset.MECANUM_HEADED, DriveModePreset.MECANUM_HEADLESS ->
-            "[LS←→ 平移]  [RS←→ 转向]  [LT/RT 倒车/前进]  [A 旋转中心]  [LB/RB 挡位]  [Y 解锁]  [B 急停]  [LS↑↓ 已禁用]"
+            "[LS←→ 平移]  [RS←→ 转向]  [LT/RT 倒车/前进]  [SELECT 旋转中心]  [A 手刹]  [LB/RB 挡位]  [Y 解锁]  [B 锁车]  [LS↑↓ 已禁用]"
         DriveModePreset.DRIFT_FORZA ->
-            "[LS←→ 转向]  [LT 刹车 / RT 油门]  [A 手刹]  [LB/RB 挡位]  [Y 解锁]  [B 急停]  [LS↑↓ 已禁用]"
-        DriveModePreset.DRIFT_NORMAL ->
-            "[LS←→ 转向]  [LT/RT 倒车/前进]  [A 手刹]  [LB/RB 挡位]  [Y 解锁]  [B 急停]  [LS↑↓ 已禁用]"
+            "[LS←→ 转向]  [LT 刹车 / RT 油门]  [A 按住手刹]  [LB/RB 挡位]  [Y 解锁]  [B 锁车]  [LS↑↓ 已禁用]"
+        DriveModePreset.DRIFT_STREET, DriveModePreset.DRIFT_NORMAL ->
+            "[LS←→ 转向]  [LT/RT 倒车/前进]  [A 按住手刹]  [LB/RB 挡位]  [Y 解锁]  [B 锁车]  [LS↑↓ 已禁用]"
     }
     Box(
         modifier = Modifier
@@ -1042,21 +1131,14 @@ private fun BottomQuickBar(
     palette: CockpitPalette,
     activeMode: DriveModePreset,
     gear: Int,
-    pivotCenter: Int,
     turnMode: Int,
     macroOpen: Boolean,
     onSelectMode: (DriveModePreset) -> Unit,
     onSelectGear: (Int) -> Unit,
-    onSelectPivot: (Int) -> Unit,
     onSelectTurn: (Int) -> Unit,
     onHornShort: () -> Unit,
     onToggleMacro: () -> Unit
 ) {
-    val pivotLabel = when (pivotCenter) {
-        1 -> "前心"
-        2 -> "后心"
-        else -> "中心"
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1068,15 +1150,12 @@ private fun BottomQuickBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            DriveModePreset.entries.forEach { preset ->
+            DriveModePreset.VISIBLE_MODES.forEach { preset ->
                 QuickChip(preset.displayName, activeMode == preset, palette) { onSelectMode(preset) }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             (1..4).forEach { g -> QuickChip("${g}挡", gear == g, palette) { onSelectGear(g) } }
-            if (activeMode.isMecanum) {
-                QuickChip(pivotLabel, pivotCenter != 0, palette) { onSelectPivot((pivotCenter + 1) % 3) }
-            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             QuickChip("左转", turnMode == 1, palette) { onSelectTurn(if (turnMode == 1) 0 else 1) }

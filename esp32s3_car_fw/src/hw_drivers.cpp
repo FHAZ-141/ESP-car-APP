@@ -86,6 +86,29 @@ constexpr uint8_t WARN_LEN = sizeof(WARN_DOUBLE_BEEP) / sizeof(Note);
 bool     buzPlayingWarn = false;
 uint8_t  warnIdx = 0;
 
+// ---- Buzzer square wave: esp_timer driven, ZERO LEDC channels ----
+// PIN_BUZZER must never go through tone(): while ARMED the four motor drivers own all
+// eight ESP32-S3 LEDC channels, so tone() cannot allocate one and fails silently. The
+// fan below solves the same problem with esp_timer; the buzzer reuses that approach.
+constexpr uint16_t BUZ_FREQ_MIN_HZ         = 50;    // < 50 Hz is treated as "silence"
+constexpr uint16_t BUZ_FREQ_MAX_HZ         = 8000;  // > 8 kHz is treated as "silence"
+constexpr uint64_t BUZ_HALF_PERIOD_MIN_US  = 60ULL; // hard floor (~8.3 kHz) for the toggle timer
+volatile bool buzPinHigh   = false; // level currently driven onto PIN_BUZZER (HIGH = silent)
+volatile bool buzActive    = false; // true while buzWaveTimer is toggling the pin
+bool          buzTimerReady = false;
+esp_timer_handle_t buzWaveTimer = nullptr;
+
+// Runs in the ESP-IDF esp_timer task (never in an ISR): one toggle per half period.
+// The trailing re-check closes the race with hwBuzzerSilence(): if silence() clears the
+// flag while this callback is in flight, the pin is forced back to HIGH (silent) instead
+// of being left stuck LOW, which would sound the buzzer forever.
+void buzSquareWaveCb(void*) {
+  if (!buzActive) { buzPinHigh = true; digitalWrite(PIN_BUZZER, HIGH); return; }
+  buzPinHigh = !buzPinHigh;
+  digitalWrite(PIN_BUZZER, buzPinHigh ? HIGH : LOW);
+  if (!buzActive) { buzPinHigh = true; digitalWrite(PIN_BUZZER, HIGH); }
+}
+
 bool i2cProbe(uint8_t addr) {
   Wire.beginTransmission(addr);
   return Wire.endTransmission() == 0;
@@ -212,6 +235,23 @@ void hwInitAll() {
   // 2. Buzzer (low-level active -> HIGH = silent)
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, HIGH);
+  // 2b. Square-wave generator for the buzzer: a single periodic esp_timer, no LEDC channel.
+  buzPinHigh = true;
+  buzActive  = false;
+  if (!buzTimerReady) {
+    esp_timer_create_args_t buzArgs = {};
+    buzArgs.callback = &buzSquareWaveCb;
+    buzArgs.dispatch_method = ESP_TIMER_TASK;
+    buzArgs.name = "buz_square";
+    buzArgs.skip_unhandled_events = true; // never burst-replay missed half periods
+    if (esp_timer_create(&buzArgs, &buzWaveTimer) == ESP_OK) {
+      buzTimerReady = true;
+    } else {
+      buzTimerReady = false;
+      buzWaveTimer  = nullptr;
+      Serial.println(F("[BUZ] esp_timer create failed -> buzzer stays silent"));
+    }
+  }
 
   // 3. Fan 50Hz software PWM on GPIO 12 (0 LEDC channels used, since ESP32-S3's 8 LEDC
   //    channels are all used by 4x2 motors). Two esp_timer timers generate the 1 %-step edges.
@@ -511,13 +551,40 @@ void hwUpdateThermalFan(float& tempC, uint8_t& fanDutyPct, uint8_t& fanLevel, bo
 }
 
 // File-local buzzer helpers (Note has internal linkage -> keep these static).
+// Neither of these touches LEDC: the motor bridge owns all 8 channels while ARMED.
 static void hwBuzzerSilence() {
-  noTone(PIN_BUZZER);
+  buzActive = false;                                       // stop the callback first
+  if (buzTimerReady && buzWaveTimer != nullptr) (void)esp_timer_stop(buzWaveTimer);
+  buzPinHigh = true;
   digitalWrite(PIN_BUZZER, HIGH); // low-level active buzzer -> HIGH = silent
+  // An already-dispatched callback may still flip the pin once on the other core; give it
+  // a few microseconds to land, then re-assert silence so the buzzer can never stay on.
+  delayMicroseconds(5);
+  digitalWrite(PIN_BUZZER, HIGH);
+}
+
+// Starts a free-running 50 % duty square wave on PIN_BUZZER via a periodic esp_timer.
+// Invalid/out-of-range frequencies fall back to silence instead of a wrong pitch.
+static void hwBuzzerStartTone(uint16_t freqHz) {
+  if (!buzTimerReady || buzWaveTimer == nullptr ||
+      freqHz == 0 || freqHz < BUZ_FREQ_MIN_HZ || freqHz > BUZ_FREQ_MAX_HZ) {
+    hwBuzzerSilence();
+    return;
+  }
+  (void)esp_timer_stop(buzWaveTimer); // clean restart on every frequency change
+  uint64_t halfUs = 500000ULL / static_cast<uint64_t>(freqHz);
+  if (halfUs < BUZ_HALF_PERIOD_MIN_US) halfUs = BUZ_HALF_PERIOD_MIN_US;
+  buzPinHigh = true; // first callback toggles to LOW, so the tone starts on the next half period
+  buzActive  = true;
+  if (esp_timer_start_periodic(buzWaveTimer, halfUs) != ESP_OK) {
+    buzActive  = false;
+    buzPinHigh = true;
+    digitalWrite(PIN_BUZZER, HIGH);
+  }
 }
 
 static void hwBuzzerPlayNote(const Note& n) {
-  if (n.freq > 0) tone(PIN_BUZZER, n.freq);
+  if (n.freq > 0) hwBuzzerStartTone(n.freq);
   else hwBuzzerSilence();
 }
 
@@ -530,7 +597,7 @@ void hwBuzzerBeep(uint16_t freqHz, uint16_t durMs) {
   buzPlayingSong = false;
   buzPlayingSeq  = false;
   buzPlayingWarn = false;
-  if (freqHz > 0) { tone(PIN_BUZZER, freqHz); buzStopMs = millis() + durMs; }
+  if (freqHz > 0) { hwBuzzerStartTone(freqHz); buzStopMs = millis() + durMs; }
   else { hwBuzzerSilence(); buzStopMs = 0; }
 }
 
@@ -595,7 +662,7 @@ void hwBuzzerTick() {
     if (now >= buzStopMs) {
       if (customSeqIdx < customSeqLen) {
         const BuzzerNote& bn = customSeqBuf[customSeqIdx++];
-        if (bn.freq > 0) tone(PIN_BUZZER, bn.freq);
+        if (bn.freq > 0) hwBuzzerStartTone(bn.freq);
         else hwBuzzerSilence();
         buzStopMs = now + bn.durMs;
       } else {

@@ -38,11 +38,12 @@ class MainActivity : ComponentActivity() {
     @Volatile private var activityStarted = true
     @Volatile private var leaseRevokedByGamepadDisconnect = false
     @Volatile private var prevGamepadConnected = false
-    @Volatile private var activeMode = DriveModePreset.MECANUM_HEADED
+    @Volatile private var activeMode = DriveModePreset.DRIFT_STREET
     @Volatile private var gear = 2
     @Volatile private var pivotCenter = 0
     @Volatile private var tsmGain = 45
     @Volatile private var unlockPulseFrames = 0
+    @Volatile private var userLockPulseFrames = 0
     @Volatile private var estopActive = false
     @Volatile private var macroId = 0
     @Volatile private var macroSeq = 0
@@ -52,7 +53,7 @@ class MainActivity : ComponentActivity() {
     private var unlockCheckJob: Job? = null
 
     // UI reactive states shared between Activity callbacks and Compose
-    private val uiModeState = mutableStateOf(DriveModePreset.MECANUM_HEADED)
+    private val uiModeState = mutableStateOf(DriveModePreset.DRIFT_STREET)
     private val uiGearState = mutableIntStateOf(2)
     private val uiPivotState = mutableIntStateOf(0)
     private val uiTurnState = mutableIntStateOf(0)
@@ -73,10 +74,13 @@ class MainActivity : ComponentActivity() {
     private var pendingFwMinVersionCode: Int = 161
     private var pendingFwSigHex: String = ""
 
-    // App Self-Update states
-    private val appUpdateStatusState = mutableStateOf("需连接外网后点击「检查 App 更新」")
+    // App & Firmware Dual-Source Remote Update states
+    private val appUpdateStatusState = mutableStateOf("需离开 SoftAP 连外网后点击「检查更新 (App+固件)」")
     private val appUpdateProgressState = mutableIntStateOf(0)
-    private val availableReleaseState = mutableStateOf<AppReleaseInfo?>(null)
+    private val latestManifestState = mutableStateOf<UpdateManifest?>(null)
+    private val cachedFirmwareState = mutableStateOf<CachedFirmwareMeta?>(null)
+    private val useUpdateMirrorState = mutableStateOf(true)
+    private val manifestUrlState = mutableStateOf(AppUpdateManager.DEFAULT_MANIFEST_URL)
 
     private val pickFirmwareLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -95,11 +99,18 @@ class MainActivity : ComponentActivity() {
 
         network = CarNetworkClient(applicationContext)
         appUpdater = AppUpdateManager(applicationContext)
+        cachedFirmwareState.value = appUpdater.loadCachedFirmware()
         network.bindSoftApWifi()
         network.connectWebSocket(CarProtocolConfig.DEFAULT_PIN, force = false)
 
         gamepad = GamepadController(
-            onEstop = { estopActive = true },
+            onUserLock = {
+                // 手柄 B 键：请求安静锁车 (FLAG_USER_LOCK -> STATE_LOCKED)，不再触发 ESTOP/L7 故障红闪
+                touchAxes = IntArray(4)
+                touchHandbrake = false
+                unlockPulseFrames = 0
+                userLockPulseFrames = UNLOCK_PULSE_FRAME_COUNT
+            },
             onUnlock = { requestUnlock(fromGamepad = true) },
             onGearDelta = { d ->
                 gear = (gear + d).coerceIn(1, 4)
@@ -111,8 +122,9 @@ class MainActivity : ComponentActivity() {
                 uiPivotState.intValue = pivotCenter
             },
             onModeCycle = {
-                val list = DriveModePreset.entries
-                val next = list[(list.indexOf(activeMode) + 1) % list.size]
+                val list = DriveModePreset.VISIBLE_MODES
+                val idx = list.indexOf(activeMode)
+                val next = list[if (idx < 0) 0 else (idx + 1) % list.size]
                 activeMode = next
                 uiModeState.value = next
                 uiLightModeState.intValue = next.defaultLightMode
@@ -166,17 +178,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // P0-1：解锁脉冲帧内强制发送全 0 轴与手刹=0（对齐车端网页控台 sendUnlock()），不改变 50Hz 节拍与帧语义
+                // P0-1：解锁脉冲或用户安静锁车脉冲帧内强制发送全 0 轴与手刹=0，不改变 50Hz 节拍与帧语义
                 val inUnlockPulse = unlockPulseFrames > 0
-                val sendAxes = if (inUnlockPulse) ZERO_AXES else rawAxes
-                val sendHb = if (inUnlockPulse) false else rawHb
+                val inUserLockPulse = userLockPulseFrames > 0
+                val sendAxes = if (inUnlockPulse || inUserLockPulse) ZERO_AXES else rawAxes
+                val sendHb = if (inUnlockPulse || inUserLockPulse) false else rawHb
 
                 var flags = 0
                 if (hasControlLease) flags = flags or CarProtocolConfig.FLAG_CTRL_LEASE
                 if (activeMode.headless) flags = flags or CarProtocolConfig.FLAG_HEADLESS
                 if (sendHb) flags = flags or CarProtocolConfig.FLAG_HANDBRAKE
                 if (estopActive) flags = flags or CarProtocolConfig.FLAG_ESTOP
-                if (inUnlockPulse) {
+                if (inUserLockPulse) {
+                    flags = flags or CarProtocolConfig.FLAG_USER_LOCK
+                    userLockPulseFrames--
+                } else if (inUnlockPulse) {
                     flags = flags or CarProtocolConfig.FLAG_UNLOCK_REQ
                     unlockPulseFrames--
                 }
@@ -303,7 +319,12 @@ class MainActivity : ComponentActivity() {
                 otaProgressPct = otaProgressState.intValue,
                 appUpdateStatusText = appUpdateStatusState.value,
                 appUpdateProgressPct = appUpdateProgressState.intValue,
-                hasAvailableAppUpdate = availableReleaseState.value != null,
+                latestManifest = latestManifestState.value,
+                cachedFirmware = cachedFirmwareState.value,
+                useUpdateMirror = useUpdateMirrorState.value,
+                manifestUrl = manifestUrlState.value,
+                onManifestUrlChange = { manifestUrlState.value = it },
+                onToggleUpdateMirror = { useUpdateMirrorState.value = it },
                 onGyroCal = { network.sendGyroCal() },
                 onUpdateCredentials = { newPin, newApPass -> network.sendSetCred(newPin, newApPass) },
                 onSelectFirmwareBin = { pickFirmwareLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
@@ -311,6 +332,8 @@ class MainActivity : ComponentActivity() {
                 onStartFirmwareOta = { startSignedFirmwareOta() },
                 onCheckAppUpdate = { checkAppUpdateAsync() },
                 onInstallAppUpdate = { downloadAndInstallAppUpdateAsync() },
+                onCacheFirmware = { downloadFirmwareToCacheAsync() },
+                onStartCachedFirmwareOta = { startCachedFirmwareOta() },
                 onTouchAxes = { th, br, st, sf, hb ->
                     touchAxes = intArrayOf(th, br, st, sf)
                     touchHandbrake = hb
@@ -368,17 +391,69 @@ class MainActivity : ComponentActivity() {
     private fun startSignedFirmwareOta() {
         val bytes = pendingFwBytes
         if (bytes == null) {
-            otaStatusState.value = "请先点击「选择小车固件 (.bin)」"
+            otaStatusState.value = "请先点击「选择固件 (.bin)」"
             return
         }
         if (pendingFwSigHex.isBlank()) {
             otaStatusState.value = "请先加载配套 manifest.json 以提供 ECDSA 签名 (X-FW-SigHex)"
             return
         }
+        executeCarOtaUpload(
+            bytes = bytes,
+            fwVersionCode = pendingFwVersionCode,
+            minVersionCode = pendingFwMinVersionCode,
+            sha256Hex = pendingFwSha256,
+            ecdsaSigHex = pendingFwSigHex,
+            sourceLabel = "本地文件"
+        )
+    }
+
+    /** 优先从 filesDir/ota_cache/ 刷写已校验缓存固件（保留锁车门禁与 req_ota 一次性令牌） */
+    private fun startCachedFirmwareOta() {
+        val cached = cachedFirmwareState.value ?: appUpdater.loadCachedFirmware().also { cachedFirmwareState.value = it }
+        if (cached == null) {
+            otaStatusState.value = "本地暂无已缓存固件，请先在外网点击「缓存固件到本地」"
+            return
+        }
+        val bytes = runCatching { cached.file.readBytes() }.getOrElse {
+            otaStatusState.value = "读取缓存固件失败：${it.message}"
+            return
+        }
+        executeCarOtaUpload(
+            bytes = bytes,
+            fwVersionCode = cached.fwVersionCode,
+            minVersionCode = cached.fwMinAllowedCode,
+            sha256Hex = cached.fwSha256,
+            ecdsaSigHex = cached.fwSigHex,
+            sourceLabel = "已缓存固件 v${cached.fwVersion} (code ${cached.fwVersionCode})"
+        )
+    }
+
+    private fun executeCarOtaUpload(
+        bytes: ByteArray,
+        fwVersionCode: Int,
+        minVersionCode: Int,
+        sha256Hex: String,
+        ecdsaSigHex: String,
+        sourceLabel: String
+    ) {
+        val tel = network.telemetry.value
+        if (!tel.connected || tel.telemetryStale) {
+            otaStatusState.value = "未连接车端或遥测过期，请先连回 SoftAP (192.168.4.1)"
+            return
+        }
+        if (tel.safetyState != SafetyState.LOCKED && tel.safetyState != SafetyState.FAULT_LATCHED) {
+            otaStatusState.value = "安全拒绝：当前处于 ${tel.safetyState.label}（非锁车态），请先锁车后再刷写固件"
+            return
+        }
+        if (!tel.otaKeyReady) {
+            otaStatusState.value = "车端未配置 OTA 公钥 (OTA_PUBKEY_NOT_CONFIGURED)，拒绝刷写"
+            return
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
                 otaProgressState.intValue = 10
-                otaStatusState.value = "正在向车端申请 60s 一次性 OTA 令牌 (req_ota)..."
+                otaStatusState.value = "[$sourceLabel] 正在向车端申请 60s 一次性 OTA 令牌 (req_ota)..."
             }
             network.requestOtaToken()
             var token: String? = null
@@ -398,15 +473,15 @@ class MainActivity : ComponentActivity() {
             }
             withContext(Dispatchers.Main) {
                 otaProgressState.intValue = 45
-                otaStatusState.value = "已获令牌，正在上传 ${bytes.size / 1024}KB 签名固件至 192.168.4.1/api/ota..."
+                otaStatusState.value = "[$sourceLabel] 已获令牌，正在上传 ${bytes.size / 1024}KB 签名固件至 192.168.4.1/api/ota..."
             }
             val result = network.uploadSignedOtaResult(
                 firmwareBytes = bytes,
                 token = validToken,
-                fwVersionCode = pendingFwVersionCode,
-                minVersionCode = pendingFwMinVersionCode,
-                sha256Hex = pendingFwSha256,
-                ecdsaSigHex = pendingFwSigHex
+                fwVersionCode = fwVersionCode,
+                minVersionCode = minVersionCode,
+                sha256Hex = sha256Hex,
+                ecdsaSigHex = ecdsaSigHex
             )
             withContext(Dispatchers.Main) {
                 result.onSuccess { msg ->
@@ -421,51 +496,102 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkAppUpdateAsync() {
+        val url = manifestUrlState.value
+        val useMirror = useUpdateMirrorState.value
         lifecycleScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
                 appUpdateProgressState.intValue = 0
-                appUpdateStatusState.value = "正在检查外网更新清单..."
+                appUpdateStatusState.value = "正在检查双源更新清单 (App + 固件)..."
             }
-            val res = appUpdater.checkUpdate()
+            var hitSource = ""
+            val res = appUpdater.fetchManifest(
+                manifestUrl = url,
+                useMirror = useMirror,
+                onSource = { hitSource = it }
+            )
             withContext(Dispatchers.Main) {
-                res.onSuccess { info ->
-                    availableReleaseState.value = info
-                    appUpdateStatusState.value = if (info == null) {
-                        "当前 v${CarProtocolConfig.APP_VERSION_NAME} (code ${CarProtocolConfig.APP_VERSION_CODE}) 已是最新版本"
+                res.onSuccess { manifest ->
+                    latestManifestState.value = manifest
+                    val installedCode = appUpdater.installedVersionCode()
+                    val carFwCode = network.telemetry.value.fwCode
+                    val appSummary = if (manifest.hasValidApk && manifest.appVersionCode > installedCode) {
+                        "发现新版 App v${manifest.appVersionName} (code ${manifest.appVersionCode})"
                     } else {
-                        "发现新版 v${info.versionName} (code ${info.versionCode})：${info.changelog}"
+                        "清单已拉取，当前已是最新 (v${CarProtocolConfig.APP_VERSION_NAME} / $installedCode)"
                     }
+                    val fwSummary = when {
+                        !manifest.hasValidFirmware -> "无车端固件更新（可跳过）"
+                        manifest.fwVersionCode > carFwCode -> "发现固件 v${manifest.fwVersion} (code ${manifest.fwVersionCode} > 车端 $carFwCode)"
+                        else -> "固件 code ${manifest.fwVersionCode} ≤ 车端 $carFwCode（无需强制刷，可跳过）"
+                    }
+                    appUpdateStatusState.value = "[$hitSource] $appSummary；$fwSummary"
                 }.onFailure { err ->
-                    availableReleaseState.value = null
-                    appUpdateStatusState.value = err.message ?: "检查更新失败"
+                    latestManifestState.value = null
+                    appUpdateStatusState.value = "检查更新失败：${err.message}"
                 }
             }
         }
     }
 
     private fun downloadAndInstallAppUpdateAsync() {
-        val info = availableReleaseState.value
-        if (info == null) {
-            appUpdateStatusState.value = "请先点击「检查 App 更新」"
+        val manifest = latestManifestState.value
+        if (manifest == null || !manifest.hasValidApk) {
+            appUpdateStatusState.value = "请先点击「检查更新 (App+固件)」"
             return
         }
+        val useMirror = useUpdateMirrorState.value
         lifecycleScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
                 appUpdateProgressState.intValue = 1
-                appUpdateStatusState.value = "正在下载 v${info.versionName} APK..."
+                appUpdateStatusState.value = "正在下载 v${manifest.appVersionName} APK..."
             }
-            val res = appUpdater.downloadAndVerifyApk(info) { pct ->
-                lifecycleScope.launch(Dispatchers.Main) { appUpdateProgressState.intValue = pct }
-            }
+            var hitSource = ""
+            val res = appUpdater.downloadAndVerifyApk(
+                manifest = manifest,
+                useMirror = useMirror,
+                onProgress = { pct -> runOnUiThread { appUpdateProgressState.intValue = pct } },
+                onSource = { hitSource = it }
+            )
             withContext(Dispatchers.Main) {
                 res.onSuccess { file ->
-                    appUpdateStatusState.value = "SHA-256 校验通过，正在调起系统安装器..."
-                    runCatching { appUpdater.launchInstaller(file) }.onFailure { err ->
-                        appUpdateStatusState.value = "调起安装器失败：${err.message}"
-                    }
+                    val installHint = runCatching { appUpdater.launchApkInstaller(file) }
+                        .getOrElse { "调起安装器失败：${it.message}" }
+                    appUpdateStatusState.value = "[$hitSource] SHA-256 校验通过，$installHint"
                 }.onFailure { err ->
                     appUpdateProgressState.intValue = 0
-                    appUpdateStatusState.value = "更新失败：${err.message}"
+                    appUpdateStatusState.value = "APK 更新失败：${err.message}"
+                }
+            }
+        }
+    }
+
+    private fun downloadFirmwareToCacheAsync() {
+        val manifest = latestManifestState.value
+        if (manifest == null || !manifest.hasValidFirmware) {
+            appUpdateStatusState.value = "请先检查更新，且清单需包含有效签名固件 (SHA-256 + sigHex)"
+            return
+        }
+        val useMirror = useUpdateMirrorState.value
+        lifecycleScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                appUpdateProgressState.intValue = 1
+                appUpdateStatusState.value = "正在缓存固件 v${manifest.fwVersion} 至本地 ota_cache/..."
+            }
+            var hitSource = ""
+            val res = appUpdater.cacheFirmwareForOfflineOta(
+                manifest = manifest,
+                useMirror = useMirror,
+                onProgress = { pct -> runOnUiThread { appUpdateProgressState.intValue = pct } },
+                onSource = { hitSource = it }
+            )
+            withContext(Dispatchers.Main) {
+                res.onSuccess { meta ->
+                    cachedFirmwareState.value = meta
+                    val skipNote = if (meta.fwVersionCode <= network.telemetry.value.fwCode) "（版本未高于车端，可跳过刷写）" else "（请连回 SoftAP 锁车后点击「刷写已缓存固件」）"
+                    appUpdateStatusState.value = "[$hitSource] 固件已缓存：v${meta.fwVersion} (${meta.fwSize / 1024}KB)$skipNote"
+                }.onFailure { err ->
+                    appUpdateProgressState.intValue = 0
+                    appUpdateStatusState.value = "缓存固件失败：${err.message}"
                 }
             }
         }
@@ -535,6 +661,7 @@ class MainActivity : ComponentActivity() {
         touchAxes = IntArray(4)
         touchHandbrake = false
         estopActive = false
+        userLockPulseFrames = 0
         unlockPulseFrames = UNLOCK_PULSE_FRAME_COUNT
         uiUnlockFeedbackState.value = if (fromGamepad) "正在通过手柄解锁..." else "正在发送解锁脉冲..."
 

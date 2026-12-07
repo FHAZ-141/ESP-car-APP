@@ -207,8 +207,8 @@ private:
 
   ControlParams params_;
   SafetyState state_ = STATE_LOCKED;
-  TireProfile profile_ = PROFILE_MECANUM;
-  DriveSubMode mode_ = MODE_MECANUM_STD;
+  TireProfile profile_ = PROFILE_DRIFT;
+  DriveSubMode mode_ = MODE_DRIFT_STREET;
   uint8_t gear_ = 2;
   uint8_t pivot_ = PIVOT_CENTER;
   uint16_t faultMask_ = FAULT_NONE;
@@ -228,6 +228,9 @@ private:
 
   bool handbrakeActive_ = false;
   uint32_t handbrakeStartMs_ = 0;
+
+  bool rolloverTiming_ = false;
+  uint32_t rolloverExceedStartMs_ = 0;
 
   bool tempSensorPresent_ = false; // v2.4: no DS18B20 fitted by default
 
