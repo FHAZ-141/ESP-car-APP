@@ -505,7 +505,7 @@ MotionSafetyEngine::Snapshot MotionSafetyEngine::snapshot(uint32_t nowMs) const 
   s.faultMask = faultMask_;
   s.q1On = (state_ == STATE_ARMED || state_ == STATE_SOFT_BRAKE);
   s.hasPkt = hasPkt_;
-  s.lastPktAgeMs = hasPkt_ ? (nowMs - lastPktMs_) : 0xFFFFFFFFu;
+  s.lastPktAgeMs = hasPkt_ ? ((nowMs >= lastPktMs_) ? (nowMs - lastPktMs_) : 0u) : 0xFFFFFFFFu;
   s.lastPktSeq = lastPkt_.seq;
   s.activeMacroId = activeMacroId_;
   s.torqueBiasFrontPct = torqueBiasFrontPct_;

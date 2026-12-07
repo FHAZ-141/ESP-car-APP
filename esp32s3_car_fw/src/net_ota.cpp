@@ -138,7 +138,11 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
   if (strcmp(cmd, "auth") == 0) {
     uint32_t now = millis();
     if (now < pinLockUntilMs) {
-      ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"LOCKED_OUT\"}");
+      uint32_t remSec = (pinLockUntilMs - now + 999u) / 1000u;
+      if (remSec < 1u) remSec = 1u;
+      char lockBuf[80];
+      snprintf(lockBuf, sizeof(lockBuf), "{\"type\":\"auth_err\",\"reason\":\"LOCKED_OUT\",\"lockSec\":%lu}", (unsigned long)remSec);
+      ws.sendTXT(num, lockBuf);
       return;
     }
     // Prevent concurrent session hijacking unless explicit force=true while car is LOCKED
@@ -156,8 +160,13 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     const char* pin = doc["pin"] | "";
     if (activePairPin != String(pin)) {
       pinFailCount++;
-      if (pinFailCount >= 5) { pinLockUntilMs = now + 30000; pinFailCount = 0; }
-      ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"BAD_PIN\"}");
+      if (pinFailCount >= 5) {
+        pinLockUntilMs = now + 30000;
+        pinFailCount = 0;
+        ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"LOCKED_OUT\",\"lockSec\":30}");
+      } else {
+        ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"BAD_PIN\"}");
+      }
       return;
     }
     pinFailCount = 0;
@@ -305,11 +314,19 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     if (gEngine->getSafetyState() == STATE_LOCKED || gEngine->getSafetyState() == STATE_FAULT_LATCHED) {
       const char* newPin = doc["newPin"] | "";
       const char* newPass = doc["newApPass"] | "";
-      nvs.begin("car_auth", false);
-      if (strlen(newPin) >= 6) { nvs.putString("pin", newPin); activePairPin = newPin; }
-      if (strlen(newPass) >= 8) { nvs.putString("ap_pass", newPass); activeApPass = newPass; }
-      nvs.end();
-      ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_cred\"}");
+      const size_t pinLen = strlen(newPin);
+      const size_t passLen = strlen(newPass);
+      const bool pinProvided = pinLen > 0;
+      const bool passProvided = passLen > 0;
+      if ((!pinProvided && !passProvided) || (pinProvided && pinLen < 6) || (passProvided && passLen < 8)) {
+        ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"set_cred\",\"reason\":\"INVALID_CRED\"}");
+      } else {
+        nvs.begin("car_auth", false);
+        if (pinProvided) { nvs.putString("pin", newPin); activePairPin = newPin; }
+        if (passProvided) { nvs.putString("ap_pass", newPass); activeApPass = newPass; }
+        nvs.end();
+        ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_cred\"}");
+      }
     } else {
       ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"set_cred\",\"reason\":\"MUST_LOCK_Q1_FIRST\"}");
     }
@@ -667,7 +684,7 @@ void netOtaLoop() {
   }
 
   uint32_t now = millis();
-  if (sessionActive && (now - lastTelBroadcastMs >= 100)) {
+  if (sessionActive && (now - lastTelBroadcastMs >= 50)) {
     lastTelBroadcastMs = now;
     CarTelemetry snap;
     portENTER_CRITICAL(gMux);
