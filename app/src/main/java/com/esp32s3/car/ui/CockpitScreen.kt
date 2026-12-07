@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -57,6 +59,12 @@ fun CockpitRootScreen(
     macroOpen: Boolean,
     onMacroOpenChange: (Boolean) -> Unit,
     gamepadConnected: Boolean,
+    hasControlLease: Boolean,
+    leasePauseWarning: Boolean,
+    inputsCentered: Boolean,
+    unlockFeedback: String?,
+    onReconnect: () -> Unit,
+    onForceTakeover: () -> Unit,
     onSelectMode: (DriveModePreset) -> Unit,
     onSelectGear: (Int) -> Unit,
     onSelectPivot: (Int) -> Unit,
@@ -107,6 +115,23 @@ fun CockpitRootScreen(
         onTouchAxes(touchThrottle, touchBrake, touchSteer, touchStrafe, touchHandbrake)
     }
 
+    fun clearLocalTouch() {
+        touchThrottle = 0
+        touchBrake = 0
+        touchSteer = 0
+        touchStrafe = 0
+        touchHandbrake = false
+    }
+
+    // 手柄从已连接变为断开时，同步清零本地触控缓存，防止切回脏触控轴
+    var prevGpConnected by remember { mutableStateOf(gamepadConnected) }
+    LaunchedEffect(gamepadConnected) {
+        if (prevGpConnected && !gamepadConnected) {
+            clearLocalTouch()
+        }
+        prevGpConnected = gamepadConnected
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -126,22 +151,46 @@ fun CockpitRootScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 1. 顶部常驻栏（3S 电量胶囊 + 4 格图标 + 电流/功率/延迟 + 故障角标 + 解锁 + 抽屉 + ESTOP）
+            // 1. 顶部常驻栏（电量 + 连接/租约/回中 + 故障角标 + 解锁 + 抽屉 + ESTOP）
             TopHudBar(
                 palette = palette,
                 telemetry = telemetry,
                 gamepadConnected = gamepadConnected,
+                hasControlLease = hasControlLease,
+                leasePauseWarning = leasePauseWarning,
+                inputsCentered = inputsCentered,
                 onOpenFaults = {
                     drawerTab = 2
                     drawerOpen = true
                     onMacroOpenChange(false)
                 },
-                onUnlock = onUnlock,
+                onUnlock = {
+                    clearLocalTouch()
+                    onUnlock()
+                },
+                onReconnect = onReconnect,
                 onToggleDrawer = {
                     drawerOpen = !drawerOpen
                     if (drawerOpen) onMacroOpenChange(false)
                 },
                 onEstop = onEstop
+            )
+
+            // 1.5 主 HUD 常显诊断条（故障中文原因 / 断连与强制接管 / 租约告警 / 解锁反馈）
+            CockpitStatusBanner(
+                palette = palette,
+                telemetry = telemetry,
+                hasControlLease = hasControlLease,
+                leasePauseWarning = leasePauseWarning,
+                inputsCentered = inputsCentered,
+                unlockFeedback = unlockFeedback,
+                onOpenFaults = {
+                    drawerTab = 2
+                    drawerOpen = true
+                    onMacroOpenChange(false)
+                },
+                onReconnect = onReconnect,
+                onForceTakeover = onForceTakeover
             )
 
             // 2. 中间核心区（折叠屏上下分层，手机/平板三栏自适应）
@@ -340,25 +389,59 @@ private fun TopHudBar(
     palette: CockpitPalette,
     telemetry: TelemetryState,
     gamepadConnected: Boolean,
+    hasControlLease: Boolean,
+    leasePauseWarning: Boolean,
+    inputsCentered: Boolean,
     onOpenFaults: () -> Unit,
     onUnlock: () -> Unit,
+    onReconnect: () -> Unit,
     onToggleDrawer: () -> Unit,
     onEstop: () -> Unit
 ) {
+    val telFresh = telemetry.connected && !telemetry.telemetryStale
     val batColor = when {
+        !telFresh -> palette.textMuted
         !telemetry.inaOk -> palette.warn
         telemetry.vbat < CarProtocolConfig.VBAT_FAULT_LOW -> palette.danger
         telemetry.vbat < CarProtocolConfig.VBAT_WARN_TRIGGER -> palette.warn
         else -> palette.ok
     }
-    val activeFaultCount = CarProtocolConfig.decodeFaults(telemetry.faultMask).size
+    // 断连或遥测过期时禁止展示旧故障数，防止误导
+    val activeFaultCount = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask).size else 0
+
+    val connText = when {
+        telFresh -> "已连接"
+        telemetry.connected && telemetry.telemetryStale -> "等待遥测"
+        telemetry.reconnecting -> "重连#${telemetry.reconnectAttempt}"
+        else -> "未连接"
+    }
+    val connColor = when {
+        telFresh -> palette.ok
+        telemetry.reconnecting || telemetry.connected -> palette.warn
+        else -> palette.danger
+    }
+
+    val leaseText = when {
+        leasePauseWarning -> "即将释放控制权"
+        hasControlLease -> "租约有效"
+        else -> "无控制租约"
+    }
+    val leaseColor = when {
+        leasePauseWarning -> palette.warn
+        hasControlLease -> palette.ok
+        else -> palette.danger
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             // 左上角 3S 电量胶囊（% + vbat + 4 格图标）
             BatteryHudPill(
                 percent = telemetry.batteryPercent,
@@ -367,11 +450,33 @@ private fun TopHudBar(
                 color = batColor,
                 palette = palette
             )
+            // 连接状态胶囊（常显）
+            HudPill(
+                text = connText,
+                borderColor = connColor,
+                textColor = connColor,
+                palette = palette,
+                onClick = if (!telemetry.connected) onReconnect else null
+            )
+            // 控制租约胶囊（常显）
+            HudPill(
+                text = leaseText,
+                borderColor = leaseColor,
+                textColor = leaseColor,
+                palette = palette
+            )
+            // 本地输入回中胶囊（常显）
+            HudPill(
+                text = if (inputsCentered) "输入回中" else "输入未回中",
+                borderColor = if (inputsCentered) palette.panelBorder else palette.warn,
+                textColor = if (inputsCentered) palette.textMuted else palette.warn,
+                palette = palette
+            )
             // 电流 / 功率 / 延迟胶囊
             HudPill(
-                text = "${"%.1f".format(telemetry.curr)}A · ${"%.1f".format(telemetry.pwr)}W · ${telemetry.latUs}µs",
-                borderColor = if (telemetry.currSat) palette.danger else palette.panelBorder,
-                textColor = if (telemetry.currSat) palette.danger else palette.textPrimary,
+                text = if (telFresh) "${"%.1f".format(telemetry.curr)}A · ${"%.1f".format(telemetry.pwr)}W · ${telemetry.latUs}µs" else "--A · --W · 过期",
+                borderColor = if (telFresh && telemetry.currSat) palette.danger else palette.panelBorder,
+                textColor = if (telFresh && telemetry.currSat) palette.danger else palette.textPrimary,
                 palette = palette
             )
             if (gamepadConnected) {
@@ -387,14 +492,17 @@ private fun TopHudBar(
                 )
             }
         }
+        Spacer(Modifier.width(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            val stateColor = when (telemetry.safetyState) {
-                SafetyState.ARMED -> palette.ok
-                SafetyState.FAULT_LATCHED -> palette.danger
+            val stateColor = when {
+                !telFresh -> palette.warn
+                telemetry.safetyState == SafetyState.ARMED -> palette.ok
+                telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger
                 else -> palette.accent
             }
+            val stateLabel = if (telFresh) telemetry.safetyState.label else "遥测过期"
             HudPill(
-                text = telemetry.safetyState.label,
+                text = stateLabel,
                 borderColor = stateColor,
                 textColor = stateColor,
                 palette = palette,
@@ -416,6 +524,110 @@ private fun TopHudBar(
             ) {
                 Text("ESTOP", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
             }
+        }
+    }
+}
+
+@Composable
+private fun CockpitStatusBanner(
+    palette: CockpitPalette,
+    telemetry: TelemetryState,
+    hasControlLease: Boolean,
+    leasePauseWarning: Boolean,
+    inputsCentered: Boolean,
+    unlockFeedback: String?,
+    onOpenFaults: () -> Unit,
+    onReconnect: () -> Unit,
+    onForceTakeover: () -> Unit
+) {
+    val telFresh = telemetry.connected && !telemetry.telemetryStale
+    val activeFaults = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask) else emptyList()
+    // 已 ARMED 正常行驶时推摇杆属于正常驾驶，不弹出“输入未回中”横幅；仅在未解锁、故障锁存或解锁失败时提示
+    val showNotCenteredBanner = !inputsCentered && (
+        !telFresh ||
+            telemetry.safetyState == SafetyState.LOCKED ||
+            telemetry.safetyState == SafetyState.FAULT_LATCHED ||
+            !unlockFeedback.isNullOrBlank()
+        )
+    val showBanner = !telFresh || activeFaults.isNotEmpty() || !hasControlLease || leasePauseWarning || showNotCenteredBanner || !unlockFeedback.isNullOrBlank()
+    if (!showBanner) return
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!telFresh) {
+            val errDetail = telemetry.lastAuthError?.let { " ($it)" } ?: ""
+            val offlineMsg = when {
+                telemetry.connected && telemetry.telemetryStale -> "已认证，等待首帧实时遥测..."
+                telemetry.reconnecting -> "连接已断开，正在第 ${telemetry.reconnectAttempt} 次自动重连$errDetail"
+                else -> "连接已断开，遥测已过期（已停发 UDP）$errDetail"
+            }
+            HudPill(
+                text = offlineMsg,
+                borderColor = palette.danger,
+                textColor = palette.danger,
+                palette = palette
+            )
+            if (!telemetry.connected) {
+                HudPill(
+                    text = "立即重连",
+                    borderColor = palette.accent,
+                    textColor = palette.accent,
+                    palette = palette,
+                    onClick = onReconnect
+                )
+                HudPill(
+                    text = "强制接管",
+                    borderColor = palette.warn,
+                    textColor = palette.warn,
+                    palette = palette,
+                    onClick = onForceTakeover
+                )
+            }
+        }
+        if (leasePauseWarning) {
+            HudPill(
+                text = "即将释放控制权（当前失焦/弹窗，退后台将撤销租约）",
+                borderColor = palette.warn,
+                textColor = palette.warn,
+                palette = palette
+            )
+        } else if (!hasControlLease) {
+            HudPill(
+                text = "控制租约已撤销，需回中后显式解锁",
+                borderColor = palette.danger,
+                textColor = palette.danger,
+                palette = palette
+            )
+        }
+        if (showNotCenteredBanner) {
+            HudPill(
+                text = "输入未回中：请松开摇杆/扳机后再解锁",
+                borderColor = palette.warn,
+                textColor = palette.warn,
+                palette = palette
+            )
+        }
+        if (activeFaults.isNotEmpty()) {
+            HudPill(
+                text = "车端故障：${activeFaults.joinToString(" · ")}",
+                borderColor = palette.danger,
+                textColor = palette.danger,
+                palette = palette,
+                onClick = onOpenFaults
+            )
+        }
+        if (!unlockFeedback.isNullOrBlank()) {
+            HudPill(
+                text = unlockFeedback,
+                borderColor = palette.warn,
+                textColor = palette.warn,
+                palette = palette
+            )
         }
     }
 }
@@ -604,8 +816,9 @@ private fun Car3DViewport(
             val w = 160f * s
             val h = 72f * s
 
-            val isFault = telemetry.safetyState == SafetyState.FAULT_LATCHED
-            val isSoftBrake = telemetry.safetyState == SafetyState.SOFT_BRAKE
+            val telFresh = telemetry.connected && !telemetry.telemetryStale
+            val isFault = telFresh && telemetry.safetyState == SafetyState.FAULT_LATCHED
+            val isSoftBrake = telFresh && telemetry.safetyState == SafetyState.SOFT_BRAKE
             val faultBlinkOn = ((pulseTimeSec * 4f).toInt() % 2) == 0
             val frontLedColor = when {
                 isFault -> if (faultBlinkOn) palette.danger else Color(0xFF2A0C12)

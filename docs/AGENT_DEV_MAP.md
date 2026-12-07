@@ -29,7 +29,7 @@
 | **物理手柄映射与保活** | `input/GamepadController.kt` | 400ms 连接保活、左摇杆 Y 轴永久禁用红线、四模式键位映射 |
 | **120fps 主题与形态分类** | `ui/CockpitTheme.kt` | 麦轮机械青 / 漂移街机白黄双主题、手机/平板/折叠屏自适应 |
 | **驾驶舱主 UI 与抽屉** | `ui/CockpitScreen.kt` | 120fps `withFrameNanos` 3D 车模、顶栏、底栏、三页抽屉（灯效/外设/维护） |
-| **入口与生命周期绑定** | `MainActivity.kt` | 120Hz 刷新率锁定、50Hz UDP 协程、退后台 `FLAG_CTRL_LEASE=0`、OTA 文件选择 |
+| **入口与生命周期绑定** | `MainActivity.kt` | 120Hz 刷新率锁定、50Hz UDP 协程、手柄断连清轴并撤销租约、`onPause` 顶栏告警 / `onStop` 置 `FLAG_CTRL_LEASE=0`（安全敏感项，需实车验证 A/B）、OTA 文件选择 |
 
 ## 3. 快速验证命令
 - **本地 PlatformIO 编译固件**：`& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e esp32s3_car`（在 `E:\esp32s3_car_fw_v1.6` 执行）
