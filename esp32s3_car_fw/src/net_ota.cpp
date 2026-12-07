@@ -83,6 +83,103 @@ NetRuntimeConfig uiCfg = {0, 180, 0, 0, 0x00D4FFu, 1, 5, TailMatrixConfig{}};
 portMUX_TYPE gUiCfgMux = portMUX_INITIALIZER_UNLOCKED;
 uint32_t lastTelBroadcastMs = 0;
 
+// Persistent user UI/tuning config in dedicated NVS namespace "car_ui" (debounced off hot path)
+constexpr uint32_t UI_CFG_SAVE_DEBOUNCE_MS = 800;
+uint8_t  savedTorqueBiasFrontPct = 50;
+bool     uiCfgDirty = false;
+uint32_t uiCfgDirtyAtMs = 0;
+
+void markUiCfgDirty() {
+  uiCfgDirty = true;
+  uiCfgDirtyAtMs = millis();
+}
+
+void loadUiCfgFromNvs() {
+  NetRuntimeConfig loaded = {0, 180, 0, 0, 0x00D4FFu, 1, 5, TailMatrixConfig{}};
+  nvs.begin("car_ui", true);
+  loaded.lightMode       = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("l_mode", 0)), 0, 7));
+  loaded.lightBrightness = nvs.getUChar("l_bright", 180);
+  loaded.turnSignal      = 0; // Never persist turn/hazard
+  loaded.fanDutyPct      = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("fan_pct", 0)), 0, 100));
+  loaded.lightColor      = nvs.getUInt("l_color", 0x00D4FFu) & 0xFFFFFFu;
+  loaded.lightPattern    = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("l_pat", 1)), 0, 3));
+  loaded.lightSpeed      = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("l_spd", 5)), 1, 10));
+  loaded.matrix.enabled  = nvs.getBool("m_en", false);
+  loaded.matrix.color    = nvs.getUInt("m_col", 0xFFD600u) & 0xFFFFFFu;
+  const char* rowKeys[MATRIX_ROWS] = {"m_r0", "m_r1", "m_r2", "m_r3"};
+  for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+    String rowStr = nvs.getString(rowKeys[r], "000000000000000000");
+    for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+      loaded.matrix.rows[r][c] = (c < rowStr.length() && rowStr[c] == '1') ? '1' : '0';
+    }
+    loaded.matrix.rows[r][MATRIX_COLS] = '\0';
+  }
+  savedTorqueBiasFrontPct = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("tq_front", 50)), 0, 100));
+  nvs.end();
+
+  portENTER_CRITICAL(&gUiCfgMux);
+  uiCfg = loaded;
+  portEXIT_CRITICAL(&gUiCfgMux);
+  if (gEngine) gEngine->setTorqueBias(savedTorqueBiasFrontPct);
+}
+
+void saveUiCfgToNvs() {
+  NetRuntimeConfig snap;
+  portENTER_CRITICAL(&gUiCfgMux);
+  snap = uiCfg;
+  portEXIT_CRITICAL(&gUiCfgMux);
+
+  nvs.begin("car_ui", false);
+  nvs.putUChar("l_mode", snap.lightMode);
+  nvs.putUChar("l_bright", snap.lightBrightness);
+  nvs.putUInt("l_color", snap.lightColor & 0xFFFFFFu);
+  nvs.putUChar("l_pat", snap.lightPattern);
+  nvs.putUChar("l_spd", snap.lightSpeed);
+  nvs.putUChar("fan_pct", snap.fanDutyPct);
+  nvs.putBool("m_en", snap.matrix.enabled);
+  nvs.putUInt("m_col", snap.matrix.color & 0xFFFFFFu);
+  const char* rowKeys[MATRIX_ROWS] = {"m_r0", "m_r1", "m_r2", "m_r3"};
+  for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+    nvs.putString(rowKeys[r], snap.matrix.rows[r]);
+  }
+  nvs.putUChar("tq_front", savedTorqueBiasFrontPct);
+  nvs.end();
+}
+
+void populateCfgJson(JsonObject cfgObj) {
+  NetRuntimeConfig snap;
+  portENTER_CRITICAL(&gUiCfgMux);
+  snap = uiCfg;
+  portEXIT_CRITICAL(&gUiCfgMux);
+
+  uint8_t fanOut = 0;
+  if (gTel && gMux) {
+    portENTER_CRITICAL(gMux);
+    fanOut = gTel->fanDutyPct;
+    portEXIT_CRITICAL(gMux);
+  }
+
+  char lightHex[8];
+  char matHex[8];
+  snprintf(lightHex, sizeof(lightHex), "#%06lX", static_cast<unsigned long>(snap.lightColor & 0xFFFFFFu));
+  snprintf(matHex, sizeof(matHex), "#%06lX", static_cast<unsigned long>(snap.matrix.color & 0xFFFFFFu));
+
+  cfgObj["lightMode"]    = snap.lightMode;
+  cfgObj["lightBright"]  = snap.lightBrightness;
+  cfgObj["lightColor"]   = lightHex;
+  cfgObj["lightPattern"] = snap.lightPattern;
+  cfgObj["lightSpeed"]   = snap.lightSpeed;
+  cfgObj["fanDutyReq"]   = snap.fanDutyPct;
+  cfgObj["fanDutyOut"]   = fanOut;
+  cfgObj["torqueBias"]   = savedTorqueBiasFrontPct;
+  cfgObj["matrixEn"]     = snap.matrix.enabled;
+  cfgObj["matrixColor"]  = matHex;
+  JsonArray rows = cfgObj["matrixRows"].to<JsonArray>();
+  for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+    rows.add(snap.matrix.rows[r]);
+  }
+}
+
 void genRandomHex128(char outHex[33], uint8_t rawOut[16]) {
   static const char HEXC[] = "0123456789abcdef";
   for (int i = 0; i < 4; i++) {
@@ -186,6 +283,7 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     resp["fwCode"] = FW_VERSION_CODE;
     resp["minVer"] = minAllowedFwVer;
     resp["otaKeyReady"] = (OTA_PUBKEY_IS_REAL == 1);
+    populateCfgJson(resp["cfg"].to<JsonObject>());
     String out;
     serializeJson(resp, out);
     ws.sendTXT(num, out);
@@ -223,8 +321,21 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     return;
   }
 
-  if (strcmp(cmd, "set_light") == 0) {
+  if (strcmp(cmd, "get_cfg") == 0) {
+    JsonDocument resp;
+    resp["type"] = "cfg";
+    populateCfgJson(resp.as<JsonObject>());
+    String out;
+    serializeJson(resp, out);
+    ws.sendTXT(num, out);
+  } else if (strcmp(cmd, "set_light") == 0) {
+    bool persistentChanged = false;
     portENTER_CRITICAL(&gUiCfgMux);
+    const uint8_t  prevMode = uiCfg.lightMode;
+    const uint8_t  prevBr   = uiCfg.lightBrightness;
+    const uint32_t prevCol  = uiCfg.lightColor;
+    const uint8_t  prevPat  = uiCfg.lightPattern;
+    const uint8_t  prevSpd  = uiCfg.lightSpeed;
     uiCfg.lightMode = static_cast<uint8_t>(constrain(static_cast<int>(doc["mode"] | uiCfg.lightMode), 0, 7));
     uiCfg.lightBrightness = static_cast<uint8_t>(constrain(static_cast<int>(doc["bright"] | uiCfg.lightBrightness), 0, 255));
     uiCfg.turnSignal = static_cast<uint8_t>(constrain(static_cast<int>(doc["turn"] | uiCfg.turnSignal), 0, 3));
@@ -239,7 +350,11 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     }
     uiCfg.lightPattern = static_cast<uint8_t>(constrain(static_cast<int>(doc["pattern"] | uiCfg.lightPattern), 0, 3));
     uiCfg.lightSpeed = static_cast<uint8_t>(constrain(static_cast<int>(doc["speed"] | uiCfg.lightSpeed), 1, 10));
+    persistentChanged = (uiCfg.lightMode != prevMode) || (uiCfg.lightBrightness != prevBr) ||
+                        (uiCfg.lightColor != prevCol) || (uiCfg.lightPattern != prevPat) ||
+                        (uiCfg.lightSpeed != prevSpd);
     portEXIT_CRITICAL(&gUiCfgMux);
+    if (persistentChanged) markUiCfgDirty();
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_light\"}");
   } else if (strcmp(cmd, "set_matrix") == 0) {
     portENTER_CRITICAL(&gUiCfgMux);
@@ -264,10 +379,13 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
       }
     }
     portEXIT_CRITICAL(&gUiCfgMux);
+    markUiCfgDirty();
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_matrix\"}");
   } else if (strcmp(cmd, "set_torque_bias") == 0) {
     int fp = constrain(static_cast<int>(doc["frontPct"] | 50), 0, 100);
-    gEngine->setTorqueBias(static_cast<uint8_t>(fp));
+    savedTorqueBiasFrontPct = static_cast<uint8_t>(fp);
+    gEngine->setTorqueBias(savedTorqueBiasFrontPct);
+    markUiCfgDirty();
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_torque_bias\"}");
   } else if (strcmp(cmd, "headless_zero") == 0) {
     float curYaw = 0.0f;
@@ -295,6 +413,7 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     portENTER_CRITICAL(&gUiCfgMux);
     uiCfg.fanDutyPct = static_cast<uint8_t>(constrain(d, 0, 100));
     portEXIT_CRITICAL(&gUiCfgMux);
+    markUiCfgDirty();
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_fan\"}");
   } else if (strcmp(cmd, "buzzer") == 0) {
     // UI v2.0+: warn -> non-blocking double-beep hazard pattern, song -> melody,
@@ -613,6 +732,9 @@ void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYP
   activePairPin = nvs.getString("pin", DEFAULT_PAIR_PIN);
   nvs.end();
 
+  // Load persisted UI/tuning settings from dedicated "car_ui" namespace and apply torque bias
+  loadUiCfgFromNvs();
+
   WiFi.mode(WIFI_AP);
   apStarted = WiFi.softAP(DEFAULT_AP_SSID, activeApPass.c_str(), 6, 0, 2);
   udp.begin(UDP_CTRL_PORT);
@@ -684,6 +806,10 @@ void netOtaLoop() {
   }
 
   uint32_t now = millis();
+  if (uiCfgDirty && (now - uiCfgDirtyAtMs >= UI_CFG_SAVE_DEBOUNCE_MS)) {
+    uiCfgDirty = false;
+    saveUiCfgToNvs();
+  }
   if (sessionActive && (now - lastTelBroadcastMs >= 50)) {
     lastTelBroadcastMs = now;
     CarTelemetry snap;

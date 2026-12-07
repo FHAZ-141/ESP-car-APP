@@ -624,20 +624,25 @@ private fun MaintenanceDrawerTab(
         Text(credHint, color = palette.textMuted, fontSize = 10.sp)
     }
 
-    // 3. 远程更新与固件缓存（需连接外网 / 离开车端 SoftAP）
+    // 3. 远程更新与固件缓存（连车热点时自动尝试蜂窝通道，也可换外网 Wi-Fi）
+    val hasLiveCarFw = telFresh && telemetry.fwCode > 0
     val hasNewApp = latestManifest != null && latestManifest.hasValidApk && latestManifest.appVersionCode > CarProtocolConfig.APP_VERSION_CODE
     val hasValidRemoteFw = latestManifest != null && latestManifest.hasValidFirmware
-    val hasNewRemoteFw = hasValidRemoteFw && latestManifest!!.fwVersionCode > telemetry.fwCode
-    val cachedUpToDate = cachedFirmware != null && telFresh && cachedFirmware.fwVersionCode <= telemetry.fwCode
+    val hasNewRemoteFw = hasValidRemoteFw && hasLiveCarFw && latestManifest!!.fwVersionCode > telemetry.fwCode
+    val cachedUpToDate = cachedFirmware != null && hasLiveCarFw && cachedFirmware.fwVersionCode <= telemetry.fwCode
 
     Text(
-        "远程更新与固件缓存（需连外网/离开 SoftAP）",
+        "远程更新与固件缓存（自动走外网/蜂窝通道）",
         color = palette.accent,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold
     )
     Text(
-        "App v${CarProtocolConfig.APP_VERSION_NAME} (code ${CarProtocolConfig.APP_VERSION_CODE}) · 车端 FW ${telemetry.fw} (code ${telemetry.fwCode}, minVer ${telemetry.minVer})",
+        if (hasLiveCarFw) {
+            "App v${CarProtocolConfig.APP_VERSION_NAME} (code ${CarProtocolConfig.APP_VERSION_CODE}) · 车端 FW ${telemetry.fw} (code ${telemetry.fwCode}, minVer ${telemetry.minVer})"
+        } else {
+            "App v${CarProtocolConfig.APP_VERSION_NAME} (code ${CarProtocolConfig.APP_VERSION_CODE}) · 车端 FW 未连接（无法比对车端版本）"
+        },
         color = palette.textPrimary,
         fontSize = 10.sp
     )
@@ -666,10 +671,11 @@ private fun MaintenanceDrawerTab(
         val appLine = if (hasNewApp) {
             "App 有新版：v${latestManifest.appVersionName} (code ${latestManifest.appVersionCode})"
         } else {
-            "App 已最新：v${latestManifest.appVersionName} (code ${latestManifest.appVersionCode})"
+            "清单已拉取，App 当前已是最新：v${latestManifest.appVersionName} (code ${latestManifest.appVersionCode})"
         }
         val fwLine = when {
             !hasValidRemoteFw -> "固件：清单未包含可刷固件（可跳过）"
+            !hasLiveCarFw -> "固件：v${latestManifest.fwVersion} (code ${latestManifest.fwVersionCode}，未连车无法比对，可先缓存到手机)"
             hasNewRemoteFw -> "固件有新版：v${latestManifest.fwVersion} (code ${latestManifest.fwVersionCode} > 车端 ${telemetry.fwCode})"
             else -> "固件：v${latestManifest.fwVersion} (code ${latestManifest.fwVersionCode} ≤ 车端 ${telemetry.fwCode}，可跳过，无需强制刷)"
         }
@@ -693,7 +699,13 @@ private fun MaintenanceDrawerTab(
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold
         )
-        if (cachedUpToDate) {
+        if (!hasLiveCarFw) {
+            Text(
+                "固件已在手机，请连回 SoftAP 锁车再刷",
+                color = palette.accent,
+                fontSize = 10.sp
+            )
+        } else if (cachedUpToDate) {
             Text(
                 "提示：缓存固件 code(${cachedFirmware.fwVersionCode}) ≤ 车端当前(${telemetry.fwCode})，默认无需强制刷写，可跳过",
                 color = palette.warn,

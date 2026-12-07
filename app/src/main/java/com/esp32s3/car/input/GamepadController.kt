@@ -22,8 +22,10 @@ data class GamepadAxes(
  * 2. 提供 400ms 连接保活检测 isAnyGamepadConnected()
  */
 class GamepadController(
-    private val onUserLock: () -> Unit,
-    private val onUnlock: () -> Unit,
+    private val onLockToggleKeyDown: () -> Unit,
+    private val onLockToggleKeyUp: () -> Unit,
+    private val onUnlockKeyDown: () -> Unit,
+    private val onUnlockKeyUp: () -> Unit,
     private val onGearDelta: (Int) -> Unit,
     private val onHorn: () -> Unit,
     private val onPivotCycle: () -> Unit,
@@ -77,11 +79,17 @@ class GamepadController(
         return true
     }
 
-    fun onKeyDown(keyCode: Int, mode: DriveModePreset): Boolean {
+    fun onKeyDown(keyCode: Int, mode: DriveModePreset, repeatCount: Int = 0): Boolean {
         return when (keyCode) {
-            // B 键改为请求用户安静锁车 (FLAG_USER_LOCK)，不再置 FLAG_ESTOP，避免误触 L7 红爆闪；急停保留在座舱 ESTOP 按钮
-            KeyEvent.KEYCODE_BUTTON_B -> { onUserLock(); true }
-            KeyEvent.KEYCODE_BUTTON_Y -> { onUnlock(); true }
+            // B / Y 不在 GamepadController 直接发包，交由 MainActivity 按 safetyState/estopActive/长按1.5s 分发；忽略系统长按连发
+            KeyEvent.KEYCODE_BUTTON_B -> {
+                if (repeatCount == 0) onLockToggleKeyDown()
+                true
+            }
+            KeyEvent.KEYCODE_BUTTON_Y -> {
+                if (repeatCount == 0) onUnlockKeyDown()
+                true
+            }
             KeyEvent.KEYCODE_BUTTON_X -> { onHorn(); true }
             KeyEvent.KEYCODE_BUTTON_L1 -> { onGearDelta(-1); true }
             KeyEvent.KEYCODE_BUTTON_R1 -> { onGearDelta(+1); true }
@@ -104,11 +112,21 @@ class GamepadController(
     }
 
     fun onKeyUp(keyCode: Int): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BUTTON_A) {
-            axes = axes.copy(handbrake = false)
-            return true
+        return when (keyCode) {
+            KeyEvent.KEYCODE_BUTTON_A -> {
+                axes = axes.copy(handbrake = false)
+                true
+            }
+            KeyEvent.KEYCODE_BUTTON_B -> {
+                onLockToggleKeyUp()
+                true
+            }
+            KeyEvent.KEYCODE_BUTTON_Y -> {
+                onUnlockKeyUp()
+                true
+            }
+            else -> false
         }
-        return false
     }
 
     /** 将手柄轴按当前驾驶模式转换为 UDP (throttle, brake, steer, strafe) */
