@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val UNLOCK_PULSE_FRAME_COUNT = 5
         private const val UNLOCK_VERIFY_DELAY_MS = 350L
+        private const val FAULT_UNLOCK_LONG_PRESS_MS = 1500L
         private val ZERO_AXES = intArrayOf(0, 0, 0, 0)
     }
 
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var touchHandbrake = false
     private var udpSeq = 0
     private var unlockCheckJob: Job? = null
+    private var gamepadLongPressJob: Job? = null
 
     // UI reactive states shared between Activity callbacks and Compose
     private val uiModeState = mutableStateOf(DriveModePreset.DRIFT_STREET)
@@ -58,11 +60,21 @@ class MainActivity : ComponentActivity() {
     private val uiPivotState = mutableIntStateOf(0)
     private val uiTurnState = mutableIntStateOf(0)
     private val uiLightModeState = mutableIntStateOf(0)
+    private val uiBrightState = mutableIntStateOf(180)
+    private val uiCustomColorState = mutableStateOf("#00D4FF")
+    private val uiCustomPatternState = mutableIntStateOf(1)
+    private val uiCustomSpeedState = mutableIntStateOf(5)
+    private val uiFanState = mutableIntStateOf(0)
+    private val uiTorqueState = mutableIntStateOf(50)
+    private val uiMatrixRowsState = mutableStateOf(MatrixPresets.EMPTY)
+    private val uiMatrixColorState = mutableStateOf("#FFD600")
+    private val uiMatrixEnabledState = mutableStateOf(false)
     private val uiMacroOpenState = mutableStateOf(false)
     private val uiGamepadConnectedState = mutableStateOf(false)
     private val uiHasControlLeaseState = mutableStateOf(true)
     private val uiLeasePauseWarningState = mutableStateOf(false)
     private val uiInputsCenteredState = mutableStateOf(true)
+    private val uiEstopActiveState = mutableStateOf(false)
     private val uiUnlockFeedbackState = mutableStateOf<String?>(null)
 
     // Car Firmware OTA states
@@ -104,14 +116,10 @@ class MainActivity : ComponentActivity() {
         network.connectWebSocket(CarProtocolConfig.DEFAULT_PIN, force = false)
 
         gamepad = GamepadController(
-            onUserLock = {
-                // 手柄 B 键：请求安静锁车 (FLAG_USER_LOCK -> STATE_LOCKED)，不再触发 ESTOP/L7 故障红闪
-                touchAxes = IntArray(4)
-                touchHandbrake = false
-                unlockPulseFrames = 0
-                userLockPulseFrames = UNLOCK_PULSE_FRAME_COUNT
-            },
-            onUnlock = { requestUnlock(fromGamepad = true) },
+            onLockToggleKeyDown = { handleGamepadLockToggleDown() },
+            onLockToggleKeyUp = { cancelGamepadLongPress(cancelledByRelease = true) },
+            onUnlockKeyDown = { handleGamepadUnlockKeyDown() },
+            onUnlockKeyUp = { cancelGamepadLongPress(cancelledByRelease = true) },
             onGearDelta = { d ->
                 gear = (gear + d).coerceIn(1, 4)
                 uiGearState.intValue = gear
@@ -122,18 +130,25 @@ class MainActivity : ComponentActivity() {
                 uiPivotState.intValue = pivotCenter
             },
             onModeCycle = {
+                // 切模式只切驾驶模式，不改灯效、不自动 sendLight（保持车端已保存的用户灯效与亮度）
                 val list = DriveModePreset.VISIBLE_MODES
                 val idx = list.indexOf(activeMode)
                 val next = list[if (idx < 0) 0 else (idx + 1) % list.size]
                 activeMode = next
                 uiModeState.value = next
-                uiLightModeState.intValue = next.defaultLightMode
-                network.sendLight(next.defaultLightMode, 180, uiTurnState.intValue)
             },
             onTurnSelect = { t ->
+                // 使用当前真实用户亮度与自定义灯效参数，不再写死 180
                 val nextTurn = if (uiTurnState.intValue == t) 0 else t
                 uiTurnState.intValue = nextTurn
-                network.sendLight(uiLightModeState.intValue, 180, nextTurn)
+                network.sendLight(
+                    uiLightModeState.intValue,
+                    uiBrightState.intValue,
+                    nextTurn,
+                    uiCustomColorState.value,
+                    uiCustomPatternState.intValue,
+                    uiCustomSpeedState.intValue
+                )
             },
             onMacroToggle = { uiMacroOpenState.value = !uiMacroOpenState.value }
         )
@@ -221,16 +236,23 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val tel by network.telemetry.collectAsState()
-            var uiFan by remember { mutableIntStateOf(60) }
+            val syncedCfg by network.carConfig.collectAsState()
             var uiTsm by remember { mutableIntStateOf(tsmGain) }
-            var uiTorque by remember { mutableIntStateOf(50) }
-            var uiBright by remember { mutableIntStateOf(180) }
-            var uiCustomColor by remember { mutableStateOf("#00D4FF") }
-            var uiCustomPattern by remember { mutableIntStateOf(1) }
-            var uiCustomSpeed by remember { mutableIntStateOf(5) }
-            var uiMatrixRows by remember { mutableStateOf(MatrixPresets.EMPTY) }
-            var uiMatrixColor by remember { mutableStateOf("#FFD600") }
-            var uiMatrixEnabled by remember { mutableStateOf(false) }
+
+            // 车端为 Source of Truth：每次收到 auth_ok.cfg / type=cfg 时用车端值同步 UI，绝不反向覆盖车端
+            LaunchedEffect(syncedCfg?.syncSeq) {
+                val cfg = syncedCfg ?: return@LaunchedEffect
+                uiLightModeState.intValue = cfg.lightMode
+                uiBrightState.intValue = cfg.lightBright
+                uiCustomColorState.value = cfg.lightColorHex
+                uiCustomPatternState.intValue = cfg.lightPattern
+                uiCustomSpeedState.intValue = cfg.lightSpeed
+                uiFanState.intValue = cfg.fanDutyReq
+                uiTorqueState.intValue = cfg.torqueBias
+                uiMatrixEnabledState.value = cfg.matrixEnabled
+                uiMatrixColorState.value = cfg.matrixColorHex
+                uiMatrixRowsState.value = cfg.matrixRows
+            }
 
             LaunchedEffect(tel.connected, tel.telemetryStale, tel.safetyState) {
                 if (tel.connected && !tel.telemetryStale && tel.safetyState == SafetyState.ARMED) {
@@ -245,39 +267,52 @@ class MainActivity : ComponentActivity() {
                 pivotCenter = uiPivotState.intValue,
                 turnMode = uiTurnState.intValue,
                 tsmGain = uiTsm,
-                torqueFrontPct = uiTorque,
-                fanDuty = uiFan,
+                torqueFrontPct = uiTorqueState.intValue,
+                fanDuty = uiFanState.intValue,
                 lightMode = uiLightModeState.intValue,
-                lightBright = uiBright,
-                customColorHex = uiCustomColor,
-                customPattern = uiCustomPattern,
-                customSpeed = uiCustomSpeed,
-                matrixRows = uiMatrixRows,
-                matrixColorHex = uiMatrixColor,
-                matrixEnabled = uiMatrixEnabled,
+                lightBright = uiBrightState.intValue,
+                customColorHex = uiCustomColorState.value,
+                customPattern = uiCustomPatternState.intValue,
+                customSpeed = uiCustomSpeedState.intValue,
+                matrixRows = uiMatrixRowsState.value,
+                matrixColorHex = uiMatrixColorState.value,
+                matrixEnabled = uiMatrixEnabledState.value,
                 macroOpen = uiMacroOpenState.value,
                 onMacroOpenChange = { uiMacroOpenState.value = it },
                 gamepadConnected = uiGamepadConnectedState.value,
                 hasControlLease = uiHasControlLeaseState.value,
                 leasePauseWarning = uiLeasePauseWarningState.value,
                 inputsCentered = uiInputsCenteredState.value,
+                estopActive = uiEstopActiveState.value,
                 unlockFeedback = uiUnlockFeedbackState.value,
+                onUnlockHint = { msg -> uiUnlockFeedbackState.value = msg },
                 onReconnect = { network.manualReconnectWebSocket() },
                 onForceTakeover = { network.forceTakeoverWebSocket() },
                 onSelectMode = {
+                    // 切驾驶模式只切模式，不写入 defaultLightMode，不自动 sendLight
                     uiModeState.value = it
                     activeMode = it
-                    uiLightModeState.intValue = it.defaultLightMode
-                    network.sendLight(it.defaultLightMode, uiBright, uiTurnState.intValue, uiCustomColor, uiCustomPattern, uiCustomSpeed)
                 },
                 onSelectGear = { uiGearState.intValue = it; gear = it },
                 onSelectPivot = { uiPivotState.intValue = it; pivotCenter = it },
                 onSelectTurn = {
                     uiTurnState.intValue = it
-                    network.sendLight(uiLightModeState.intValue, uiBright, it, uiCustomColor, uiCustomPattern, uiCustomSpeed)
+                    network.sendLight(
+                        uiLightModeState.intValue,
+                        uiBrightState.intValue,
+                        it,
+                        uiCustomColorState.value,
+                        uiCustomPatternState.intValue,
+                        uiCustomSpeedState.intValue
+                    )
                 },
                 onUnlock = { requestUnlock(fromGamepad = false) },
-                onEstop = { estopActive = true },
+                onUserLock = { requestUserLock() },
+                onEstop = {
+                    cancelGamepadLongPress(cancelledByRelease = false)
+                    estopActive = true
+                    uiEstopActiveState.value = true
+                },
                 onHornShort = { network.sendBuzzer(CarProtocolConfig.HORN_SHORT_FREQ, CarProtocolConfig.HORN_SHORT_MS) },
                 onHornLong = { network.sendBuzzer(CarProtocolConfig.HORN_SHORT_FREQ, CarProtocolConfig.HORN_LONG_MS) },
                 onHornWarn = { network.sendBuzzer(warn = true) },
@@ -286,10 +321,10 @@ class MainActivity : ComponentActivity() {
                 onMacroTrigger = { m -> macroId = m.macroId; macroSeq = (macroSeq + 1) and 0x0F },
                 onLightChange = { m, b, color, pat, spd ->
                     uiLightModeState.intValue = m
-                    uiBright = b
-                    uiCustomColor = color
-                    uiCustomPattern = pat
-                    uiCustomSpeed = spd
+                    uiBrightState.intValue = b
+                    uiCustomColorState.value = color
+                    uiCustomPatternState.intValue = pat
+                    uiCustomSpeedState.intValue = spd
                     network.sendLight(m, b, uiTurnState.intValue, color, pat, spd)
                 },
                 onMatrixPreset = { sign ->
@@ -297,23 +332,23 @@ class MainActivity : ComponentActivity() {
                     val enable = sign != "关闭" && entry != null
                     val color = entry?.first ?: "#FFD600"
                     val rows = entry?.second ?: MatrixPresets.EMPTY
-                    uiMatrixEnabled = enable
-                    uiMatrixColor = color
-                    uiMatrixRows = rows
+                    uiMatrixEnabledState.value = enable
+                    uiMatrixColorState.value = color
+                    uiMatrixRowsState.value = rows
                     network.sendMatrixSign(enable = enable, colorHex = color, rows = rows)
                 },
                 onMatrixToggleCell = { r, c ->
-                    uiMatrixRows = MatrixPresets.togglePixel(uiMatrixRows, r, c)
+                    uiMatrixRowsState.value = MatrixPresets.togglePixel(uiMatrixRowsState.value, r, c)
                 },
                 onMatrixApplyCustom = { enable, color, rows ->
-                    uiMatrixEnabled = enable
-                    uiMatrixColor = color
-                    uiMatrixRows = rows
+                    uiMatrixEnabledState.value = enable
+                    uiMatrixColorState.value = color
+                    uiMatrixRowsState.value = rows
                     network.sendMatrixSign(enable = enable, colorHex = color, rows = rows)
                 },
-                onFanChange = { uiFan = it; network.sendFan(it) },
+                onFanChange = { uiFanState.intValue = it; network.sendFan(it) },
                 onTsmChange = { uiTsm = it; tsmGain = it },
-                onTorqueChange = { uiTorque = it; network.sendTorqueBias(it) },
+                onTorqueChange = { uiTorqueState.intValue = it; network.sendTorqueBias(it) },
                 onHeadlessZero = { network.sendHeadlessZero() },
                 otaStatusText = otaStatusState.value,
                 otaProgressPct = otaProgressState.intValue,
@@ -486,10 +521,10 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 result.onSuccess { msg ->
                     otaProgressState.intValue = 100
-                    otaStatusState.value = "OTA 刷写成功，车端即将重启：$msg"
+                    otaStatusState.value = "车端 OTA 上传成功，车端即将重启：$msg"
                 }.onFailure { err ->
                     otaProgressState.intValue = 0
-                    otaStatusState.value = "OTA 失败：${err.message}"
+                    otaStatusState.value = "车端 OTA 上传失败：${err.message}"
                 }
             }
         }
@@ -513,15 +548,18 @@ class MainActivity : ComponentActivity() {
                 res.onSuccess { manifest ->
                     latestManifestState.value = manifest
                     val installedCode = appUpdater.installedVersionCode()
-                    val carFwCode = network.telemetry.value.fwCode
+                    val tel = network.telemetry.value
+                    val hasLiveCarFw = tel.connected && !tel.telemetryStale && tel.fwCode > 0
+                    val carFwCode = tel.fwCode
                     val appSummary = if (manifest.hasValidApk && manifest.appVersionCode > installedCode) {
                         "发现新版 App v${manifest.appVersionName} (code ${manifest.appVersionCode})"
                     } else {
                         "清单已拉取，当前已是最新 (v${CarProtocolConfig.APP_VERSION_NAME} / $installedCode)"
                     }
                     val fwSummary = when {
-                        !manifest.hasValidFirmware -> "无车端固件更新（可跳过）"
-                        manifest.fwVersionCode > carFwCode -> "发现固件 v${manifest.fwVersion} (code ${manifest.fwVersionCode} > 车端 $carFwCode)"
+                        !manifest.hasValidFirmware -> "清单无车端固件（可跳过）"
+                        !hasLiveCarFw -> "固件 v${manifest.fwVersion} (code ${manifest.fwVersionCode}，当前未连车，无法比对车端版本，可先缓存)"
+                        manifest.fwVersionCode > carFwCode -> "发现新版固件 v${manifest.fwVersion} (code ${manifest.fwVersionCode} > 车端 $carFwCode)"
                         else -> "固件 code ${manifest.fwVersionCode} ≤ 车端 $carFwCode（无需强制刷，可跳过）"
                     }
                     appUpdateStatusState.value = "[$hitSource] $appSummary；$fwSummary"
@@ -587,11 +625,17 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 res.onSuccess { meta ->
                     cachedFirmwareState.value = meta
-                    val skipNote = if (meta.fwVersionCode <= network.telemetry.value.fwCode) "（版本未高于车端，可跳过刷写）" else "（请连回 SoftAP 锁车后点击「刷写已缓存固件」）"
-                    appUpdateStatusState.value = "[$hitSource] 固件已缓存：v${meta.fwVersion} (${meta.fwSize / 1024}KB)$skipNote"
+                    val tel = network.telemetry.value
+                    val hasLiveCarFw = tel.connected && !tel.telemetryStale && tel.fwCode > 0
+                    val nextNote = when {
+                        !hasLiveCarFw -> "已在手机，请连回 SoftAP 锁车再刷"
+                        meta.fwVersionCode <= tel.fwCode -> "版本未高于车端(${tel.fwCode})，默认无需强制刷，可跳过"
+                        else -> "已连车，锁车后点击「刷写已缓存固件（优先）」"
+                    }
+                    appUpdateStatusState.value = "[$hitSource] 固件已缓存：v${meta.fwVersion} (${meta.fwSize / 1024}KB) — $nextNote"
                 }.onFailure { err ->
                     appUpdateProgressState.intValue = 0
-                    appUpdateStatusState.value = "缓存固件失败：${err.message}"
+                    appUpdateStatusState.value = "缓存固件失败（下载阶段）：${err.message}"
                 }
             }
         }
@@ -611,6 +655,79 @@ class MainActivity : ComponentActivity() {
         }
         attrs.preferredRefreshRate = CarProtocolConfig.TARGET_UI_FPS
         window.attributes = attrs
+    }
+
+    /** 当前是否处于故障锁存或 ESTOP 态（此时禁止单击解锁，必须长按 1.5s 确认） */
+    private fun isFaultOrEstopLocked(): Boolean {
+        val tel = network.telemetry.value
+        val telFresh = tel.connected && !tel.telemetryStale
+        return estopActive ||
+            (telFresh && (tel.safetyState == SafetyState.FAULT_LATCHED || (tel.faultMask and 0x0001) != 0))
+    }
+
+    /** 手柄 B 键：ARMED/SOFT_BRAKE 短按锁车，LOCKED 短按解锁，FAULT/ESTOP 需长按 1.5s 解锁 */
+    private fun handleGamepadLockToggleDown() {
+        val tel = network.telemetry.value
+        val telFresh = tel.connected && !tel.telemetryStale
+        if (!telFresh) {
+            requestUnlock(fromGamepad = true)
+            return
+        }
+        if (isFaultOrEstopLocked()) {
+            startGamepadFaultUnlockLongPress(keyLabel = "B")
+            return
+        }
+        when (tel.safetyState) {
+            SafetyState.ARMED, SafetyState.SOFT_BRAKE -> requestUserLock()
+            SafetyState.LOCKED -> requestUnlock(fromGamepad = true)
+            SafetyState.FAULT_LATCHED -> startGamepadFaultUnlockLongPress(keyLabel = "B")
+        }
+    }
+
+    /** 手柄 Y 键：LOCKED 短按解锁，FAULT/ESTOP 同样必须长按 1.5s，禁止单击恢复行驶 */
+    private fun handleGamepadUnlockKeyDown() {
+        val tel = network.telemetry.value
+        val telFresh = tel.connected && !tel.telemetryStale
+        if (!telFresh) {
+            requestUnlock(fromGamepad = true)
+            return
+        }
+        if (isFaultOrEstopLocked()) {
+            startGamepadFaultUnlockLongPress(keyLabel = "Y")
+            return
+        }
+        if (tel.safetyState == SafetyState.LOCKED) {
+            requestUnlock(fromGamepad = true)
+        }
+    }
+
+    /** 纯 UI 计时长按确认：计时期间不发 FLAG_UNLOCK_REQ/FLAG_USER_LOCK，也不清 estopActive */
+    private fun startGamepadFaultUnlockLongPress(keyLabel: String) {
+        if (gamepadLongPressJob?.isActive == true) return
+        uiUnlockFeedbackState.value = "故障/ESTOP 后需长按手柄 $keyLabel 键 1.5s 确认解锁..."
+        gamepadLongPressJob = lifecycleScope.launch {
+            delay(FAULT_UNLOCK_LONG_PRESS_MS)
+            gamepadLongPressJob = null
+            requestUnlock(fromGamepad = true)
+        }
+    }
+
+    private fun cancelGamepadLongPress(cancelledByRelease: Boolean) {
+        val wasRunning = gamepadLongPressJob?.isActive == true
+        gamepadLongPressJob?.cancel()
+        gamepadLongPressJob = null
+        if (wasRunning && cancelledByRelease) {
+            uiUnlockFeedbackState.value = "已取消：故障/ESTOP 后需长按 1.5s 才能解锁"
+        }
+    }
+
+    /** 用户主动安静锁车（座舱「锁车」按钮与手柄 B 键共用）：仅发 FLAG_USER_LOCK，不置 FLAG_ESTOP / estopActive */
+    private fun requestUserLock() {
+        cancelGamepadLongPress(cancelledByRelease = false)
+        touchAxes = IntArray(4)
+        touchHandbrake = false
+        unlockPulseFrames = 0
+        userLockPulseFrames = UNLOCK_PULSE_FRAME_COUNT
     }
 
     /** 与车端 MotionSafetyEngine::areInputsZero 阈值一致：|thr/str/stf|<=40, brk<=50 且手刹未按 */
@@ -661,6 +778,7 @@ class MainActivity : ComponentActivity() {
         touchAxes = IntArray(4)
         touchHandbrake = false
         estopActive = false
+        uiEstopActiveState.value = false
         userLockPulseFrames = 0
         unlockPulseFrames = UNLOCK_PULSE_FRAME_COUNT
         uiUnlockFeedbackState.value = if (fromGamepad) "正在通过手柄解锁..." else "正在发送解锁脉冲..."
@@ -726,6 +844,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         unlockCheckJob?.cancel()
+        gamepadLongPressJob?.cancel()
         network.close()
         super.onDestroy()
     }
@@ -734,7 +853,7 @@ class MainActivity : ComponentActivity() {
         gamepad.onGenericMotionEvent(event) || super.onGenericMotionEvent(event)
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        gamepad.onKeyDown(keyCode, activeMode) || super.onKeyDown(keyCode, event)
+        gamepad.onKeyDown(keyCode, activeMode, event.repeatCount) || super.onKeyDown(keyCode, event)
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
         gamepad.onKeyUp(keyCode) || super.onKeyUp(keyCode, event)

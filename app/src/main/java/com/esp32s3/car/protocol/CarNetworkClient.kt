@@ -29,8 +29,8 @@ data class TelemetryState(
     val telemetryStale: Boolean = true,
     val reconnecting: Boolean = false,
     val reconnectAttempt: Int = 0,
-    val fw: String = "2.2.0",
-    val fwCode: Int = 220,
+    val fw: String = "--",
+    val fwCode: Int = 0,
     val minVer: Int = 161,
     val otaKeyReady: Boolean = true,
     val safetyState: SafetyState = SafetyState.LOCKED,
@@ -64,12 +64,30 @@ data class TelemetryState(
             .toInt().coerceIn(0, 100)
 }
 
+/** 车端持久化的用户设定回读快照（来自 auth_ok.cfg 或 type=cfg），作为 App UI 的 Source of Truth */
+data class CarRuntimeConfig(
+    val lightMode: Int = 0,
+    val lightBright: Int = 180,
+    val lightColorHex: String = "#00D4FF",
+    val lightPattern: Int = 1,
+    val lightSpeed: Int = 5,
+    val fanDutyReq: Int = 0,
+    val torqueBias: Int = 50,
+    val matrixEnabled: Boolean = false,
+    val matrixColorHex: String = "#FFD600",
+    val matrixRows: List<String> = MatrixPresets.EMPTY,
+    val syncSeq: Int = 0
+)
+
 /**
  * SoftAP 纯 Socket 级绑定（不劫持 5G 全局路由）+ WebSocket 81 + UDP 4210 + HTTP 80 OTA 统一通信层
  */
 class CarNetworkClient(private val context: Context) {
     private val _telemetry = MutableStateFlow(TelemetryState())
     val telemetry: StateFlow<TelemetryState> = _telemetry
+    private val _carConfig = MutableStateFlow<CarRuntimeConfig?>(null)
+    val carConfig: StateFlow<CarRuntimeConfig?> = _carConfig
+    private var cfgSyncCounter = 0
 
     private var okHttp = OkHttpClient.Builder()
         .pingInterval(10, TimeUnit.SECONDS)
@@ -257,13 +275,25 @@ class CarNetworkClient(private val context: Context) {
                     telemetryStale = true,
                     reconnecting = false,
                     reconnectAttempt = 0,
-                    fw = obj.optString("fw", "2.2.0"),
-                    fwCode = obj.optInt("fwCode", 220),
+                    fw = obj.optString("fw", _telemetry.value.fw),
+                    fwCode = obj.optInt("fwCode", _telemetry.value.fwCode),
                     minVer = obj.optInt("minVer", 161),
                     otaKeyReady = obj.optBoolean("otaKeyReady", false),
                     lastAuthError = if (sessionKeyBytes == null) "INVALID_SESSION_KEY" else null,
                     authLockSec = 0
                 )
+                if (ok) {
+                    val cfgObj = obj.optJSONObject("cfg")
+                    if (cfgObj != null) {
+                        applyCarConfigJson(cfgObj)
+                    } else {
+                        // 兼容不带 auth_ok.cfg 的固件：主动请求一次 get_cfg
+                        requestConfig()
+                    }
+                }
+            }
+            "cfg" -> {
+                applyCarConfigJson(obj)
             }
             "auth_err" -> {
                 val reason = obj.optString("reason", "AUTH_ERR")
@@ -350,6 +380,36 @@ class CarNetworkClient(private val context: Context) {
         }
         val packet = DatagramPacket(bytes, bytes.size, targetAddr, CarProtocolConfig.UDP_DRIVE_PORT)
         runCatching { udpSocket?.send(packet) }
+    }
+
+    fun requestConfig() {
+        ws?.send(JSONObject().put("cmd", "get_cfg").toString())
+    }
+
+    private fun applyCarConfigJson(cfgObj: JSONObject) {
+        val rowsArr = cfgObj.optJSONArray("matrixRows")
+        val rows = if (rowsArr != null && rowsArr.length() == 4) {
+            List(4) { idx ->
+                val raw = rowsArr.optString(idx, "000000000000000000")
+                raw.padEnd(18, '0').take(18)
+            }
+        } else {
+            _carConfig.value?.matrixRows ?: MatrixPresets.EMPTY
+        }
+        val prev = _carConfig.value ?: CarRuntimeConfig()
+        _carConfig.value = CarRuntimeConfig(
+            lightMode = cfgObj.optInt("lightMode", prev.lightMode).coerceIn(0, 7),
+            lightBright = cfgObj.optInt("lightBright", prev.lightBright).coerceIn(0, 255),
+            lightColorHex = cfgObj.optString("lightColor", prev.lightColorHex).ifBlank { prev.lightColorHex },
+            lightPattern = cfgObj.optInt("lightPattern", prev.lightPattern).coerceIn(0, 3),
+            lightSpeed = cfgObj.optInt("lightSpeed", prev.lightSpeed).coerceIn(1, 10),
+            fanDutyReq = cfgObj.optInt("fanDutyReq", prev.fanDutyReq).coerceIn(0, 100),
+            torqueBias = cfgObj.optInt("torqueBias", prev.torqueBias).coerceIn(0, 100),
+            matrixEnabled = cfgObj.optBoolean("matrixEn", prev.matrixEnabled),
+            matrixColorHex = cfgObj.optString("matrixColor", prev.matrixColorHex).ifBlank { prev.matrixColorHex },
+            matrixRows = rows,
+            syncSeq = ++cfgSyncCounter
+        )
     }
 
     fun sendLight(mode: Int, bright: Int, turn: Int, colorHex: String = "#00D4FF", pattern: Int = 1, speed: Int = 5) {

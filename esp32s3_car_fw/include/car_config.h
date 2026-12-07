@@ -85,12 +85,29 @@ constexpr float    WHEEL_DRIFT_DIAM_M       = 0.065f;
 constexpr float    MOTOR_MAX_RPM_NOM        = 407.0f;
 constexpr float    ENC_PPR_NOM              = 828.0f;
 // Street mode (MODE_DRIFT_STREET) virtual bicycle-model parameters:
-// 注意：以下轴距/轮距/转角初值未经实车标定，务必待实车标定后按实测微调！
-constexpr float    STREET_WHEELBASE_M       = 0.145f; // [待实车标定] 虚拟轴距 L (m)
-constexpr float    STREET_TRACK_WIDTH_M     = 0.125f; // [待实车标定] 左右轮距 W (m)
-constexpr float    STREET_MAX_STEER_DEG     = 30.0f;  // [待实车标定] 温和虚拟前轮最大转角 (±25..35 deg)
-constexpr float    STREET_REAR_DIFF_RATIO   = 1.04f;  // [待实车标定] 极轻后轴差速系数 (远小于 Forza 1.10/0.55)
-constexpr float    STREET_TSM_GAIN_SCALE    = 0.0f;   // 普通模式默认关闭 TSM，避免伪 SLIP 把直行纠歪
+// 注意：以下轴距/轮距/转角/增益初值未经实车标定，务必待实车标定后按实测微调！
+constexpr float    STREET_WHEELBASE_M           = 0.145f; // [待实车标定] 虚拟轴距 L (m)
+constexpr float    STREET_TRACK_WIDTH_M         = 0.125f; // [待实车标定] 左右轮距 W (m)
+constexpr float    STREET_MAX_STEER_DEG         = 30.0f;  // [待实车标定] 温和虚拟前轮最大转角 (±25..35 deg)
+constexpr float    STREET_YAW_GAIN              = 2.0f;   // [待实车标定][首选旋钮] 开环差速增益，解决普通模式转不动
+constexpr float    STREET_MAX_DIFF_FRAC         = 0.75f;  // [待实车标定] 最大差速占纵向参考转速比例（防内轮反转坦克自旋）
+constexpr float    STREET_REAR_DIFF_RATIO       = 1.12f;  // [待实车标定] 温和后轴差速系数（由 1.04 调至 1.12，仍远小于 Forza）
+constexpr float    STREET_HIGH_SPEED_FADE_START = 0.60f;  // [待实车标定] 仅高速段(speedFrac > 0.60)开始轻微衰减
+constexpr float    STREET_HIGH_SPEED_FADE_AMT   = 0.25f;  // [待实车标定] 极速段最大衰减比例 (25%)
+constexpr float    STREET_TSM_GAIN_SCALE        = 0.0f;   // 普通模式保持关闭 TSM，避免伪 SLIP 把直行纠歪
+
+// Low-speed encoder closed-loop & stiction breakaway parameters (Core1 100Hz PID):
+// 1 = gearScale 作为 |tgt| 上限帽（低档低油门也有足够目标转速）；0 = 传统线性缩放 thr*maxRpm*gearScale
+#define GEAR_SCALE_AS_CAP 1
+constexpr float    MOTOR_COAST_RPM_THRESH       = 5.0f;   // |tgt| < 5 RPM -> BRIDGE_COAST
+constexpr float    MOTOR_STICTION_RPM_ENGAGE    = 6.0f;   // [待实车标定] |tgt| >= 6 RPM 激活闭环与破静摩擦辅助（高于 COAST 门限无冲突）
+constexpr float    MOTOR_STICTION_MEAS_THRESH   = 8.0f;   // [待实车标定] |meas| < 8 RPM (~1.1 PCNT count/10ms) 判定尚未起转
+constexpr float    MOTOR_STICTION_PWM_MIN       = 42.0f;  // [待实车标定] 破静摩擦最小驱动 PWM (约 16.5%)
+constexpr uint32_t MOTOR_STICTION_RAMP_MS       = 75;     // [待实车标定] 破静摩擦软斜坡时长 (50-100ms 防阶跃猛冲)
+constexpr float    MOTOR_LOW_SPEED_KI_SCALE     = 1.35f;  // [待实车标定] 低速段(|tgt|<60 RPM)有效 Ki 倍率（受 pidInteg_ ±180 限幅保护）
+constexpr float    ENCODER_FAULT_TGT_RPM        = 25.0f;  // [待实车标定] 触发编码器失步检测的最小目标转速
+constexpr float    ENCODER_FAULT_MEAS_RPM       = 2.0f;   // [待实车标定] 编码器零反馈判定阈值
+constexpr uint32_t ENCODER_FAULT_TIMEOUT_MS     = 400;    // [待实车标定] 300-500ms 无编码器反馈即单轮 COAST + 清积分
 
 // Dev-only fallback defaults (blocked when -DPRODUCTION_BUILD is active; runtime NVS overrides)
 #ifndef DEFAULT_AP_SSID

@@ -54,7 +54,8 @@ enum FaultBits : uint16_t {
   FAULT_IMU_OFFLINE  = (1u << 5), // Degrades TSM=0, Headless=OFF, 60% speed cap
   FAULT_TEMP_OFFLINE = (1u << 6), // Optional DS18B20: informational only, never latches Q1
   FAULT_INA_OFFLINE  = (1u << 7), // Current-blind protection: 50% speed cap
-  FAULT_LEASE_LOST   = (1u << 8)  // Explicit control authority loss (bg/gamepad disconnect/freeze) -> hard latch
+  FAULT_LEASE_LOST   = (1u << 8), // Explicit control authority loss (bg/gamepad disconnect/freeze) -> hard latch
+  FAULT_ENCODER_STALL = (1u << 9) // Per-wheel encoder missing/stall guard (non-latching, cuts affected wheel)
 };
 
 // Faults that force STATE_FAULT_LATCHED and therefore need an explicit
@@ -236,6 +237,9 @@ private:
 
   float pidInteg_[4] = {0, 0, 0, 0};
   float pidPrevErr_[4] = {0, 0, 0, 0};
+  uint32_t stictionRampMs_[4] = {0, 0, 0, 0};
+  uint32_t encZeroMs_[4] = {0, 0, 0, 0};
+  bool encFaultLatched_[4] = {false, false, false, false};
   float prevYawErr_ = 0.0f;
   float slipEstDeg_ = 0.0f;
 

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -24,7 +25,9 @@ import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** 完整双源更新清单（兼容 ESP32_CAR_OTA_V2 的 app + firmware 节点） */
 data class UpdateManifest(
@@ -90,12 +93,22 @@ class AppUpdateManager(private val context: Context) {
 
         private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
         private val DEFAULT_MIRRORS = listOf("https://ghfast.top/", "https://gh-proxy.com/")
+
+        // 超时分级：镜像快速失败跳过，大文件（APK/固件 bin）给足 150s readTimeout
+        private const val MANIFEST_MIRROR_CONNECT_SEC = 4L
+        private const val MANIFEST_MIRROR_READ_SEC = 8L
+        private const val MANIFEST_DIRECT_CONNECT_SEC = 6L
+        private const val MANIFEST_DIRECT_READ_SEC = 15L
+        private const val LARGE_MIRROR_CONNECT_SEC = 5L
+        private const val LARGE_DIRECT_CONNECT_SEC = 10L
+        private const val LARGE_FILE_READ_SEC = 150L
+        private const val CELLULAR_REQUEST_WAIT_MS = 3500L
     }
 
     /** 未绑定任何车端 Network 的默认外网客户端 */
     private val internetClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(LARGE_DIRECT_CONNECT_SEC, TimeUnit.SECONDS)
+        .readTimeout(LARGE_FILE_READ_SEC, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
@@ -134,10 +147,47 @@ class AppUpdateManager(private val context: Context) {
         return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
     }
 
+    /** 判断指定 Network 是否是车端 SoftAP（192.168.4.x 网段/网关）或无外网校验的 Wi-Fi */
+    private fun isSoftApOrUnvalidatedWifi(cm: ConnectivityManager, net: Network): Boolean {
+        val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: return false
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return true
+        val lp = runCatching { cm.getLinkProperties(net) }.getOrNull() ?: return false
+        val hasSoftApAddr = lp.linkAddresses.any {
+            it.address?.hostAddress?.startsWith("192.168.4.") == true
+        }
+        val hasSoftApGw = lp.routes.any {
+            it.gateway?.hostAddress?.startsWith("192.168.4.") == true
+        }
+        return hasSoftApAddr || hasSoftApGw
+    }
+
+    /** 当前活跃网络是否为车端 SoftAP 或无外网校验 Wi-Fi */
+    fun isOnSoftApOrUnvalidatedWifi(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        return isSoftApOrUnvalidatedWifi(cm, active)
+    }
+
+    /** 当前活跃网络是否已有外网 VALIDATED 且非车端 SoftAP（普通家用 Wi-Fi 或以太网） */
+    private fun hasValidatedNonSoftApActiveNetwork(cm: ConnectivityManager): Boolean {
+        val active = cm.activeNetwork ?: return false
+        val caps = runCatching { cm.getNetworkCapabilities(active) }.getOrNull() ?: return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        ) {
+            return false
+        }
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return true
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            return !isSoftApOrUnvalidatedWifi(cm, active)
+        }
+        return false
+    }
+
     /**
-     * 查找可用的蜂窝数据 Network（仅遍历，不改变进程默认网络）：
-     * 优先 TRANSPORT_CELLULAR + INTERNET + VALIDATED；
-     * 次选 TRANSPORT_CELLULAR + INTERNET（未通过联网校验）。
+     * 查找已存在的蜂窝数据 Network（仅遍历，不改变进程默认网络）：
+     * 优先 TRANSPORT_CELLULAR + INTERNET + VALIDATED；次选 TRANSPORT_CELLULAR + INTERNET。
      */
     fun findCellularInternetNetwork(): Network? {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
@@ -154,27 +204,108 @@ class AppUpdateManager(private val context: Context) {
     }
 
     /**
-     * 按目标 URL 选择 OkHttpClient，返回 (client, 是否绑定了蜂窝)。
-     * - 局域网/本机地址：直接用默认 internetClient，不强绑蜂窝；
-     * - 公网地址：找到蜂窝 Network 则基于 internetClient 派生客户端，显式绑定
-     *   socketFactory 与 Dns（DNS 也走蜂窝，避免默认网络是车热点时解析失败）；
-     * - 无可用蜂窝：回退 internetClient 并返回 false（离开车热点连普通 Wi-Fi 时仍可更新）。
-     *
-     * 不调用 bindProcessToNetwork，车控链路不受影响。
+     * SoftAP 下主动拉起蜂窝通道（不调用 bindProcessToNetwork）：
+     * 先扫 allNetworks；若系统休眠了蜂窝（常见于真我等机型连无网 Wi-Fi 时），
+     * 通过 requestNetwork(TRANSPORT_CELLULAR) 临时激活蜂窝并在完成后释放回调。
      */
-    fun clientForUrl(url: String): Pair<OkHttpClient, Boolean> {
-        if (isPrivateOrLocalHost(url)) return internetClient to false
-        val cellNet = findCellularInternetNetwork() ?: return internetClient to false
-        // 使用独立连接池，避免复用默认客户端经车热点建立的空闲连接（否则绑定会被绕过）
-        val client = internetClient.newBuilder()
-            .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
-            .socketFactory(cellNet.socketFactory)
-            .dns(object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> =
-                    cellNet.getAllByName(hostname).toList()
-            })
+    private fun acquireCellularForSoftAp(): Pair<Network?, () -> Unit> {
+        val existing = findCellularInternetNetwork()
+        if (existing != null) return existing to {}
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null to {}
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
-        return client to true
+        val ref = AtomicReference<Network?>(null)
+        val latch = CountDownLatch(1)
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                ref.compareAndSet(null, network)
+                latch.countDown()
+            }
+
+            override fun onUnavailable() {
+                latch.countDown()
+            }
+        }
+        val requested = runCatching { cm.requestNetwork(req, cb) }.isSuccess
+        if (!requested) return null to {}
+        runCatching { latch.await(CELLULAR_REQUEST_WAIT_MS, TimeUnit.MILLISECONDS) }
+        val acquired = ref.get()
+        val release: () -> Unit = { runCatching { cm.unregisterNetworkCallback(cb) } }
+        if (acquired == null) {
+            release()
+            return null to {}
+        }
+        return acquired to release
+    }
+
+    private data class ClientLease(
+        val client: OkHttpClient,
+        val usedCellular: Boolean,
+        val onSoftAp: Boolean,
+        val release: () -> Unit
+    )
+
+    /**
+     * 精准选网与超时构造（严禁调用 bindProcessToNetwork）：
+     * 1. 私网/局域网地址：直接用默认客户端；
+     * 2. 已有 VALIDATED 的非 SoftAP Wi-Fi 或以太网：用默认客户端，绝不强绑蜂窝；
+     * 3. 活跃 Wi-Fi 是 SoftAP（192.168.4.x 或无 VALIDATED）：主动拉起并绑定蜂窝 socketFactory + Dns；
+     * 4. 镜像源给短 connectTimeout 快速跳过，大文件（APK/bin）给 150s readTimeout。
+     */
+    private fun acquireClient(
+        candidateUrl: String,
+        rawUrl: String,
+        isLargeFile: Boolean
+    ): ClientLease {
+        val isMirror = candidateUrl != rawUrl && !isPrivateOrLocalHost(rawUrl)
+        val connectSec = when {
+            isLargeFile && isMirror -> LARGE_MIRROR_CONNECT_SEC
+            isLargeFile -> LARGE_DIRECT_CONNECT_SEC
+            isMirror -> MANIFEST_MIRROR_CONNECT_SEC
+            else -> MANIFEST_DIRECT_CONNECT_SEC
+        }
+        val readSec = when {
+            isLargeFile -> LARGE_FILE_READ_SEC
+            isMirror -> MANIFEST_MIRROR_READ_SEC
+            else -> MANIFEST_DIRECT_READ_SEC
+        }
+
+        val builder = internetClient.newBuilder()
+            .connectTimeout(connectSec, TimeUnit.SECONDS)
+            .readTimeout(readSec, TimeUnit.SECONDS)
+        if (!isLargeFile) {
+            builder.callTimeout(if (isMirror) 12L else 20L, TimeUnit.SECONDS)
+        }
+
+        if (isPrivateOrLocalHost(candidateUrl)) {
+            return ClientLease(builder.build(), usedCellular = false, onSoftAp = false, release = {})
+        }
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null && hasValidatedNonSoftApActiveNetwork(cm)) {
+            // 普通有外网 Wi-Fi 或以太网：直接走该网，不强绑蜂窝
+            return ClientLease(builder.build(), usedCellular = false, onSoftAp = false, release = {})
+        }
+
+        val onSoftAp = cm != null && isOnSoftApOrUnvalidatedWifi()
+        if (onSoftAp) {
+            val (cellNet, release) = acquireCellularForSoftAp()
+            if (cellNet != null) {
+                val cellClient = builder
+                    .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+                    .socketFactory(cellNet.socketFactory)
+                    .dns(object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> =
+                            cellNet.getAllByName(hostname).toList()
+                    })
+                    .build()
+                return ClientLease(cellClient, usedCellular = true, onSoftAp = true, release = release)
+            }
+        }
+        return ClientLease(builder.build(), usedCellular = false, onSoftAp = onSoftAp, release = {})
     }
 
     private fun requireSecureUrl(url: String) {
@@ -229,12 +360,12 @@ class AppUpdateManager(private val context: Context) {
             var hit = ""
             var lastError: Exception? = null
             for (candidate in candidates) {
+                val lease = acquireClient(candidateUrl = candidate, rawUrl = raw, isLargeFile = false)
                 try {
                     currentCoroutineContext().ensureActive()
-                    val (client, boundCellular) = clientForUrl(candidate)
-                    usedCellular = boundCellular
+                    usedCellular = lease.usedCellular
                     val req = Request.Builder().url(candidate).get().build()
-                    client.newCall(req).execute().use { resp ->
+                    lease.client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) error("HTTP ${resp.code} @ ${mirrorLabel(candidate, raw)}")
                         val body = resp.body?.string().orEmpty()
                         if (body.isBlank()) error("清单内容为空")
@@ -246,6 +377,8 @@ class AppUpdateManager(private val context: Context) {
                     throw e
                 } catch (e: Exception) {
                     lastError = e
+                } finally {
+                    lease.release()
                 }
             }
             val manifest = parsed ?: throw (lastError ?: error("所有更新源均失败"))
@@ -376,17 +509,15 @@ class AppUpdateManager(private val context: Context) {
         }
     }
 
-    /**
-     * 仅在真实请求失败后附加友好网络提示，不在发起前因 SoftAP activeNetwork 阻断。
-     * 公网请求失败且未检测到可用蜂窝（usedCellular=false 且当前无蜂窝 Network）时，
-     * 明确提示需开启流量或暂时离开车热点。
-     */
     private fun enhanceNetworkError(rawUrl: String, err: Exception, usedCellular: Boolean = false): Exception {
         val msg = err.message ?: err.javaClass.simpleName
         if (rawUrl.isBlank() || isPrivateOrLocalHost(rawUrl)) return err
-        if (msg.contains("未检测到可用移动数据")) return err
-        if (!usedCellular && findCellularInternetNetwork() == null) {
-            return IllegalStateException("$msg（未检测到可用移动数据，请开流量或暂时离开车热点）", err)
+        if (msg.contains("车热点无外网") || msg.contains("未检测到可用移动数据")) return err
+        if (!usedCellular && isOnSoftApOrUnvalidatedWifi()) {
+            return IllegalStateException("$msg（车热点无外网，请开流量或换 Wi-Fi）", err)
+        }
+        if (!usedCellular && findCellularInternetNetwork() == null && !hasInternetConnection()) {
+            return IllegalStateException("$msg（未检测到可用外网或移动数据，请检查网络）", err)
         }
         return err
     }
@@ -449,7 +580,7 @@ class AppUpdateManager(private val context: Context) {
             try {
                 currentCoroutineContext().ensureActive()
                 part.delete()
-                downloadToFile(candidate, part, onProgress, onCellular)
+                downloadToFile(candidate, rawUrl, part, onProgress, onCellular)
                 val actual = sha256Hex(part)
                 if (!actual.equals(expectedSha256, ignoreCase = true)) {
                     part.delete()
@@ -473,33 +604,38 @@ class AppUpdateManager(private val context: Context) {
 
     private suspend fun downloadToFile(
         url: String,
+        rawUrl: String,
         dest: File,
         onProgress: (Int) -> Unit,
         onCellular: (Boolean) -> Unit = {}
     ) {
-        val (client, usedCellular) = clientForUrl(url)
-        onCellular(usedCellular)
-        val req = Request.Builder().url(url).get().build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("下载失败 HTTP ${resp.code} @ $url")
-            val body = resp.body ?: error("响应体为空 @ $url")
-            val total = body.contentLength()
-            var downloaded = 0L
-            body.byteStream().use { input ->
-                FileOutputStream(dest).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        downloaded += n
-                        if (total > 0L) {
-                            onProgress(((downloaded * 100L) / total).toInt().coerceIn(0, 100))
+        val lease = acquireClient(candidateUrl = url, rawUrl = rawUrl, isLargeFile = true)
+        try {
+            onCellular(lease.usedCellular)
+            val req = Request.Builder().url(url).get().build()
+            lease.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("下载失败 HTTP ${resp.code} @ ${mirrorLabel(url, rawUrl)}")
+                val body = resp.body ?: error("响应体为空 @ ${mirrorLabel(url, rawUrl)}")
+                val total = body.contentLength()
+                var downloaded = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(dest).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            if (total > 0L) {
+                                onProgress(((downloaded * 100L) / total).toInt().coerceIn(0, 100))
+                            }
                         }
                     }
                 }
             }
+        } finally {
+            lease.release()
         }
     }
 

@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.esp32s3.car.protocol.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -62,7 +64,9 @@ fun CockpitRootScreen(
     hasControlLease: Boolean,
     leasePauseWarning: Boolean,
     inputsCentered: Boolean,
+    estopActive: Boolean,
     unlockFeedback: String?,
+    onUnlockHint: (String) -> Unit,
     onReconnect: () -> Unit,
     onForceTakeover: () -> Unit,
     onSelectMode: (DriveModePreset) -> Unit,
@@ -70,6 +74,7 @@ fun CockpitRootScreen(
     onSelectPivot: (Int) -> Unit,
     onSelectTurn: (Int) -> Unit,
     onUnlock: () -> Unit,
+    onUserLock: () -> Unit,
     onEstop: () -> Unit,
     onHornShort: () -> Unit,
     onHornLong: () -> Unit,
@@ -159,12 +164,13 @@ fun CockpitRootScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 1. 顶部三段常驻栏（左=大号中文安全态，中=电量+连接+租约紧凑显示，右=抽屉+ESTOP）
+            // 1. 顶部三段常驻栏（左=纯状态安全态显示，中=电量+连接+租约，右=抽屉+锁车/解锁切换+ESTOP）
             TopHudBar(
                 palette = palette,
                 telemetry = telemetry,
                 hasControlLease = hasControlLease,
                 leasePauseWarning = leasePauseWarning,
+                estopActive = estopActive,
                 statusDetailsExpanded = statusDetailsExpanded,
                 onToggleStatusDetails = { statusDetailsExpanded = !statusDetailsExpanded },
                 onOpenFaults = {
@@ -176,6 +182,11 @@ fun CockpitRootScreen(
                     clearLocalTouch()
                     onUnlock()
                 },
+                onUserLock = {
+                    clearLocalTouch()
+                    onUserLock()
+                },
+                onUnlockHint = onUnlockHint,
                 onToggleDrawer = {
                     drawerOpen = !drawerOpen
                     if (drawerOpen) onMacroOpenChange(false)
@@ -191,6 +202,7 @@ fun CockpitRootScreen(
                 hasControlLease = hasControlLease,
                 leasePauseWarning = leasePauseWarning,
                 inputsCentered = inputsCentered,
+                estopActive = estopActive,
                 unlockFeedback = unlockFeedback,
                 statusDetailsExpanded = statusDetailsExpanded,
                 onOpenFaults = {
@@ -416,10 +428,13 @@ private fun TopHudBar(
     telemetry: TelemetryState,
     hasControlLease: Boolean,
     leasePauseWarning: Boolean,
+    estopActive: Boolean,
     statusDetailsExpanded: Boolean,
     onToggleStatusDetails: () -> Unit,
     onOpenFaults: () -> Unit,
     onUnlock: () -> Unit,
+    onUserLock: () -> Unit,
+    onUnlockHint: (String) -> Unit,
     onToggleDrawer: () -> Unit,
     onEstop: () -> Unit
 ) {
@@ -432,27 +447,31 @@ private fun TopHudBar(
         else -> palette.ok
     }
     val activeFaultCount = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask).size else 0
+    val requiresLongPressUnlock = estopActive ||
+        (telFresh && (telemetry.safetyState == SafetyState.FAULT_LATCHED || (telemetry.faultMask and 0x0001) != 0))
+    val isDriving = telFresh && !estopActive &&
+        (telemetry.safetyState == SafetyState.ARMED || telemetry.safetyState == SafetyState.SOFT_BRAKE)
 
-    // 左段：大号中文安全态（对齐 QGC Fly Toolbar 主状态）
+    // 左段：纯状态显示（去掉 clickable 解锁，避免与右侧切换按钮重复入口）
     val safetyText = when {
         !telFresh -> "遥测过期"
-        telemetry.safetyState == SafetyState.LOCKED -> "已锁定 · 点按解锁"
+        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> "故障锁存"
+        telemetry.safetyState == SafetyState.LOCKED -> "已锁定"
         telemetry.safetyState == SafetyState.ARMED -> "已解锁行驶"
         telemetry.safetyState == SafetyState.SOFT_BRAKE -> "软刹"
-        telemetry.safetyState == SafetyState.FAULT_LATCHED -> "故障锁存"
         else -> telemetry.safetyState.label
     }
     val safetyColor = when {
         !telFresh -> palette.warn
+        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger
         telemetry.safetyState == SafetyState.ARMED -> palette.ok
-        telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger
         telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn
         else -> palette.accent
     }
     val safetyBg = when {
         !telFresh -> palette.warn.copy(alpha = 0.16f)
+        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger.copy(alpha = 0.22f)
         telemetry.safetyState == SafetyState.ARMED -> palette.ok.copy(alpha = 0.16f)
-        telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger.copy(alpha = 0.22f)
         telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn.copy(alpha = 0.18f)
         else -> palette.accent.copy(alpha = 0.16f)
     }
@@ -474,18 +493,42 @@ private fun TopHudBar(
         else -> palette.ok
     }
 
+    // 右侧统一切换按钮的长按 1.5s 计时状态（纯 UI 计时，满 1.5s 才触发 onUnlock）
+    val scope = rememberCoroutineScope()
+    var holdingUnlockProgress by remember { mutableFloatStateOf(0f) }
+    val latestRequiresLongPress by rememberUpdatedState(requiresLongPressUnlock)
+    val latestIsDriving by rememberUpdatedState(isDriving)
+    val latestTelFresh by rememberUpdatedState(telFresh)
+    val latestOnUnlock by rememberUpdatedState(onUnlock)
+    val latestOnUserLock by rememberUpdatedState(onUserLock)
+    val latestOnUnlockHint by rememberUpdatedState(onUnlockHint)
+
+    val toggleColor = when {
+        !telFresh -> palette.textMuted
+        requiresLongPressUnlock -> palette.warn
+        isDriving -> palette.accent
+        else -> palette.ok
+    }
+    val toggleLabel = when {
+        !telFresh -> "解锁"
+        requiresLongPressUnlock && holdingUnlockProgress > 0f ->
+            "长按 ${(holdingUnlockProgress * 100).toInt()}%"
+        requiresLongPressUnlock -> "长按解锁"
+        isDriving -> "锁车"
+        else -> "解锁"
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 1) 左段：大号中文安全态（点击显式触发解锁）
+        // 1) 左段：纯中文安全态显示（不可点击解锁）
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(palette.cornerRadius))
                 .background(safetyBg)
                 .border(1.5.dp, safetyColor, RoundedCornerShape(palette.cornerRadius))
-                .clickable(onClick = onUnlock)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
             Text(
@@ -532,7 +575,7 @@ private fun TopHudBar(
             }
         }
 
-        // 3) 右段：外设抽屉 + 红底 ESTOP（保持强对比色与独立触控区）
+        // 3) 右段：外设抽屉 + 同一位置「锁车 / 解锁 / 长按解锁」切换按钮 + 独立红底「ESTOP」
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             HudPill(
                 text = "外设抽屉",
@@ -541,6 +584,51 @@ private fun TopHudBar(
                 palette = palette,
                 onClick = onToggleDrawer
             )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(palette.cornerRadius))
+                    .background(toggleColor.copy(alpha = if (holdingUnlockProgress > 0f) 0.30f else 0.16f))
+                    .border(1.5.dp, toggleColor, RoundedCornerShape(palette.cornerRadius))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            if (!latestTelFresh) {
+                                waitForUpOrCancellation()
+                                latestOnUnlock()
+                            } else if (latestRequiresLongPress) {
+                                // 故障/ESTOP 后：纯 UI 1.5s 长按确认，计时期间绝不发包、不清 estopActive
+                                var completed = false
+                                val holdJob = scope.launch {
+                                    val totalMs = 1500L
+                                    val stepMs = 50L
+                                    var elapsed = 0L
+                                    while (elapsed < totalMs) {
+                                        holdingUnlockProgress = (elapsed.toFloat() / totalMs).coerceIn(0.02f, 1f)
+                                        delay(stepMs)
+                                        elapsed += stepMs
+                                    }
+                                    holdingUnlockProgress = 1f
+                                    completed = true
+                                    latestOnUnlock()
+                                }
+                                waitForUpOrCancellation()
+                                holdJob.cancel()
+                                holdingUnlockProgress = 0f
+                                if (!completed) {
+                                    latestOnUnlockHint("故障/ESTOP 后请长按右侧「长按解锁」1.5s 解锁")
+                                }
+                            } else {
+                                val up = waitForUpOrCancellation()
+                                if (up != null) {
+                                    if (latestIsDriving) latestOnUserLock() else latestOnUnlock()
+                                }
+                            }
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(toggleLabel, color = toggleColor, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(palette.cornerRadius))
@@ -562,6 +650,7 @@ private fun CockpitStatusBanner(
     hasControlLease: Boolean,
     leasePauseWarning: Boolean,
     inputsCentered: Boolean,
+    estopActive: Boolean,
     unlockFeedback: String?,
     statusDetailsExpanded: Boolean,
     onOpenFaults: () -> Unit,
@@ -570,7 +659,7 @@ private fun CockpitStatusBanner(
 ) {
     val telFresh = telemetry.connected && !telemetry.telemetryStale
     val activeFaults = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask) else emptyList()
-    val hasCarFault = telFresh && (telemetry.safetyState == SafetyState.FAULT_LATCHED || activeFaults.isNotEmpty())
+    val hasCarFault = estopActive || (telFresh && (telemetry.safetyState == SafetyState.FAULT_LATCHED || activeFaults.isNotEmpty()))
     val hasLeaseIssue = leasePauseWarning || (
         !hasControlLease && (
             telemetry.safetyState == SafetyState.ARMED ||
@@ -607,9 +696,9 @@ private fun CockpitStatusBanner(
         hasCarFault -> {
             bannerColor = palette.danger
             bannerText = if (activeFaults.isNotEmpty()) {
-                "车端故障：${activeFaults.joinToString(" · ")}"
+                "车端故障：${activeFaults.joinToString(" · ")}（请长按右侧「长按解锁」1.5s）"
             } else {
-                "车端故障锁存，请检查后显式点按解锁"
+                "故障/ESTOP 锁存，请检查后长按右侧「长按解锁」1.5s"
             }
             showReconnectActions = false
             showFaultDetailAction = true
@@ -619,7 +708,7 @@ private fun CockpitStatusBanner(
             bannerText = if (leasePauseWarning) {
                 "即将释放控制权（失焦/弹窗，退后台后撤销租约）"
             } else {
-                "控制租约已撤销，请回中后显式解锁"
+                "控制租约已撤销，请回中后使用右侧按钮解锁"
             }
             showReconnectActions = false
             showFaultDetailAction = false
@@ -632,7 +721,7 @@ private fun CockpitStatusBanner(
         }
         showNotCenteredAlert -> {
             bannerColor = palette.warn
-            bannerText = "输入未回中：请松开摇杆/扳机后再解锁"
+            bannerText = "输入未回中：请松开摇杆/扳机后再按右侧按钮解锁"
             showReconnectActions = false
             showFaultDetailAction = false
         }
@@ -710,7 +799,7 @@ private fun CockpitStatusBanner(
                 "--A · --W · 过期"
             }
             val inputLabel = if (inputsCentered) "输入回中" else "输入未回中"
-            val gpLabel = if (gamepadConnected) "手柄在线(400ms)" else "触控模式"
+            val gpLabel = if (gamepadConnected) "手柄在线(400ms)" else "触控模式 · 锁车=安静断电 / ESTOP=故障红闪"
             Text(
                 text = "$metrics  |  $inputLabel  |  $gpLabel",
                 color = if (telFresh && telemetry.currSat) palette.danger else palette.textMuted,
@@ -839,10 +928,28 @@ private fun Car3DViewport(
     val smoothRpm = remember { floatArrayOf(0f, 0f, 0f, 0f) }
     var smoothFanDuty by remember { mutableFloatStateOf(0f) }
     var smoothSlipDeg by remember { mutableFloatStateOf(0f) }
+    var prevConnected by remember { mutableStateOf(false) }
+    var prevSafetyState by remember { mutableStateOf(SafetyState.LOCKED) }
+    var yawOriginDeg by remember { mutableFloatStateOf(0f) }
+    var smoothDeltaYawDeg by remember { mutableFloatStateOf(0f) }
     var fanAngleDeg by remember { mutableFloatStateOf(0f) }
     var animTick by remember { mutableIntStateOf(0) }
     var pulseTimeSec by remember { mutableFloatStateOf(0f) }
     val latestTel by rememberUpdatedState(telemetry)
+
+    LaunchedEffect(telemetry.connected, telemetry.safetyState) {
+        if (!prevConnected && telemetry.connected) {
+            yawOriginDeg = telemetry.yawEstDeg
+            smoothDeltaYawDeg = 0f
+        } else if (prevSafetyState != SafetyState.ARMED && telemetry.safetyState == SafetyState.ARMED) {
+            yawOriginDeg = telemetry.yawEstDeg
+            smoothDeltaYawDeg = 0f
+        } else if (!telemetry.connected) {
+            smoothDeltaYawDeg = 0f
+        }
+        prevConnected = telemetry.connected
+        prevSafetyState = telemetry.safetyState
+    }
 
     LaunchedEffect(Unit) {
         var lastNs = 0L
@@ -865,6 +972,8 @@ private fun Car3DViewport(
                         fanAngleDeg = (fanAngleDeg + (smoothFanDuty / 100f) * 720f * dt) % 360f
                     }
                     smoothSlipDeg += (t.slipEstDeg - smoothSlipDeg) * alpha
+                    val targetDeltaYaw = if (t.connected) (t.yawEstDeg - yawOriginDeg) else 0f
+                    smoothDeltaYawDeg += (targetDeltaYaw - smoothDeltaYawDeg) * alpha
                     animTick++
                 }
                 lastNs = nowNs
@@ -895,15 +1004,15 @@ private fun Car3DViewport(
             )
         }
 
-        // 等比缩放 195×128mm 双层亚克力车模（四轮独立 RPM + 风扇 PWM + 灯效/侧滑联动）
+        // 等比缩放 195×128mm 双层亚克力车模（标准俯视：车头向上，四轮独立 RPM + 风扇 PWM + 真实偏航角）
         Canvas(modifier = Modifier.fillMaxSize().padding(vertical = 18.dp)) {
             @Suppress("UNUSED_EXPRESSION")
             animTick
-            val s = min(size.width / 280f, size.height / 165f)
+            val s = min(size.width / 170f, size.height / 195f)
             val cx = size.width / 2f
             val cy = size.height / 2f
-            val w = 160f * s
-            val h = 72f * s
+            val bodyW = 72f * s
+            val bodyH = 152f * s
 
             val telFresh = telemetry.connected && !telemetry.telemetryStale
             val isFault = telFresh && telemetry.safetyState == SafetyState.FAULT_LATCHED
@@ -919,17 +1028,17 @@ private fun Car3DViewport(
                 else -> palette.accent
             }
 
-            val slipRot = if (activeMode == DriveModePreset.DRIFT_STREET) 0f else smoothSlipDeg.coerceIn(-18f, 18f) * 0.6f
-            rotate(degrees = slipRot, pivot = Offset(cx, cy)) {
+            // Compose rotate 顺时针为正，固件 yawEstDeg 左转(CCW)为正 -> 取 -smoothDeltaYawDeg
+            rotate(degrees = -smoothDeltaYawDeg, pivot = Offset(cx, cy)) {
                 val wheelCenters = listOf(
-                    Offset(cx + w * 0.34f, cy - h * 0.68f), // FL
-                    Offset(cx + w * 0.34f, cy + h * 0.68f), // FR
-                    Offset(cx - w * 0.34f, cy - h * 0.68f), // RL
-                    Offset(cx - w * 0.34f, cy + h * 0.68f)  // RR
+                    Offset(cx - bodyW * 0.68f, cy - bodyH * 0.34f), // FL (左上)
+                    Offset(cx + bodyW * 0.68f, cy - bodyH * 0.34f), // FR (右上)
+                    Offset(cx - bodyW * 0.68f, cy + bodyH * 0.34f), // RL (左下)
+                    Offset(cx + bodyW * 0.68f, cy + bodyH * 0.34f)  // RR (右下)
                 )
                 val rollerDirs = floatArrayOf(-1f, 1f, 1f, -1f)
-                val wheelW = 46f * s
-                val wheelH = 22f * s
+                val wheelW = 22f * s
+                val wheelH = 44f * s
 
                 wheelCenters.forEachIndexed { idx, wc ->
                     val left = wc.x - wheelW / 2f
@@ -947,32 +1056,33 @@ private fun Car3DViewport(
                         cornerRadius = CornerRadius(5f * s, 5f * s),
                         style = Stroke(width = 1.4f * s)
                     )
+                    // 正转速 wheelPhases 递增 -> ty 递减（纹路向上=车头前进方向滚动）
                     val shift = (wheelPhases[idx] / 10f) * (9f * s)
-                    var tx = -wheelW * 0.42f + shift
-                    while (tx < wheelW * 0.44f) {
-                        val x1 = wc.x + tx
-                        val x2 = if (activeMode.isMecanum) x1 + rollerDirs[idx] * 5f * s else x1
+                    var ty = wheelH * 0.42f - shift
+                    while (ty > -wheelH * 0.44f) {
+                        val y1 = wc.y + ty
+                        val y2 = if (activeMode.isMecanum) y1 - rollerDirs[idx] * 5f * s else y1
                         drawLine(
                             color = if (activeMode.isMecanum) palette.accent.copy(alpha = 0.78f) else Color(0xAAFFD600),
-                            start = Offset(x1.coerceIn(left + 2f * s, left + wheelW - 2f * s), top + 3f * s),
-                            end = Offset(x2.coerceIn(left + 2f * s, left + wheelW - 2f * s), top + wheelH - 3f * s),
+                            start = Offset(left + 3f * s, y1.coerceIn(top + 2f * s, top + wheelH - 2f * s)),
+                            end = Offset(left + wheelW - 3f * s, y2.coerceIn(top + 2f * s, top + wheelH - 2f * s)),
                             strokeWidth = if (activeMode.isMecanum) 1.6f * s else 2.0f * s
                         )
-                        tx += 9f * s
+                        ty -= 9f * s
                     }
                 }
 
                 // 下层黑亚克力底板
                 drawRoundRect(
                     color = Color(0xFF0C1018),
-                    topLeft = Offset(cx - w / 2f, cy - h / 2f),
-                    size = Size(w, h),
+                    topLeft = Offset(cx - bodyW / 2f, cy - bodyH / 2f),
+                    size = Size(bodyW, bodyH),
                     cornerRadius = CornerRadius(12f * s, 12f * s)
                 )
                 drawRoundRect(
                     color = frontLedColor,
-                    topLeft = Offset(cx - w / 2f, cy - h / 2f),
-                    size = Size(w, h),
+                    topLeft = Offset(cx - bodyW / 2f, cy - bodyH / 2f),
+                    size = Size(bodyW, bodyH),
                     cornerRadius = CornerRadius(12f * s, 12f * s),
                     style = Stroke(width = 2f * s)
                 )
@@ -980,20 +1090,20 @@ private fun Car3DViewport(
                 // 上层烟熏亚克力顶板
                 drawRoundRect(
                     color = Color(0x33FFFFFF),
-                    topLeft = Offset(cx - w * 0.46f, cy - h * 0.56f),
-                    size = Size(w * 0.92f, h * 0.88f),
+                    topLeft = Offset(cx - bodyW * 0.44f, cy - bodyH * 0.46f),
+                    size = Size(bodyW * 0.88f, bodyH * 0.92f),
                     cornerRadius = CornerRadius(10f * s, 10f * s),
                     style = Stroke(width = 1.4f * s)
                 )
 
                 // 4 颗铜柱
-                listOf(-0.38f to -0.32f, 0.38f to -0.32f, -0.38f to 0.32f, 0.38f to 0.32f).forEach { (fx, fy) ->
-                    drawCircle(Color(0xFFD4A13E), radius = 3.2f * s, center = Offset(cx + w * fx, cy + h * fy))
+                listOf(-0.32f to -0.38f, 0.32f to -0.38f, -0.32f to 0.38f, 0.32f to 0.38f).forEach { (fx, fy) ->
+                    drawCircle(Color(0xFFD4A13E), radius = 3.2f * s, center = Offset(cx + bodyW * fx, cy + bodyH * fy))
                 }
 
-                // 中央 3010 散热风扇
-                val fanCenter = Offset(cx - w * 0.16f, cy - h * 0.08f)
-                val fanR = 16.5f * s
+                // 偏后部 3010 散热风扇
+                val fanCenter = Offset(cx, cy + bodyH * 0.16f)
+                val fanR = 15.5f * s
                 drawCircle(Color(0xAA000000), radius = fanR, center = fanCenter)
                 drawCircle(
                     color = if (telemetry.fanDutyPct > 0) palette.accent else palette.textMuted.copy(alpha = 0.4f),
@@ -1014,39 +1124,41 @@ private fun Car3DViewport(
                 }
                 drawCircle(Color(0xFF1F2633), radius = 4.2f * s, center = fanCenter)
 
-                // ESP32-S3 核心板 + 状态灯
-                val mcuLeft = cx + w * 0.08f
-                val mcuTop = cy - h * 0.28f
+                // 偏前部 ESP32-S3 核心板 + 状态灯
+                val mcuW = 26f * s
+                val mcuH = 34f * s
+                val mcuLeft = cx - mcuW / 2f
+                val mcuTop = cy - bodyH * 0.28f
                 drawRoundRect(
                     color = Color(0xFF142030),
                     topLeft = Offset(mcuLeft, mcuTop),
-                    size = Size(34f * s, 26f * s),
+                    size = Size(mcuW, mcuH),
                     cornerRadius = CornerRadius(3f * s, 3f * s)
                 )
                 drawRoundRect(
                     color = palette.accent,
                     topLeft = Offset(mcuLeft, mcuTop),
-                    size = Size(34f * s, 26f * s),
+                    size = Size(mcuW, mcuH),
                     cornerRadius = CornerRadius(3f * s, 3f * s),
                     style = Stroke(width = 1.1f * s)
                 )
                 drawCircle(
                     color = if (telemetry.safetyState == SafetyState.ARMED) palette.ok else palette.danger,
                     radius = 2.6f * s,
-                    center = Offset(mcuLeft + 27f * s, mcuTop + 13f * s)
+                    center = Offset(mcuLeft + mcuW / 2f, mcuTop + 7f * s)
                 )
 
-                // 前灯 1×16 与 尾灯 4×18 灯条
+                // 前灯 1×16（车头上方）与 尾灯 4×18（车尾下方）
                 drawRoundRect(
                     color = frontLedColor,
-                    topLeft = Offset(cx + w * 0.46f, cy - h * 0.34f),
-                    size = Size(5.5f * s, h * 0.68f),
+                    topLeft = Offset(cx - bodyW * 0.34f, cy - bodyH * 0.50f),
+                    size = Size(bodyW * 0.68f, 5.5f * s),
                     cornerRadius = CornerRadius(2.5f * s, 2.5f * s)
                 )
                 drawRoundRect(
                     color = rearLedColor,
-                    topLeft = Offset(cx - w * 0.50f, cy - h * 0.35f),
-                    size = Size(7f * s, h * 0.70f),
+                    topLeft = Offset(cx - bodyW * 0.35f, cy + bodyH * 0.50f - 7f * s),
+                    size = Size(bodyW * 0.70f, 7f * s),
                     cornerRadius = CornerRadius(2.5f * s, 2.5f * s)
                 )
             }
@@ -1107,11 +1219,11 @@ private fun TouchControlStick(
 private fun GamepadHintStrip(palette: CockpitPalette, mode: DriveModePreset) {
     val hintText = when (mode) {
         DriveModePreset.MECANUM_HEADED, DriveModePreset.MECANUM_HEADLESS ->
-            "[LS←→ 平移]  [RS←→ 转向]  [LT/RT 倒车/前进]  [SELECT 旋转中心]  [A 手刹]  [LB/RB 挡位]  [Y 解锁]  [B 锁车]  [LS↑↓ 已禁用]"
+            "[LS←→ 平移]  [RS←→ 转向]  [LT/RT 倒车/前进]  [SELECT 旋转中心]  [A 手刹]  [B 锁车/解锁]  [Y 解锁]  (故障后长按1.5s)"
         DriveModePreset.DRIFT_FORZA ->
-            "[LS←→ 转向]  [LT 刹车 / RT 油门]  [A 按住手刹]  [LB/RB 挡位]  [Y 解锁]  [B 锁车]  [LS↑↓ 已禁用]"
+            "[LS←→ 转向]  [LT 刹车 / RT 油门]  [A 按住手刹]  [LB/RB 挡位]  [B 锁车/解锁]  [Y 解锁]  (故障/ESTOP后长按1.5s)"
         DriveModePreset.DRIFT_STREET, DriveModePreset.DRIFT_NORMAL ->
-            "[LS←→ 转向]  [LT/RT 倒车/前进]  [A 按住手刹]  [LB/RB 挡位]  [Y 解锁]  [B 锁车]  [LS↑↓ 已禁用]"
+            "[LS←→ 转向]  [LT/RT 倒车/前进]  [A 按住手刹]  [LB/RB 挡位]  [B 锁车/解锁]  [Y 解锁]  (故障/ESTOP后长按1.5s)"
     }
     Box(
         modifier = Modifier

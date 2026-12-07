@@ -82,7 +82,8 @@ object CarProtocolConfig {
         0x0020 to "IMU 离线 (TSM/无头关闭, 60%限速)",
         0x0040 to "温度传感器离线 (提示)",
         0x0080 to "INA226 离线 (50%限速)",
-        0x0100 to "控制租约丢失 (退后台/手柄断开)"
+        0x0100 to "控制租约丢失 (退后台/手柄断开)",
+        0x0200 to "编码器失步/堵转保护 (单轮切断)"
     )
 
     fun decodeFaults(mask: Int): List<String> =

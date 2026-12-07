@@ -75,7 +75,13 @@ void MotionSafetyEngine::resetLocked() {
   handbrakeActive_ = false;
   rolloverTiming_ = false;
   rolloverExceedStartMs_ = 0;
-  for (int i = 0; i < 4; i++) { pidInteg_[i] = 0.0f; pidPrevErr_[i] = 0.0f; }
+  for (int i = 0; i < 4; i++) {
+    pidInteg_[i] = 0.0f;
+    pidPrevErr_[i] = 0.0f;
+    stictionRampMs_[i] = 0;
+    encZeroMs_[i] = 0;
+    encFaultLatched_[i] = false;
+  }
   prevYawErr_ = 0.0f;
   slipEstDeg_ = 0.0f;
   // tempSensorPresent_ intentionally survives reset(): it models fitted
@@ -131,7 +137,13 @@ void MotionSafetyEngine::triggerFaultLocked(uint16_t bit) {
   state_ = STATE_FAULT_LATCHED;
   activeMacroId_ = 0;
   handbrakeActive_ = false;
-  for (int i = 0; i < 4; i++) { pidInteg_[i] = 0.0f; pidPrevErr_[i] = 0.0f; }
+  for (int i = 0; i < 4; i++) {
+    pidInteg_[i] = 0.0f;
+    pidPrevErr_[i] = 0.0f;
+    stictionRampMs_[i] = 0;
+    encZeroMs_[i] = 0;
+    encFaultLatched_[i] = false;
+  }
 }
 
 // ============================================================================
@@ -181,7 +193,13 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
     handbrakeActive_ = false;
     rolloverTiming_ = false;
     rolloverExceedStartMs_ = 0;
-    for (int i = 0; i < 4; i++) { pidInteg_[i] = 0.0f; pidPrevErr_[i] = 0.0f; }
+    for (int i = 0; i < 4; i++) {
+    pidInteg_[i] = 0.0f;
+    pidPrevErr_[i] = 0.0f;
+    stictionRampMs_[i] = 0;
+    encZeroMs_[i] = 0;
+    encFaultLatched_[i] = false;
+  }
     prevUnlockBit_ = (pkt.flags & FLAG_UNLOCK_REQ) != 0;
     return;
   }
@@ -206,7 +224,13 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
         areInputsZero(pkt) && hasLease) {
       faultMask_ &= ~FAULT_LATCH_MASK;
       state_ = STATE_ARMED;
-      for (int i = 0; i < 4; i++) { pidInteg_[i] = 0.0f; pidPrevErr_[i] = 0.0f; }
+      for (int i = 0; i < 4; i++) {
+    pidInteg_[i] = 0.0f;
+    pidPrevErr_[i] = 0.0f;
+    stictionRampMs_[i] = 0;
+    encZeroMs_[i] = 0;
+    encFaultLatched_[i] = false;
+  }
       prevYawErr_ = 0.0f;
       handbrakeActive_ = false;
     }
@@ -333,7 +357,13 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       cmd.targetRpm[i] = 0.0f;
       cmd.pwmOut[i] = 0;
       cmd.bridgeMode[i] = BRIDGE_COAST;
+      pidInteg_[i] = 0.0f;
+      pidPrevErr_[i] = 0.0f;
+      stictionRampMs_[i] = 0;
+      encZeroMs_[i] = 0;
+      encFaultLatched_[i] = false;
     }
+    faultMask_ &= ~FAULT_ENCODER_STALL;
     return cmd;
   }
 
@@ -434,10 +464,15 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
             for (int i = 0; i < 4; i++) tgt[i] = measRpm[i] * 0.35f;
           } else {
             const float gScale = params_.gearScale[(gear_ >= 1 && gear_ <= 4) ? (gear_ - 1) : 1];
-            const float baseRpm = thr * maxRpm * gScale;
             // Gear speed limit also bounds the Forza "front follows" term so
             // G1..G4 stays an absolute longitudinal cap.
             const float gearCap = maxRpm * gScale;
+#if GEAR_SCALE_AS_CAP
+            // gearScale 作为 |tgt| 上限帽：低档低行程也能获得足够目标转速，同时保持 G1..G4 极速上限；设 GEAR_SCALE_AS_CAP=0 可切回线性乘算
+            const float baseRpm = clampf(thr * maxRpm, -gearCap, gearCap);
+#else
+            const float baseRpm = thr * maxRpm * gScale;
+#endif
 
             const float speedFrac = clampf(fabsf(vEstMs) / 1.38f, 0.0f, 1.0f);
             const float wMaxDps = 220.0f - 90.0f * speedFrac;
@@ -471,7 +506,7 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
 
             if (mode_ == MODE_DRIFT_STREET) {
               // ---- Ordinary RC car feel (no servo, bicycle virtual steer) ----
-              // omega_des = v * tan(delta) / L; when speed ~ 0, omega_des ~ 0 (no tank spin).
+              // omega_des = v * tan(delta) / L; when speed ~ 0, omega_des = 0 (no zero-speed tank spin).
               const float vCmdMs = baseRpm * (3.1415926f * WHEEL_DRIFT_DIAM_M / 60.0f);
               const bool nearlyStopped = (fabsf(thr) < 0.03f) && (fabsf(vEstMs) < 0.05f);
               const float vEffMs = nearlyStopped
@@ -482,9 +517,18 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
                   ? (vEffMs * tanf(deltaRad) / STREET_WHEELBASE_M)
                   : 0.0f;
               const float dvMs = 0.5f * omegaDesRad * STREET_TRACK_WIDTH_M;
-              const float rawDiffRpm = dvMs * (60.0f / (3.1415926f * WHEEL_DRIFT_DIAM_M));
-              // Bound yaw diff strictly below |baseRpm| so inner wheel never reverses into tank spin.
-              const float maxDiffRpm = fabsf(baseRpm) * 0.85f;
+              // High-speed gentle fade only when speedFrac > STREET_HIGH_SPEED_FADE_START (mid-speed untouched)
+              const float hsExcess = (speedFrac > STREET_HIGH_SPEED_FADE_START)
+                  ? ((speedFrac - STREET_HIGH_SPEED_FADE_START) / (1.0f - STREET_HIGH_SPEED_FADE_START))
+                  : 0.0f;
+              const float highSpeedFade = 1.0f - STREET_HIGH_SPEED_FADE_AMT * clampf(hsExcess, 0.0f, 1.0f);
+              const float rawDiffRpm =
+                  dvMs * (60.0f / (3.1415926f * WHEEL_DRIFT_DIAM_M)) * STREET_YAW_GAIN * highSpeedFade;
+              // Allow coasting-turn inertia via longRefRpm = max(|baseRpm|, |vEstRpm|), while
+              // capping strictly below STREET_MAX_DIFF_FRAC so inner wheels do not reverse into tank spin.
+              const float vEstRpm = fabsf(vEstMs) * (60.0f / (3.1415926f * WHEEL_DRIFT_DIAM_M));
+              const float longRefRpm = fmaxf(fabsf(baseRpm), vEstRpm);
+              const float maxDiffRpm = nearlyStopped ? 0.0f : (longRefRpm * STREET_MAX_DIFF_FRAC);
               const float steerDiff = clampf(rawDiffRpm, -maxDiffRpm, maxDiffRpm);
               tgt[0] = clampf(baseRpm - steerDiff, -maxRpm, maxRpm);
               tgt[1] = clampf(baseRpm + steerDiff, -maxRpm, maxRpm);
@@ -552,29 +596,83 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
   }
 
   // ---- 4-wheel closed-loop velocity PID -> AT8236 PWM & bridge mode ----
+  const uint32_t dtMs = (dtSec > 0.0f) ? static_cast<uint32_t>(dtSec * 1000.0f + 0.5f) : 0u;
+  bool anyEncFault = false;
   for (int i = 0; i < 4; i++) {
     cmd.targetRpm[i] = tgt[i];
     if ((useAllBrake && fabsf(measRpm[i]) > 25.0f) || (useRearBrake && i >= 2)) {
       cmd.pwmOut[i] = 0;
       cmd.bridgeMode[i] = BRIDGE_BRAKE; // IN1=HIGH, IN2=HIGH (AT8236 dynamic brake)
       pidInteg_[i] = 0.0f;
+      stictionRampMs_[i] = 0;
+      encZeroMs_[i] = 0;
       continue;
     }
-    if (fabsf(tgt[i]) < 5.0f && (!softDecelActive || fabsf(measRpm[i]) <= 25.0f)) {
+    if (fabsf(tgt[i]) < MOTOR_COAST_RPM_THRESH && (!softDecelActive || fabsf(measRpm[i]) <= 25.0f)) {
       cmd.pwmOut[i] = 0;
       cmd.bridgeMode[i] = BRIDGE_COAST; // IN1=LOW, IN2=LOW (smooth coast)
       pidInteg_[i] *= 0.8f;
+      stictionRampMs_[i] = 0;
+      encZeroMs_[i] = 0;
+      encFaultLatched_[i] = false;
       continue;
     }
+
+    // Per-wheel encoder stall / missing-feedback protection:
+    // If |tgt| >= ENCODER_FAULT_TGT_RPM while |meas| <= ENCODER_FAULT_MEAS_RPM for >= ENCODER_FAULT_TIMEOUT_MS,
+    // cut that wheel to BRIDGE_COAST and clear integrator instead of blindly ramping PWM.
+    if (!softDecelActive && fabsf(tgt[i]) >= ENCODER_FAULT_TGT_RPM && fabsf(measRpm[i]) <= ENCODER_FAULT_MEAS_RPM) {
+      encZeroMs_[i] += dtMs;
+      if (encZeroMs_[i] >= ENCODER_FAULT_TIMEOUT_MS) {
+        encFaultLatched_[i] = true;
+      }
+    } else if (fabsf(measRpm[i]) > ENCODER_FAULT_MEAS_RPM) {
+      encZeroMs_[i] = 0;
+      encFaultLatched_[i] = false;
+    } else {
+      encZeroMs_[i] = 0;
+    }
+    if (encFaultLatched_[i]) {
+      anyEncFault = true;
+      cmd.pwmOut[i] = 0;
+      cmd.bridgeMode[i] = BRIDGE_COAST;
+      pidInteg_[i] = 0.0f;
+      pidPrevErr_[i] = 0.0f;
+      stictionRampMs_[i] = 0;
+      continue;
+    }
+
     const float err = tgt[i] - measRpm[i];
     pidInteg_[i] = clampf(pidInteg_[i] + err * dtSec, -180.0f, 180.0f);
     const float dErr = (dtSec > 0.001f) ? (err - pidPrevErr_[i]) / dtSec : 0.0f;
     pidPrevErr_[i] = err;
     const float ff = (tgt[i] / MOTOR_MAX_RPM_NOM) * 235.0f;
-    const float out = ff + params_.pidKp * err + params_.pidKi * pidInteg_[i] + params_.pidKd * dErr;
+    const float effKi = (fabsf(tgt[i]) < 60.0f) ? (params_.pidKi * MOTOR_LOW_SPEED_KI_SCALE) : params_.pidKi;
+    float out = ff + params_.pidKp * err + effKi * pidInteg_[i] + params_.pidKd * dErr;
+
+    // Low-speed stiction breakaway ramp: when |tgt| >= MOTOR_STICTION_RPM_ENGAGE and wheel hasn't
+    // started turning yet (|meas| < MOTOR_STICTION_MEAS_THRESH), gently ramp minimum drive over
+    // MOTOR_STICTION_RAMP_MS; immediately hand back to PID once |meas| rises above threshold.
+    if (!softDecelActive && fabsf(tgt[i]) >= MOTOR_STICTION_RPM_ENGAGE && fabsf(measRpm[i]) < MOTOR_STICTION_MEAS_THRESH) {
+      stictionRampMs_[i] = (stictionRampMs_[i] + dtMs <= MOTOR_STICTION_RAMP_MS)
+                               ? (stictionRampMs_[i] + dtMs)
+                               : MOTOR_STICTION_RAMP_MS;
+      const float ramp = static_cast<float>(stictionRampMs_[i]) / static_cast<float>(MOTOR_STICTION_RAMP_MS);
+      const float minDrive = MOTOR_STICTION_PWM_MIN * ramp;
+      if (tgt[i] > 0.0f && out < minDrive) out = minDrive;
+      else if (tgt[i] < 0.0f && out > -minDrive) out = -minDrive;
+    } else {
+      stictionRampMs_[i] = 0;
+    }
+
     const float pwmCap = softDecelActive ? 140.0f : 255.0f; // Bound decel current
     cmd.pwmOut[i] = static_cast<int16_t>(clampf(out, -pwmCap, pwmCap));
     cmd.bridgeMode[i] = BRIDGE_DRIVE;
+  }
+  if (anyEncFault) {
+    faultMask_ |= FAULT_ENCODER_STALL;
+  } else {
+    faultMask_ &= ~FAULT_ENCODER_STALL;
   }
   return cmd;
 }
