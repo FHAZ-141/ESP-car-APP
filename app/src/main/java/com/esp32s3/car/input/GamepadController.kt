@@ -52,7 +52,9 @@ class GamepadController(
         if (abs(v) < CarProtocolConfig.STICK_DEADZONE) 0f else v.coerceIn(-1f, 1f)
 
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if ((event.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return false
+        val isJoystick = (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        val isGamepad = (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+        if (!isJoystick && !isGamepad) return false
         val lx = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_X))
         // 红线约定：严禁读取 AXIS_Y 参与油门或刹车！
         val rx = applyDeadzone(

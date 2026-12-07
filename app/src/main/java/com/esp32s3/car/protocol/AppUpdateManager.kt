@@ -40,6 +40,9 @@ class AppUpdateManager(private val context: Context) {
     }
 
     fun checkUpdate(manifestUrl: String = CarProtocolConfig.APP_UPDATE_MANIFEST_URL): Result<AppReleaseInfo?> {
+        if (!manifestUrl.startsWith("https://", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("更新清单地址必须使用 HTTPS"))
+        }
         if (!hasInternetConnection()) {
             return Result.failure(IllegalStateException("当前仅连车端无外网 Wi-Fi，请切回外网或移动数据后检查更新"))
         }
@@ -56,6 +59,8 @@ class AppUpdateManager(private val context: Context) {
                 val sha = appObj.optString("sha256", "").trim().lowercase()
                 val log = appObj.optString("changelog", "")
                 if (code <= 0 || url.isBlank()) error("更新清单缺少 versionCode 或 apkUrl")
+                if (!url.startsWith("https://", ignoreCase = true)) error("APK 下载地址必须使用 HTTPS")
+                if (!sha.matches(Regex("^[0-9a-f]{64}$"))) error("更新清单缺少合法的 64 位 SHA-256 校验值")
                 if (code <= CarProtocolConfig.APP_VERSION_CODE) {
                     null // 已是最新
                 } else {
@@ -98,9 +103,9 @@ class AppUpdateManager(private val context: Context) {
                     }
                 }
                 val actualSha = md.digest().joinToString("") { "%02x".format(it) }
-                if (info.sha256.length == 64 && actualSha != info.sha256) {
+                if (!info.sha256.matches(Regex("^[0-9a-f]{64}$")) || actualSha != info.sha256) {
                     outFile.delete()
-                    error("APK SHA-256 校验不通过，已中止安装")
+                    error("APK SHA-256 校验不通过或缺失，已中止安装")
                 }
                 onProgress(100)
                 outFile
