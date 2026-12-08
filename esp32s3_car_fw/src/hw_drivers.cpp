@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include "driver/pcnt.h"
+#include "driver/mcpwm_prelude.h" // v2.3.0: buzzer tone generator (MCPWM group 0)
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -86,27 +87,79 @@ constexpr uint8_t WARN_LEN = sizeof(WARN_DOUBLE_BEEP) / sizeof(Note);
 bool     buzPlayingWarn = false;
 uint8_t  warnIdx = 0;
 
-// ---- Buzzer square wave: esp_timer driven, ZERO LEDC channels ----
+// ---- Buzzer square wave: MCPWM group 0, ZERO LEDC channels, ZERO esp_timer ----
 // PIN_BUZZER must never go through tone(): while ARMED the four motor drivers own all
-// eight ESP32-S3 LEDC channels, so tone() cannot allocate one and fails silently. The
-// fan below solves the same problem with esp_timer; the buzzer reuses that approach.
+// eight ESP32-S3 LEDC channels, so tone() cannot allocate one and fails silently. v2.3.0
+// replaces the old esp_timer half-period toggle (one wake-up of the ESP_TIMER_TASK per
+// edge, up to ~16 kHz of callback churn) with a hardware MCPWM generator that produces the
+// 50 % square wave on its own. Group 0 is free here: the four motors use LEDC, the fan uses
+// esp_timer, and nothing else touches MCPWM (a future servo must use group 1).
+//
+// Task rules: every MCPWM call below happens on the loop() task via hwBuzzerTick(), never
+// from the 100 Hz taskControlCore1() safety task. hwBuzzerBeep()/PlaySequence()/WarnPulse()
+// (called from the WebSocket handler) only record the requested pitch, so no MCPWM driver
+// lock is ever taken on the control path.
 constexpr uint16_t BUZ_FREQ_MIN_HZ         = 50;    // < 50 Hz is treated as "silence"
 constexpr uint16_t BUZ_FREQ_MAX_HZ         = 8000;  // > 8 kHz is treated as "silence"
-constexpr uint64_t BUZ_HALF_PERIOD_MIN_US  = 60ULL; // hard floor (~8.3 kHz) for the toggle timer
-volatile bool buzPinHigh   = false; // level currently driven onto PIN_BUZZER (HIGH = silent)
-volatile bool buzActive    = false; // true while buzWaveTimer is toggling the pin
-bool          buzTimerReady = false;
-esp_timer_handle_t buzWaveTimer = nullptr;
+constexpr uint32_t BUZ_MCPWM_RES_HZ        = 1000000UL; // 1 tick = 1 us
+constexpr uint32_t BUZ_MCPWM_BOOT_PERIOD   = 1000UL;    // 1 kHz placeholder, replaced per tone
+constexpr uint32_t BUZ_MCPWM_PERIOD_MIN    = BUZ_MCPWM_RES_HZ / BUZ_FREQ_MAX_HZ; // 125 us
+constexpr uint32_t BUZ_MCPWM_PERIOD_MAX    = BUZ_MCPWM_RES_HZ / BUZ_FREQ_MIN_HZ; // 20000 us
+constexpr uint32_t BUZ_NOTE_GAP_MS         = 10UL;  // 8-15 ms soft gap between different notes
 
-// Runs in the ESP-IDF esp_timer task (never in an ISR): one toggle per half period.
-// The trailing re-check closes the race with hwBuzzerSilence(): if silence() clears the
-// flag while this callback is in flight, the pin is forced back to HIGH (silent) instead
-// of being left stuck LOW, which would sound the buzzer forever.
-void buzSquareWaveCb(void*) {
-  if (!buzActive) { buzPinHigh = true; digitalWrite(PIN_BUZZER, HIGH); return; }
-  buzPinHigh = !buzPinHigh;
-  digitalWrite(PIN_BUZZER, buzPinHigh ? HIGH : LOW);
-  if (!buzActive) { buzPinHigh = true; digitalWrite(PIN_BUZZER, HIGH); }
+bool buzMcpwmReady = false;
+mcpwm_timer_handle_t buzTimer = nullptr;
+mcpwm_oper_handle_t  buzOper  = nullptr;
+mcpwm_cmpr_handle_t  buzCmp   = nullptr;
+mcpwm_gen_handle_t   buzGen   = nullptr;
+volatile uint16_t buzWantFreqHz    = 0; // requested pitch (0 = silence)
+volatile uint16_t buzAppliedFreqHz = 0; // pitch actually on the pin now (0 = forced silent)
+uint32_t buzToneDueMs = 0;               // earliest ms at which a new pitch may be applied
+
+// Builds the MCPWM tone generator. Runs once from hwInitAll() on the setup task.
+// HIGH immediately after the counter wraps (EMPTY) and LOW at the half-period compare gives
+// a 50 % square wave; the buzzer is low-active, so a forced HIGH means silence.
+static bool buzInitMcpwm() {
+  mcpwm_timer_config_t timerCfg = {};
+  timerCfg.group_id = 0;
+  timerCfg.clk_src = MCPWM_TIMER_CLK_SRC_DEFAULT;
+  timerCfg.resolution_hz = BUZ_MCPWM_RES_HZ;
+  timerCfg.period_ticks = BUZ_MCPWM_BOOT_PERIOD;
+  timerCfg.count_mode = MCPWM_TIMER_COUNT_MODE_UP;
+  timerCfg.flags.update_period_on_empty = true; // new period latches at the next wrap
+  if (mcpwm_new_timer(&timerCfg, &buzTimer) != ESP_OK) return false;
+
+  mcpwm_operator_config_t operCfg = {};
+  operCfg.group_id = 0;
+  if (mcpwm_new_operator(&operCfg, &buzOper) != ESP_OK) return false;
+  if (mcpwm_operator_connect_timer(buzOper, buzTimer) != ESP_OK) return false;
+
+  mcpwm_comparator_config_t cmpCfg = {};
+  cmpCfg.flags.update_cmp_on_tez = true; // compare latches together with the period
+  if (mcpwm_new_comparator(buzOper, &cmpCfg, &buzCmp) != ESP_OK) return false;
+
+  mcpwm_generator_config_t genCfg = {};
+  genCfg.gen_gpio_num = PIN_BUZZER;
+  if (mcpwm_new_generator(buzOper, &genCfg, &buzGen) != ESP_OK) return false;
+
+  mcpwm_gen_timer_event_action_t onEmpty = {};
+  onEmpty.direction = MCPWM_TIMER_DIRECTION_UP;
+  onEmpty.event     = MCPWM_TIMER_EVENT_EMPTY;
+  onEmpty.action    = MCPWM_GEN_ACTION_HIGH;
+  if (mcpwm_generator_set_action_on_timer_event(buzGen, onEmpty) != ESP_OK) return false;
+
+  mcpwm_gen_compare_event_action_t onCompare = {};
+  onCompare.direction  = MCPWM_TIMER_DIRECTION_UP;
+  onCompare.comparator = buzCmp;
+  onCompare.action     = MCPWM_GEN_ACTION_LOW;
+  if (mcpwm_generator_set_action_on_compare_event(buzGen, onCompare) != ESP_OK) return false;
+
+  if (mcpwm_comparator_set_compare_value(buzCmp, BUZ_MCPWM_BOOT_PERIOD / 2) != ESP_OK) return false;
+  // Force the pin HIGH (silent) BEFORE the timer starts so boot cannot emit a blip.
+  if (mcpwm_generator_set_force_level(buzGen, 1, true) != ESP_OK) return false;
+  if (mcpwm_timer_enable(buzTimer) != ESP_OK) return false;
+  if (mcpwm_timer_start_stop(buzTimer, MCPWM_TIMER_START_NO_STOP) != ESP_OK) return false;
+  return true;
 }
 
 bool i2cProbe(uint8_t addr) {
@@ -235,21 +288,16 @@ void hwInitAll() {
   // 2. Buzzer (low-level active -> HIGH = silent)
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, HIGH);
-  // 2b. Square-wave generator for the buzzer: a single periodic esp_timer, no LEDC channel.
-  buzPinHigh = true;
-  buzActive  = false;
-  if (!buzTimerReady) {
-    esp_timer_create_args_t buzArgs = {};
-    buzArgs.callback = &buzSquareWaveCb;
-    buzArgs.dispatch_method = ESP_TIMER_TASK;
-    buzArgs.name = "buz_square";
-    buzArgs.skip_unhandled_events = true; // never burst-replay missed half periods
-    if (esp_timer_create(&buzArgs, &buzWaveTimer) == ESP_OK) {
-      buzTimerReady = true;
+  // 2b. Tone generator: one MCPWM group-0 timer/operator/comparator/generator pair, no
+  //     LEDC channel and no esp_timer callback per edge. Pitch changes are applied from
+  //     hwBuzzerTick() (loop task, Core 1 but NOT the real-time control task).
+  if (!buzMcpwmReady) {
+    buzMcpwmReady = buzInitMcpwm();
+    if (buzMcpwmReady) {
+      Serial.println(F("[BUZ] MCPWM generator ready on GPIO40"));
     } else {
-      buzTimerReady = false;
-      buzWaveTimer  = nullptr;
-      Serial.println(F("[BUZ] esp_timer create failed -> buzzer stays silent"));
+      Serial.println(F("[BUZ] MCPWM init failed -> buzzer stays silent"));
+      digitalWrite(PIN_BUZZER, HIGH);
     }
   }
 
@@ -551,36 +599,55 @@ void hwUpdateThermalFan(float& tempC, uint8_t& fanDutyPct, uint8_t& fanLevel, bo
 }
 
 // File-local buzzer helpers (Note has internal linkage -> keep these static).
-// Neither of these touches LEDC: the motor bridge owns all 8 channels while ARMED.
+// None of these touch LEDC or the hardware: they only record the requested pitch. The
+// MCPWM registers are written exclusively by hwBuzzerApplyState() from hwBuzzerTick().
 static void hwBuzzerSilence() {
-  buzActive = false;                                       // stop the callback first
-  if (buzTimerReady && buzWaveTimer != nullptr) (void)esp_timer_stop(buzWaveTimer);
-  buzPinHigh = true;
-  digitalWrite(PIN_BUZZER, HIGH); // low-level active buzzer -> HIGH = silent
-  // An already-dispatched callback may still flip the pin once on the other core; give it
-  // a few microseconds to land, then re-assert silence so the buzzer can never stay on.
-  delayMicroseconds(5);
-  digitalWrite(PIN_BUZZER, HIGH);
+  buzWantFreqHz = 0;
+  if (!buzMcpwmReady) digitalWrite(PIN_BUZZER, HIGH); // MCPWM absent: hold the pin silent
 }
 
-// Starts a free-running 50 % duty square wave on PIN_BUZZER via a periodic esp_timer.
-// Invalid/out-of-range frequencies fall back to silence instead of a wrong pitch.
+// Requests a free-running 50 % duty square wave on PIN_BUZZER. Invalid/out-of-range
+// frequencies fall back to silence instead of a wrong pitch. A pitch change first mutes the
+// buzzer and only starts the new tone after BUZ_NOTE_GAP_MS, which removes the click that a
+// hard frequency step produces; repeating the same pitch keeps it running seamlessly.
 static void hwBuzzerStartTone(uint16_t freqHz) {
-  if (!buzTimerReady || buzWaveTimer == nullptr ||
-      freqHz == 0 || freqHz < BUZ_FREQ_MIN_HZ || freqHz > BUZ_FREQ_MAX_HZ) {
+  if (freqHz == 0 || freqHz < BUZ_FREQ_MIN_HZ || freqHz > BUZ_FREQ_MAX_HZ) {
     hwBuzzerSilence();
     return;
   }
-  (void)esp_timer_stop(buzWaveTimer); // clean restart on every frequency change
-  uint64_t halfUs = 500000ULL / static_cast<uint64_t>(freqHz);
-  if (halfUs < BUZ_HALF_PERIOD_MIN_US) halfUs = BUZ_HALF_PERIOD_MIN_US;
-  buzPinHigh = true; // first callback toggles to LOW, so the tone starts on the next half period
-  buzActive  = true;
-  if (esp_timer_start_periodic(buzWaveTimer, halfUs) != ESP_OK) {
-    buzActive  = false;
-    buzPinHigh = true;
-    digitalWrite(PIN_BUZZER, HIGH);
+  if (buzWantFreqHz != freqHz) buzToneDueMs = millis() + BUZ_NOTE_GAP_MS;
+  buzWantFreqHz = freqHz;
+}
+
+// Applies the requested pitch to the MCPWM generator. Called from hwBuzzerTick() only.
+static void hwBuzzerApplyState(uint32_t now) {
+  if (!buzMcpwmReady) return;
+
+  const uint16_t want = buzWantFreqHz;
+  if (want == 0) {
+    if (buzAppliedFreqHz != 0) { // silence request: force the low-active pin HIGH
+      (void)mcpwm_generator_set_force_level(buzGen, 1, true);
+      buzAppliedFreqHz = 0;
+    }
+    return;
   }
+  if (buzAppliedFreqHz == want) return; // same pitch: never re-latch the generator
+
+  if (buzAppliedFreqHz != 0) { // pitch change: mute first, then wait out the soft gap
+    (void)mcpwm_generator_set_force_level(buzGen, 1, true);
+    buzAppliedFreqHz = 0;
+    buzToneDueMs = now + BUZ_NOTE_GAP_MS;
+    return;
+  }
+  if (static_cast<int32_t>(now - buzToneDueMs) < 0) return; // gap still running
+
+  uint32_t period = BUZ_MCPWM_RES_HZ / static_cast<uint32_t>(want);
+  if (period < BUZ_MCPWM_PERIOD_MIN) period = BUZ_MCPWM_PERIOD_MIN;
+  if (period > BUZ_MCPWM_PERIOD_MAX) period = BUZ_MCPWM_PERIOD_MAX;
+  (void)mcpwm_timer_set_period(buzTimer, period);
+  (void)mcpwm_comparator_set_compare_value(buzCmp, period / 2);
+  (void)mcpwm_generator_set_force_level(buzGen, -1, true); // release: square wave runs
+  buzAppliedFreqHz = want;
 }
 
 static void hwBuzzerPlayNote(const Note& n) {
@@ -636,6 +703,7 @@ void hwBuzzerWarnPulse() {
 
 void hwBuzzerTick() {
   uint32_t now = millis();
+  hwBuzzerApplyState(now); // only place that writes MCPWM registers (loop task, not Core1 control)
   if (buzPlayingWarn) {
     if (now >= buzStopMs) {
       if (warnIdx < WARN_LEN) {

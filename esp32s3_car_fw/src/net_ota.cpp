@@ -1,6 +1,7 @@
 #include "net_ota.h"
 #include "car_config.h"
 #include "hw_drivers.h"
+#include "light_persist.h"
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -89,6 +90,19 @@ uint8_t  savedTorqueBiasFrontPct = 50;
 bool     uiCfgDirty = false;
 uint32_t uiCfgDirtyAtMs = 0;
 
+/**
+ * v2.3.0 批次 9：set_light 的 persist 开关。
+ *
+ * App 切驾驶模式时下发的推荐灯效是「会话主题」（persist:false）：只改 RAM、
+ * 不写 car_ui，重启或被 loadUiCfgFromNvs() 重新加载后回到用户保存的设定。
+ * 而 uiCfg 既是渲染源也是落盘源，所以这里额外保存一份「上次真正持久化的灯效」：
+ * 会话主题生效期间 [saveUiCfgToNvs] 用它覆盖 light* 字段，避免别的命令
+ * （比如只改风扇）触发落盘时把会话主题顺手写进 NVS。
+ * persist 缺省（老 App）时仍按现役规则持久化，保持向后兼容。
+ * 纯逻辑在 include/light_persist.h，主机单测直接覆盖。
+ */
+light_persist::SavedLight lightPersistState;
+
 void markUiCfgDirty() {
   uiCfgDirty = true;
   uiCfgDirtyAtMs = millis();
@@ -120,6 +134,10 @@ void loadUiCfgFromNvs() {
   portENTER_CRITICAL(&gUiCfgMux);
   uiCfg = loaded;
   portEXIT_CRITICAL(&gUiCfgMux);
+  // 重新加载即丢弃任何会话主题：基线与 uiCfg 一致，回到"全部已持久化"状态
+  lightPersistState.saved = {loaded.lightMode, loaded.lightBrightness, loaded.lightColor,
+                             loaded.lightPattern, loaded.lightSpeed};
+  lightPersistState.sessionActive = false;
   if (gEngine) gEngine->setTorqueBias(savedTorqueBiasFrontPct);
 }
 
@@ -130,6 +148,18 @@ void saveUiCfgToNvs() {
   portEXIT_CRITICAL(&gUiCfgMux);
 
   nvs.begin("car_ui", false);
+  // 会话主题（persist:false）期间，light* 里可能是未持久化的推荐主题：
+  // 落盘时一律写回上次真正持久化的那份，保证重启后仍是用户保存的灯效。
+  {
+    const light_persist::LightCfg live{snap.lightMode, snap.lightBrightness, snap.lightColor,
+                                       snap.lightPattern, snap.lightSpeed};
+    const light_persist::LightCfg toSave = light_persist::lightCfgToSave(live, lightPersistState);
+    snap.lightMode       = toSave.mode;
+    snap.lightBrightness = toSave.brightness;
+    snap.lightColor      = toSave.color;
+    snap.lightPattern    = toSave.pattern;
+    snap.lightSpeed      = toSave.speed;
+  }
   nvs.putUChar("l_mode", snap.lightMode);
   nvs.putUChar("l_bright", snap.lightBrightness);
   nvs.putUInt("l_color", snap.lightColor & 0xFFFFFFu);
@@ -169,6 +199,9 @@ void populateCfgJson(JsonObject cfgObj) {
   cfgObj["lightColor"]   = lightHex;
   cfgObj["lightPattern"] = snap.lightPattern;
   cfgObj["lightSpeed"]   = snap.lightSpeed;
+  // v2.3.0 批次 9：light* 当前是否只是会话主题（未写 NVS）。App 可用它在
+  // auth_ok.cfg / get_cfg 回读时区分"车端已保存"与"临时覆盖"；旧 App 忽略即可。
+  cfgObj["lightSession"] = lightPersistState.sessionActive;
   cfgObj["fanDutyReq"]   = snap.fanDutyPct;
   cfgObj["fanDutyOut"]   = fanOut;
   cfgObj["torqueBias"]   = savedTorqueBiasFrontPct;
@@ -329,6 +362,12 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     serializeJson(resp, out);
     ws.sendTXT(num, out);
   } else if (strcmp(cmd, "set_light") == 0) {
+    // v2.3.0 批次 9：persist 三态（判定逻辑见 include/light_persist.h）
+    //   缺省   -> 兼容现役 App：按用户设定写 car_ui（turn 仍然不写）
+    //   false  -> 会话主题：只改 RAM，不 markUiCfgDirty、不落盘
+    //   true   -> 显式持久化（App 的「应用推荐灯效 / 保存为默认灯效」）
+    const bool persist = light_persist::lightPersistRequested(
+        doc["persist"].is<bool>(), doc["persist"] | true);
     bool persistentChanged = false;
     portENTER_CRITICAL(&gUiCfgMux);
     const uint8_t  prevMode = uiCfg.lightMode;
@@ -354,7 +393,17 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
                         (uiCfg.lightColor != prevCol) || (uiCfg.lightPattern != prevPat) ||
                         (uiCfg.lightSpeed != prevSpd);
     portEXIT_CRITICAL(&gUiCfgMux);
-    if (persistentChanged) markUiCfgDirty();
+    const light_persist::LightCfg liveLight{uiCfg.lightMode, uiCfg.lightBrightness, uiCfg.lightColor,
+                                            uiCfg.lightPattern, uiCfg.lightSpeed};
+    if (persist) {
+      // 显式持久化：把当前值记为"已保存的灯效"，并让去抖落盘真正写它
+      light_persist::lightOnPersist(lightPersistState, liveLight);
+      if (persistentChanged) markUiCfgDirty();
+    } else {
+      // 会话主题：只改渲染用的 RAM 值；落盘路径会用基线覆盖 light*，
+      // 所以这里既不置 dirty，也不会在别的命令触发保存时被顺手写进 NVS。
+      light_persist::lightOnSession(lightPersistState);
+    }
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_light\"}");
   } else if (strcmp(cmd, "set_matrix") == 0) {
     portENTER_CRITICAL(&gUiCfgMux);

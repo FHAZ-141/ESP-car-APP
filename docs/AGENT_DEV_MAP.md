@@ -12,7 +12,7 @@
 | **8 项宏动作状态机** | `include/macro_controller.h`, `src/macro_controller.cpp` | **高（Agent 友好）** | 纯函数 `evaluateMacroStep()`，调参/新增宏只改本文件，零触碰安全锁 |
 | **核心安全与运动混控** | `include/car_state.h`, `src/motion_control.cpp` | 中 | `MotionSafetyEngine` 跨核锁、两级断连看门狗、PID/TSM、扭矩分配 |
 | **4×18 尾灯像素灯语** | `include/lighting_matrix.h`, `src/lighting_matrix.cpp` | **高（Agent 友好）** | 蛇形索引 `rearMatrixIndex()` 与 L0.5 像素层 `applyTailMatrixOverlay()` |
-| **8 套基础灯效与 L0-L7 合成** | `include/lighting_engine.h`, `src/lighting_engine.cpp` | 中 | 8 套灯效 + 欠压限幅 + L0–L7 优先级合成，100% 支持主机端 `g++` 单测 |
+| **8 套基础灯效与 L0–L7（含 L4b）合成** | `include/lighting_engine.h`, `src/lighting_engine.cpp` | 中 | 三套驾驶推荐基灯（`ThemePalette`）+ 8 套灯效 + gamma 2.2 亮度映射 + L0–L7/L4b 优先级合成，100% 支持主机端 `g++` 单测；**灯控不进 36B UDP 帧**，只走 WS `set_light` / `set_matrix` |
 | **底层驱动与蜂鸣器** | `include/hw_drivers.h`, `src/hw_drivers.cpp` | 低（已验证复用） | AT8236、PCNT 4x 编码器、MPU6050/INA226、3010 风扇、`buzzer_seq` & 《春日影》 |
 | **网络、WS 81、HTTP OTA** | `include/net_ota.h`, `src/net_ota.cpp` | 中 | SoftAP、PIN 鉴权/抢占、20Hz 遥测、11 条 WS 指令、ECDSA P-256 OTA |
 | **双核任务入口** | `src/main.cpp` | 极低 | Core 1 (100Hz 控车 + 50Hz 灯效) / Core 0 (网络与遥测) |

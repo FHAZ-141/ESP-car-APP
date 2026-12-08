@@ -9,11 +9,14 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.esp32car.rc"
+        // 正式座舱包名（交接说明 §1：正式包 com.esp32s3.car；实验包 com.esp32car.rc 不得启用）。
+        // 源码命名空间、AndroidManifest 均为 com.esp32s3.car，此处原先误留实验包 id，v2.3.0 改正。
+        applicationId = "com.esp32s3.car"
         minSdk = 26
         targetSdk = 35
-        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 115
-        versionName = System.getenv("APP_VERSION_NAME") ?: "2.2.4"
+        // 兜底值与固件 FW_VERSION_CODE/STR 对齐（CI 会用 APP_VERSION_CODE/APP_VERSION_NAME 覆盖）。
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 230
+        versionName = System.getenv("APP_VERSION_NAME") ?: "2.3.0"
     }
 
     signingConfigs {

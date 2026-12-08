@@ -412,7 +412,27 @@ class CarNetworkClient(private val context: Context) {
         )
     }
 
-    fun sendLight(mode: Int, bright: Int, turn: Int, colorHex: String = "#00D4FF", pattern: Int = 1, speed: Int = 5) {
+    /**
+     * 灯光设定。
+     *
+     * [persist] 是 v2.3.0 的会话主题开关（固件批次 9 起识别）：
+     * - `null`（默认）：不发该字段，让车端按自身规则处理（现役固件 = 写 car_ui）；
+     * - `false`：只改车端 RAM 里的会话主题，不写 NVS，重启后回到已保存灯效；
+     * - `true`：显式持久化，只有用户在界面上点「应用推荐灯效 / 保存为默认灯效」时才用。
+     *
+     * 注意：`false` 只有在车端固件支持该字段时才是"不持久"语义。
+     * 老固件会忽略未知字段并按默认规则写 car_ui，所以切驾驶模式时不要盲目下发
+     * `persist = false`（见 MainActivity.SESSION_LIGHT_THEME_ENABLED 的开关说明）。
+     */
+    fun sendLight(
+        mode: Int,
+        bright: Int,
+        turn: Int,
+        colorHex: String = "#00D4FF",
+        pattern: Int = 1,
+        speed: Int = 5,
+        persist: Boolean? = null
+    ) {
         val json = JSONObject().apply {
             put("cmd", "set_light")
             put("mode", mode.coerceIn(0, 7))
@@ -421,6 +441,7 @@ class CarNetworkClient(private val context: Context) {
             put("color", colorHex)
             put("pattern", pattern.coerceIn(0, 3))
             put("speed", speed.coerceIn(1, 10))
+            if (persist != null) put("persist", persist)
         }
         ws?.send(json.toString())
     }

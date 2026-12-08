@@ -94,6 +94,11 @@ struct CarTelemetry {
   uint8_t  torqueBiasFrontPct = 50; // v2.2: 0..100 (default 50 = 50:50)
   uint8_t  activeMacroId = 0;       // v2.2: 0=none, 1..8=active macro
   bool     matrixEnabled = false;   // v2.2: 4x18 tail pixel sign active
+  // v2.3.0 (批次 7): 真实踏板 / 手刹的只读镜像，供灯效 L4b 使用。
+  // 只是把已经解析进 lastPkt_ 的字段搬出来，不新增/不修改 36 字节 UDP 布局，
+  // 控制与故障判断仍走 lastPkt_ 自身（灯效不得反写任何控制量）。
+  uint16_t brakeRaw = 0;            // UDP brake 原始值 0..1000（>50 视为真刹车踩下）
+  bool     handbrakeOn = false;     // UDP FLAG_HANDBRAKE
   bool     q1CmdOn = false;
   float    vbatV = 0.0f;
   float    currA = 0.0f;
@@ -165,6 +170,9 @@ public:
     uint8_t  torqueBiasFrontPct;
     float    slipEstDeg;
     bool     tempSensorPresent;
+    // v2.3.0 (批次 7): 灯效 L4b 只读输入（见 CarTelemetry 同名注释）
+    uint16_t brakeRaw;
+    bool     handbrakeOn;
   };
   Snapshot snapshot(uint32_t nowMs) const;
 
