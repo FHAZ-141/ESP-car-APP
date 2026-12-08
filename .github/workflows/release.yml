@@ -280,14 +280,14 @@ jobs:
           openssl ec -in /tmp/ota_priv.pem -pubout -out /tmp/ota_pub.pem
           python3 tools/sign_firmware.py export-header --key /tmp/ota_priv.pem --out include/ota_pubkey.h
           grep -q "BEGIN PUBLIC KEY" include/ota_pubkey.h
-          # 锁版本（v2.3.0 发版返工，run #18 实证）：
-          #   - `platformio` 不锁会装到 6.2.0，其 espidf 构建脚本调用 click 的内部 API，
-          #     click 8.5 把 click.parser.split_arg_string 去掉后出现
-          #     ImportError: cannot import name 'split_arg_string' from partially initialized
-          #     module 'click.shell_completion'（栈：espidf.py -> click.parser）。
-          #   - 因此同时锁 pio 6.1.18（v2.2.5 发版用的稳定版本）与 click < 8.5。
-          #     两个包一起装，pip 会解析出满足约束的 click 版本。
-          pip install --quiet 'platformio==6.1.18' 'click>=8.1,<8.5'
+          # 工具链口径（v2.3.0 发版返工，run #19/#20 实证结论）：
+          #   - platform 升到 55.03.313 后，该平台自带 tool-scons（不再依赖 pio 自带的那份），
+          #     旧的 `ModuleNotFoundError: SCons.Tool.FortranCommon`（pio 6.2.0）与
+          #     `https_server.crt.S 路径被拼两遍`（pio 6.1.x）两个坑都不再触发。
+          #   - 新平台的 espidf 构建脚本也不再调用 click.parser.split_arg_string，
+          #     因此不需要再钉 click<8.5。
+          #   - 故这里钉 platformio==6.2.0（本地实测能编过 esp32s3_car_rollback 的版本）。
+          pip install --quiet 'platformio==6.2.0'
           # Release 必须编译 bootloader 回滚环境（esp32s3_car_rollback: framework = espidf, arduino +
           # CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y），否则失败的 OTA 镜像无法自动回滚。
           # 注意：| tee 默认会吞掉 pio 的退出码，这里开 pipefail，构建失败就整步失败、绝不继续发布。
@@ -303,6 +303,15 @@ jobs:
           if ! grep -q "esp32s3_car_rollback" /tmp/pio_build.log; then
             echo "::error::构建日志中没有 esp32s3_car_rollback 字样，产物来源可疑"
             exit 1
+          fi
+          # 冒烟检查 2.5：CONFIG_AUTOSTART_ARDUINO=y 必须存在，
+          # 否则 arduino-esp32 core 的 cores/esp32/main.cpp 里 `#if CONFIG_AUTOSTART_ARDUINO`
+          # 会把 app_main 编掉，链接期报 undefined reference to `app_main`（run #20 实证）。
+          if [ -f ".pio/build/esp32s3_car_rollback/config/sdkconfig.h" ]; then
+            if ! grep -q '#define CONFIG_AUTOSTART_ARDUINO 1' .pio/build/esp32s3_car_rollback/config/sdkconfig.h; then
+              echo "::error::CONFIG_AUTOSTART_ARDUINO 未启用，arduino core 不会提供 app_main"
+              exit 1
+            fi
           fi
           # 冒烟检查 3：回滚开关确实生效。
           # sdkconfig.defaults（版本控制内）声明了 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y，

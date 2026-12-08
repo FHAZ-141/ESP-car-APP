@@ -7,3 +7,10 @@ local.properties
 *.keystore
 *.apk
 _chk/
+# PlatformIO / ESP-IDF 构建产物（不入库）
+esp32s3_car_fw/.pio/
+esp32s3_car_fw/managed_components/
+esp32s3_car_fw/sdkconfig.esp32s3_car
+esp32s3_car_fw/sdkconfig.esp32s3_car_rollback
+esp32s3_car_fw/sdkconfig.old
+esp32s3_car_fw/.dummy/
