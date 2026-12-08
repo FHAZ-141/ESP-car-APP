@@ -35,6 +35,11 @@ on:
         required: false
         type: string
         default: ''
+      dry_run:
+        description: '只构建不发布（跳过 Publish GitHub Release，用于验证构建链路）'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   release-build:
@@ -304,15 +309,23 @@ jobs:
             echo "::error::构建日志中没有 esp32s3_car_rollback 字样，产物来源可疑"
             exit 1
           fi
-          # 冒烟检查 2.5：CONFIG_AUTOSTART_ARDUINO=y 必须存在，
-          # 否则 arduino-esp32 core 的 cores/esp32/main.cpp 里 `#if CONFIG_AUTOSTART_ARDUINO`
-          # 会把 app_main 编掉，链接期报 undefined reference to `app_main`（run #20 实证）。
-          if [ -f ".pio/build/esp32s3_car_rollback/config/sdkconfig.h" ]; then
-            if ! grep -q '#define CONFIG_AUTOSTART_ARDUINO 1' .pio/build/esp32s3_car_rollback/config/sdkconfig.h; then
-              echo "::error::CONFIG_AUTOSTART_ARDUINO 未启用，arduino core 不会提供 app_main"
+          # 冒烟检查 2.5：构建出来的 SDKCONFIG 头必须同时含两个宏，缺一即失败。
+          #   - CONFIG_AUTOSTART_ARDUINO=1：否则 arduino-esp32 core 的 cores/esp32/main.cpp
+          #     里 `#if CONFIG_AUTOSTART_ARDUINO` 会把 app_main 编掉 → 链接期
+          #     undefined reference to `app_main`（run #20 实证）。
+          #   - CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1：发布固件必须具备 bootloader 回滚能力。
+          SDKCONFIG_H=".pio/build/esp32s3_car_rollback/config/sdkconfig.h"
+          if [ ! -f "$SDKCONFIG_H" ]; then
+            echo "::error::未找到 $SDKCONFIG_H，无法确认构建配置（回滚环境没有真正走 IDF 构建？）"
+            exit 1
+          fi
+          for macro in CONFIG_AUTOSTART_ARDUINO CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE; do
+            if ! grep -q "#define $macro 1" "$SDKCONFIG_H"; then
+              echo "::error::$SDKCONFIG_H 中缺少 #define $macro 1（回滚/启动配置不正确）"
               exit 1
             fi
-          fi
+          done
+          echo "✅ $SDKCONFIG_H 已确认 CONFIG_AUTOSTART_ARDUINO=1 与 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1"
           # 冒烟检查 3：回滚开关确实生效。
           # sdkconfig.defaults（版本控制内）声明了 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y，
           # 经 board_build.cmake_extra_args=-DSDKCONFIG_DEFAULTS 注入构建；生成的 sdkconfig 具体路径
@@ -438,6 +451,9 @@ jobs:
           PY
 
       - name: Publish GitHub Release
+        # dry_run（仅 workflow_dispatch 可传）时跳过发布，避免污染 Release 列表；
+        # push tag 事件里 inputs.dry_run 为空，表达式为假，行为不变。
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag_name }}
