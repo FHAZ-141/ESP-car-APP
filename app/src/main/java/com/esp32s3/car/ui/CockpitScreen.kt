@@ -65,11 +65,14 @@ fun CockpitRootScreen(
     leasePauseWarning: Boolean,
     inputsCentered: Boolean,
     estopActive: Boolean,
+    unlockGate: UnlockGate,
     unlockFeedback: String?,
     onUnlockHint: (String) -> Unit,
     onReconnect: () -> Unit,
     onForceTakeover: () -> Unit,
     onSelectMode: (DriveModePreset) -> Unit,
+    onApplyRecommendedLighting: () -> Unit,
+    onSaveLightingAsDefault: () -> Unit,
     onSelectGear: (Int) -> Unit,
     onSelectPivot: (Int) -> Unit,
     onSelectTurn: (Int) -> Unit,
@@ -171,6 +174,7 @@ fun CockpitRootScreen(
                 hasControlLease = hasControlLease,
                 leasePauseWarning = leasePauseWarning,
                 estopActive = estopActive,
+                unlockGate = unlockGate,
                 statusDetailsExpanded = statusDetailsExpanded,
                 onToggleStatusDetails = { statusDetailsExpanded = !statusDetailsExpanded },
                 onOpenFaults = {
@@ -384,6 +388,8 @@ fun CockpitRootScreen(
                 onTabSelect = { drawerTab = it },
                 onSimLayerSelect = { simLayer = it },
                 onLightChange = onLightChange,
+                onApplyRecommendedLighting = onApplyRecommendedLighting,
+                onSaveLightingAsDefault = onSaveLightingAsDefault,
                 onMatrixPreset = onMatrixPreset,
                 onMatrixToggleCell = onMatrixToggleCell,
                 onMatrixApplyCustom = onMatrixApplyCustom,
@@ -429,6 +435,7 @@ private fun TopHudBar(
     hasControlLease: Boolean,
     leasePauseWarning: Boolean,
     estopActive: Boolean,
+    unlockGate: UnlockGate,
     statusDetailsExpanded: Boolean,
     onToggleStatusDetails: () -> Unit,
     onOpenFaults: () -> Unit,
@@ -447,8 +454,9 @@ private fun TopHudBar(
         else -> palette.ok
     }
     val activeFaultCount = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask).size else 0
-    val requiresLongPressUnlock = estopActive ||
-        (telFresh && (telemetry.safetyState == SafetyState.FAULT_LATCHED || (telemetry.faultMask and 0x0001) != 0))
+    // 门闩结论由 MainActivity 统一计算后传入，这里只消费，不再本地复制一份判断
+    val requiresLongPressUnlock = unlockGate == UnlockGate.LONG_PRESS
+    val waitTelemetryForUnlock = unlockGate == UnlockGate.WAIT_TELEMETRY
     val isDriving = telFresh && !estopActive &&
         (telemetry.safetyState == SafetyState.ARMED || telemetry.safetyState == SafetyState.SOFT_BRAKE)
 
@@ -498,19 +506,19 @@ private fun TopHudBar(
     var holdingUnlockProgress by remember { mutableFloatStateOf(0f) }
     val latestRequiresLongPress by rememberUpdatedState(requiresLongPressUnlock)
     val latestIsDriving by rememberUpdatedState(isDriving)
-    val latestTelFresh by rememberUpdatedState(telFresh)
+    val latestWaitTelemetry by rememberUpdatedState(waitTelemetryForUnlock)
     val latestOnUnlock by rememberUpdatedState(onUnlock)
     val latestOnUserLock by rememberUpdatedState(onUserLock)
     val latestOnUnlockHint by rememberUpdatedState(onUnlockHint)
 
     val toggleColor = when {
-        !telFresh -> palette.textMuted
+        waitTelemetryForUnlock -> palette.textMuted
         requiresLongPressUnlock -> palette.warn
         isDriving -> palette.accent
         else -> palette.ok
     }
     val toggleLabel = when {
-        !telFresh -> "解锁"
+        waitTelemetryForUnlock -> "等遥测"
         requiresLongPressUnlock && holdingUnlockProgress > 0f ->
             "长按 ${(holdingUnlockProgress * 100).toInt()}%"
         requiresLongPressUnlock -> "长按解锁"
@@ -592,35 +600,42 @@ private fun TopHudBar(
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
-                            if (!latestTelFresh) {
-                                waitForUpOrCancellation()
-                                latestOnUnlock()
-                            } else if (latestRequiresLongPress) {
-                                // 故障/ESTOP 后：纯 UI 1.5s 长按确认，计时期间绝不发包、不清 estopActive
-                                var completed = false
-                                val holdJob = scope.launch {
-                                    val totalMs = 1500L
-                                    val stepMs = 50L
-                                    var elapsed = 0L
-                                    while (elapsed < totalMs) {
-                                        holdingUnlockProgress = (elapsed.toFloat() / totalMs).coerceIn(0.02f, 1f)
-                                        delay(stepMs)
-                                        elapsed += stepMs
+                            when {
+                                // 遥测过期且本地无 ESTOP 锁存：只提示等待，绝不发 FLAG_UNLOCK_REQ
+                                latestWaitTelemetry -> {
+                                    waitForUpOrCancellation()
+                                    latestOnUnlockHint("等待实时遥测：暂不解锁，请确认车端在线后重试")
+                                }
+
+                                latestRequiresLongPress -> {
+                                    // 故障/ESTOP 后：纯 UI 1.5s 长按确认，计时期间绝不发包、不清 ESTOP 锁存
+                                    var completed = false
+                                    val holdJob = scope.launch {
+                                        val totalMs = 1500L
+                                        val stepMs = 50L
+                                        var elapsed = 0L
+                                        while (elapsed < totalMs) {
+                                            holdingUnlockProgress = (elapsed.toFloat() / totalMs).coerceIn(0.02f, 1f)
+                                            delay(stepMs)
+                                            elapsed += stepMs
+                                        }
+                                        holdingUnlockProgress = 1f
+                                        completed = true
+                                        latestOnUnlock()
                                     }
-                                    holdingUnlockProgress = 1f
-                                    completed = true
-                                    latestOnUnlock()
+                                    waitForUpOrCancellation()
+                                    holdJob.cancel()
+                                    holdingUnlockProgress = 0f
+                                    if (!completed) {
+                                        latestOnUnlockHint("故障/ESTOP 后请长按右侧「长按解锁」1.5s 解锁")
+                                    }
                                 }
-                                waitForUpOrCancellation()
-                                holdJob.cancel()
-                                holdingUnlockProgress = 0f
-                                if (!completed) {
-                                    latestOnUnlockHint("故障/ESTOP 后请长按右侧「长按解锁」1.5s 解锁")
-                                }
-                            } else {
-                                val up = waitForUpOrCancellation()
-                                if (up != null) {
-                                    if (latestIsDriving) latestOnUserLock() else latestOnUnlock()
+
+                                else -> {
+                                    val up = waitForUpOrCancellation()
+                                    if (up != null) {
+                                        if (latestIsDriving) latestOnUserLock() else latestOnUnlock()
+                                    }
                                 }
                             }
                         }

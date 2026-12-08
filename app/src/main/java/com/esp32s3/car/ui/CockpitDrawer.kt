@@ -56,6 +56,8 @@ fun RightControlDrawer(
     onTabSelect: (Int) -> Unit,
     onSimLayerSelect: (Int) -> Unit,
     onLightChange: (mode: Int, bright: Int, colorHex: String, pattern: Int, speed: Int) -> Unit,
+    onApplyRecommendedLighting: () -> Unit,
+    onSaveLightingAsDefault: () -> Unit,
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (enable: Boolean, colorHex: String, rows: List<String>) -> Unit,
@@ -88,6 +90,8 @@ fun RightControlDrawer(
     onInstallAppUpdate: () -> Unit,
     onCacheFirmware: () -> Unit,
     onStartCachedFirmwareOta: () -> Unit,
+    onOpenNetworkSettings: () -> Unit,
+    onUseCachedFirmware: () -> Unit,
     onClose: () -> Unit
 ) {
     Column(
@@ -128,8 +132,11 @@ fun RightControlDrawer(
                 matrixRows = matrixRows,
                 matrixColorHex = matrixColorHex,
                 matrixEnabled = matrixEnabled,
+                safetyState = telemetry.safetyState,
                 onSimLayerSelect = onSimLayerSelect,
                 onLightChange = onLightChange,
+                onApplyRecommendedLighting = onApplyRecommendedLighting,
+                onSaveLightingAsDefault = onSaveLightingAsDefault,
                 onMatrixPreset = onMatrixPreset,
                 onMatrixToggleCell = onMatrixToggleCell,
                 onMatrixApplyCustom = onMatrixApplyCustom
@@ -173,7 +180,9 @@ fun RightControlDrawer(
                 onCheckAppUpdate = onCheckAppUpdate,
                 onInstallAppUpdate = onInstallAppUpdate,
                 onCacheFirmware = onCacheFirmware,
-                onStartCachedFirmwareOta = onStartCachedFirmwareOta
+                onStartCachedFirmwareOta = onStartCachedFirmwareOta,
+                onOpenNetworkSettings = onOpenNetworkSettings,
+                onUseCachedFirmware = onUseCachedFirmware
             )
         }
     }
@@ -191,12 +200,49 @@ private fun LightingDrawerTab(
     matrixRows: List<String>,
     matrixColorHex: String,
     matrixEnabled: Boolean,
+    safetyState: SafetyState,
     onSimLayerSelect: (Int) -> Unit,
     onLightChange: (Int, Int, String, Int, Int) -> Unit,
+    onApplyRecommendedLighting: () -> Unit,
+    onSaveLightingAsDefault: () -> Unit,
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (Boolean, String, List<String>) -> Unit
 ) {
+    // 批次 5：安全覆盖提示（只读）。LOCKED / FAULT_LATCHED 期间灯效被 L5b/L7 接管，
+    // 下面的滑条与灯效按钮改的是"已保存的设定"，解锁或解除故障后才生效；
+    // 覆盖层绝不回写车端 NVS，也不会被这里的改动改写。
+    if (safetyState == SafetyState.FAULT_LATCHED || safetyState == SafetyState.LOCKED) {
+        val overrideText = if (safetyState == SafetyState.FAULT_LATCHED) {
+            "安全覆盖中·设定保留：故障锁存期间车端强制 L7 全红 2Hz 爆闪，以下灯效设定只保存、不生效。"
+        } else {
+            "安全覆盖中·设定保留：锁车期间车端为 L5b 冷蓝呼吸（亮度硬顶 ≤45），以下设定解锁后生效。"
+        }
+        Text(
+            text = overrideText,
+            color = palette.warn,
+            fontSize = 11.sp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, palette.warn)
+                .padding(8.dp)
+        )
+    }
+
+    // 批次 8：只读说明（三个可见驾驶模式 ≠ 八套灯效；覆盖层语义；持久化边界）
+    Text(
+        text = "三个驾驶模式（普通 / 漂移正常 / Forza）与下面八套灯效 0..7 是两个独立入口：\n" +
+            "模式决定推荐基灯，灯效可以自己选。锁车 = 冷蓝安静呼吸（亮度上限 45）；故障 = 全红 2Hz；\n" +
+            "低电 = 四角红闪；网络软刹是红色后排，它不是脚刹；v2.3.0 起 ARMED 时真踩刹车走整片大红、\n" +
+            "手刹是后排中下琥珀脉动（优先级低于转向灯）。切驾驶模式不会持久覆盖你保存的灯效。",
+        color = palette.textMuted,
+        fontSize = 10.sp
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        DrawerChip("应用推荐灯效", false, palette, onClick = onApplyRecommendedLighting)
+        DrawerChip("保存为默认灯效", false, palette, onClick = onSaveLightingAsDefault)
+    }
+
     // 1. 状态模拟 L0-L7 + 三区点阵实时预览（1×16 前灯、2×16 底盘、4×18 尾灯）
     Text("车端状态模拟 (L0–L7) · 三区点阵预览", color = palette.textMuted, fontSize = 11.sp)
     val simLabels = listOf("L0行驶", "L1侧滑", "L2倒车", "L3转向", "L4软刹", "L5锁车", "L6低电", "L7故障")
@@ -558,7 +604,9 @@ private fun MaintenanceDrawerTab(
     onCheckAppUpdate: () -> Unit,
     onInstallAppUpdate: () -> Unit,
     onCacheFirmware: () -> Unit,
-    onStartCachedFirmwareOta: () -> Unit
+    onStartCachedFirmwareOta: () -> Unit,
+    onOpenNetworkSettings: () -> Unit,
+    onUseCachedFirmware: () -> Unit
 ) {
     val telFresh = telemetry.connected && !telemetry.telemetryStale
     val unlocked = telFresh && (telemetry.safetyState == SafetyState.LOCKED || telemetry.safetyState == SafetyState.FAULT_LATCHED)
@@ -685,6 +733,11 @@ private fun MaintenanceDrawerTab(
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         DrawerChip("下载并安装 APK", hasNewApp, palette, onInstallAppUpdate)
         DrawerChip("缓存固件到本地", hasValidRemoteFw, palette, onCacheFirmware)
+    }
+    // 3.4b 车热点无外网时的两条可执行出路（v2.3.0）
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        DrawerChip("打开网络设置", false, palette, onOpenNetworkSettings)
+        DrawerChip("使用已缓存固件", cachedFirmware != null, palette, onUseCachedFirmware)
     }
     if (appUpdateProgressPct > 0) {
         LinearProgressIndicator(progress = { appUpdateProgressPct / 100f }, modifier = Modifier.fillMaxWidth())

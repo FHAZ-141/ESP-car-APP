@@ -18,6 +18,8 @@
 #include "car_protocol.h"
 #include "car_state.h"
 #include "car_config.h"
+#include "lighting_engine.h"
+#include "light_persist.h"
 
 #if defined(CAR_TEST_THREADS)
 #include <thread>
@@ -357,25 +359,159 @@ int main() {
   endSection();
 
   // =========================================================================
+  // 5b. Encoder stall guard: the old 6..25 RPM blind band must be closed, and
+  //     drive targets below the engage floor must never raise a stall fault.
+  // =========================================================================
+  section("Encoder stall guard: 15 RPM trips, ~4 / ~5.7 RPM below engage never trip");
+  {
+    const float zeroRpm4[4] = {0, 0, 0, 0};
+    // Mecanum straight drive: tgt[i] = throttle/1000 * MOTOR_MAX_RPM_NOM (407 RPM).
+    // thr = 37 -> 15.06 RPM (inside the old 6..25 RPM hole), thr = 10 -> 4.07 RPM
+    // (below MOTOR_COAST_RPM_THRESH), thr = 14 -> 5.70 RPM (above coast, below engage).
+    constexpr int16_t THR_15RPM = 37;
+    constexpr int16_t THR_4RPM = 10;
+    constexpr int16_t THR_57RPM = 14;
+
+    // ---- (a) |tgt| ~= 15 RPM with zero feedback must latch the stall guard ----
+    {
+      MotionSafetyEngine e;
+      arm(e, 1000, PROFILE_MECANUM, MODE_MECANUM_STD, 1);
+      uint16_t seq = 2;
+      uint32_t t = 1010;
+      e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                 THR_15RPM, 0, 0, 0), t);
+      auto c0 = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
+      CHECK_NEAR(c0.targetRpm[0], 15.06f, 0.6f); // really inside the old blind band
+      CHECK((e.getFaultMask() & FAULT_ENCODER_STALL) == 0);
+
+      bool stalled = false;
+      MotorCommand last{};
+      for (t = 1020; t <= 1900 && !stalled; t += 10) {
+        // Keep the control lease alive (UDP timeout is 200 ms) without resetting the
+        // stall accumulator: only |tgt| < engage clears it.
+        if (((t - 1010) % 100) == 0) {
+          e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                     THR_15RPM, 0, 0, 0), t);
+        }
+        last = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
+        if ((e.getFaultMask() & FAULT_ENCODER_STALL) != 0) stalled = true;
+      }
+      CHECK(stalled);
+      // The affected wheels are cut to COAST with the integrator cleared.
+      for (int i = 0; i < 4; i++) {
+        CHECK(last.pwmOut[i] == 0);
+        CHECK(last.bridgeMode[i] == BRIDGE_COAST);
+      }
+      // Non-latching by design: Q1 stays on, state stays ARMED, no auto-unlock involved.
+      CHECK(e.getQ1Cmd());
+      CHECK(e.getSafetyState() == STATE_ARMED);
+      CHECK((FAULT_LATCH_MASK & FAULT_ENCODER_STALL) == 0);
+    }
+
+    // ---- (b) |tgt| ~= 4 RPM (below coast floor): never report a stall ----
+    {
+      MotionSafetyEngine e;
+      arm(e, 1000, PROFILE_MECANUM, MODE_MECANUM_STD, 1);
+      uint16_t seq = 2;
+      uint32_t t = 1010;
+      bool first = true;
+      for (t = 1010; t <= 3000; t += 10) {
+        if (((t - 1010) % 100) == 0) {
+          e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                     THR_4RPM, 0, 0, 0), t);
+        }
+        auto c = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
+        if (first) {
+          CHECK_NEAR(c.targetRpm[0], 4.07f, 0.4f);
+          first = false;
+        }
+      }
+      CHECK((e.getFaultMask() & FAULT_ENCODER_STALL) == 0);
+      CHECK(e.getQ1Cmd());
+    }
+
+    // ---- (c) |tgt| ~= 5.7 RPM (below engage floor): timer must be cleared, no fault ----
+    {
+      MotionSafetyEngine e;
+      arm(e, 1000, PROFILE_MECANUM, MODE_MECANUM_STD, 1);
+      uint16_t seq = 2;
+      uint32_t t = 1010;
+      bool first = true;
+      for (t = 1010; t <= 3000; t += 10) {
+        if (((t - 1010) % 100) == 0) {
+          e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                     THR_57RPM, 0, 0, 0), t);
+        }
+        auto c = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
+        if (first) {
+          CHECK_NEAR(c.targetRpm[0], 5.70f, 0.4f);
+          first = false;
+        }
+      }
+      CHECK((e.getFaultMask() & FAULT_ENCODER_STALL) == 0);
+      CHECK(e.getQ1Cmd());
+    }
+
+    // ---- (d) Conditional integration: a long saturated (out = +pwmCap) run must not
+    //      wind the integrator up, so reversing the command reacts immediately instead
+    //      of staying saturated positive for many cycles. ----
+    {
+      MotionSafetyEngine e;
+      arm(e, 1000, PROFILE_MECANUM, MODE_MECANUM_STD, 1);
+      const float measFwd[4] = {200, 200, 200, 200};
+      uint16_t seq = 2;
+      uint32_t t = 1010;
+      MotorCommand c{};
+      for (t = 1010; t <= 2500; t += 10) { // 1.5 s of |tgt| = 407 vs meas = 200 RPM
+        if (((t - 1010) % 100) == 0) {
+          e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                     1000, 0, 0, 0), t);
+        }
+        c = e.stepControl(t, 0.01f, measFwd, 0, 0, 0, 11.8f, false);
+      }
+      CHECK(c.pwmOut[0] == 255); // saturated high for the whole window
+      CHECK((e.getFaultMask() & FAULT_ENCODER_STALL) == 0); // wheel is turning, not stalled
+
+      // Reverse command (tgt ~= -20 RPM) while the car is still rolling forward at 200 RPM.
+      e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                 -49, 0, 0, 0), t + 10);
+      auto cRev = e.stepControl(t + 10, 0.01f, measFwd, 0, 0, 0, 11.8f, false);
+      CHECK(cRev.targetRpm[0] < 0.0f);
+      CHECK(cRev.pwmOut[0] < 0); // no residual wind-up holding the drive positive
+    }
+  }
+  endSection();
+
+  // =========================================================================
   // 6. Rollover protection (armed + soft-brake), IMU-offline immunity
   // =========================================================================
   section("Rollover latch (incl. during soft-brake) and IMU-offline immunity");
   {
     {
+      // 翻车保护带 300ms 持续消抖（ROLLOVER_DEBOUNCE_MS）：单帧超限不得立刻锁存，
+      // 持续超过 55° 满 300ms 才置 FAULT_ROLLOVER 并拉低 Q1。
       MotionSafetyEngine e;
       arm(e, 100);
       e.stepControl(130, 0.01f, zeroRpm, 0, 0, 60.0f, 11.8f, false, true);
-      CHECK(e.getSafetyState() == STATE_FAULT_LATCHED);
+      CHECK(e.getSafetyState() != STATE_FAULT_LATCHED);          // 130ms：刚开始计时
+      CHECK((e.getFaultMask() & FAULT_ROLLOVER) == 0);
+      e.stepControl(380, 0.01f, zeroRpm, 0, 0, 60.0f, 11.8f, false, true);
+      CHECK(e.getSafetyState() != STATE_FAULT_LATCHED);          // 250ms：未满 300ms
+      e.stepControl(430, 0.01f, zeroRpm, 0, 0, 60.0f, 11.8f, false, true);
+      CHECK(e.getSafetyState() == STATE_FAULT_LATCHED);          // 300ms：锁存
       CHECK((e.getFaultMask() & FAULT_ROLLOVER) != 0);
       CHECK(!e.getQ1Cmd());
     }
     {
-      // Tilt while already in the 200..1500 ms jitter window must still latch.
+      // 软刹窗口内（UDP 抖动 200..1500ms）持续超限同样必须锁存。
       MotionSafetyEngine e;
       arm(e, 100);
       e.stepControl(300, 0.01f, zeroRpm, 0, 0, 0.0f, 11.8f, false, true);
       CHECK(e.getSafetyState() == STATE_SOFT_BRAKE);
       e.stepControl(320, 0.01f, zeroRpm, 0, 0, 60.0f, 11.8f, false, true);
+      e.stepControl(570, 0.01f, zeroRpm, 0, 0, 60.0f, 11.8f, false, true);
+      CHECK(e.getSafetyState() == STATE_SOFT_BRAKE);             // 250ms 仍未满 300ms
+      e.stepControl(620, 0.01f, zeroRpm, 0, 0, 60.0f, 11.8f, false, true);
       CHECK(e.getSafetyState() == STATE_FAULT_LATCHED);
       CHECK((e.getFaultMask() & FAULT_ROLLOVER) != 0);
     }
@@ -582,8 +718,9 @@ int main() {
       }
       CHECK_NEAR(imuOffA.getSlipEstDeg(), 0.0f, 0.0001f);
     }
-    // (f) 160 ms handbrake pulse, auto-release while the flag is still held,
-    //     and a fresh pulse only after the flag is released.
+    // (f) 连续手刹：按住期间后轮 BRIDGE_BRAKE + 前轮切断；超过
+    //     HANDBRAKE_MAX_HOLD_MS(5000ms) 热保护后四轮全切断且不得悄悄恢复动力，
+    //     必须松开手刹才允许重新驱动。旧版断言的 160ms 自动释放已随现行固件废弃。
     {
       MotionSafetyEngine e;
       arm(e, 100, PROFILE_DRIFT, MODE_DRIFT_NORMAL);
@@ -593,24 +730,46 @@ int main() {
       CHECK(c0.bridgeMode[2] == BRIDGE_BRAKE);
       CHECK(c0.bridgeMode[3] == BRIDGE_BRAKE);
       CHECK(c0.bridgeMode[0] != BRIDGE_BRAKE);
+      CHECK(c0.bridgeMode[1] != BRIDGE_BRAKE);
 
-      auto c160 = e.stepControl(280, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
-      CHECK(c160.bridgeMode[2] == BRIDGE_BRAKE); // 160 ms inclusive
+      // 持续按住到 3.6s（每 100ms 补包，避开 UDP 两级看门狗）
+      uint16_t hbSeq = 2;
+      MotorCommand cHold{};
+      for (uint32_t t = 220; t <= 3600; t += 100) {
+        e.onValidUdpPacket(makePkt(++hbSeq, FLAG_HANDBRAKE | FLAG_CTRL_LEASE, PROFILE_DRIFT,
+                                   MODE_DRIFT_NORMAL, 500, 0, 0, 0, 4), t);
+        cHold = e.stepControl(t, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
+      }
+      CHECK(cHold.bridgeMode[2] == BRIDGE_BRAKE); // 3.6s 仍在热保护窗口内
+      CHECK(cHold.bridgeMode[3] == BRIDGE_BRAKE);
 
-      auto c161 = e.stepControl(281, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
-      CHECK(c161.bridgeMode[2] != BRIDGE_BRAKE); // auto-released
+      // 超过 5000ms：热保护，后轮退 COAST，四轮目标转速全部为 0
+      e.onValidUdpPacket(makePkt(++hbSeq, FLAG_HANDBRAKE | FLAG_CTRL_LEASE, PROFILE_DRIFT,
+                                 MODE_DRIFT_NORMAL, 500, 0, 0, 0, 4), 5200);
+      auto cGuard = e.stepControl(5200, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
+      CHECK(cGuard.bridgeMode[2] != BRIDGE_BRAKE); // 热保护后不再动态制动
+      for (int i = 0; i < 4; i++) {
+        CHECK(cGuard.targetRpm[i] == 0.0f); // 四轮全切断，不悄悄恢复动力
+      }
 
-      // Flag still held but no re-arm until it is actually released.
-      auto cHold = e.stepControl(300, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
-      CHECK(cHold.bridgeMode[2] != BRIDGE_BRAKE);
+      // 仍按着手刹：不得自动恢复
+      e.onValidUdpPacket(makePkt(++hbSeq, FLAG_HANDBRAKE | FLAG_CTRL_LEASE, PROFILE_DRIFT,
+                                 MODE_DRIFT_NORMAL, 500, 0, 0, 0, 4), 5300);
+      auto cStill = e.stepControl(5300, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
+      for (int i = 0; i < 4; i++) {
+        CHECK(cStill.targetRpm[i] == 0.0f);
+      }
 
-      e.onValidUdpPacket(makePkt(3, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_NORMAL,
-                                 500, 0, 0, 0, 4), 310);
-      e.stepControl(320, 0.01f, fastRpm, 0, 0, 0, 11.8f, false); // clears handbrakeActive_
+      // 松开手刹后才恢复驱动
+      e.onValidUdpPacket(makePkt(++hbSeq, FLAG_CTRL_LEASE, PROFILE_DRIFT,
+                                 MODE_DRIFT_NORMAL, 500, 0, 0, 0, 4), 5400);
+      auto cReleased = e.stepControl(5400, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
+      CHECK(cReleased.targetRpm[0] > 0.0f);
 
-      e.onValidUdpPacket(makePkt(4, FLAG_HANDBRAKE | FLAG_CTRL_LEASE, PROFILE_DRIFT,
-                                 MODE_DRIFT_NORMAL, 500, 0, 0, 0, 4), 330);
-      auto cPulse2 = e.stepControl(340, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
+      // 重新按下：重新进入后轮动态制动
+      e.onValidUdpPacket(makePkt(++hbSeq, FLAG_HANDBRAKE | FLAG_CTRL_LEASE, PROFILE_DRIFT,
+                                 MODE_DRIFT_NORMAL, 500, 0, 0, 0, 4), 5500);
+      auto cPulse2 = e.stepControl(5500, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
       CHECK(cPulse2.bridgeMode[2] == BRIDGE_BRAKE);
     }
   }
@@ -773,6 +932,146 @@ int main() {
   }
   endSection();
 #endif
+
+  // =========================================================================
+  // 11. Lighting engine: safety overlays are mode-independent and never
+  //     write user settings (批次 5/9 的灯效断言)
+  // =========================================================================
+  section("Lighting: FAULT red 2Hz, LOCKED cap 45, L4b brake/handbrake");
+  {
+    LightRgb leds[LED_TOTAL_COUNT];
+
+    // (a) FAULT_LATCHED：无论用户选哪个 mode，首帧都是全红（L7 亮相位）
+    for (uint8_t mode = 0; mode < 8; mode++) {
+      lightingResetClock();
+      CarTelemetry tel{};
+      tel.safetyState = STATE_FAULT_LATCHED;
+      lightingComputeFrame(leds, tel, 0.02f, mode, 200, 0);
+      bool allRed = true;
+      for (int i = 0; i < LED_TOTAL_COUNT; i++) {
+        if (leds[i].r < 200 || leds[i].g != 0 || leds[i].b != 0) allRed = false;
+      }
+      CHECK(allRed);
+    }
+
+    // (b) 2 Hz 红闪：半个周期后进入暗红相位 (18,0,0)
+    lightingResetClock();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_FAULT_LATCHED;
+      for (int i = 0; i < 13; i++) lightingComputeFrame(leds, tel, 0.02f, 0, 200, 0);
+      CHECK(leds[0].r == 18 && leds[0].g == 0 && leds[0].b == 0);
+    }
+
+    // (c) LOCKED：有效亮度硬顶 <= 45，且是冷蓝呼吸而不是红色警灯
+    lightingResetClock();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      const uint8_t eff = lightingComputeFrame(leds, tel, 0.02f, 0, 255, 0);
+      CHECK(eff <= 45);
+      CHECK(leds[0].b >= leds[0].r); // 冷色：蓝分量不低于红分量
+    }
+
+    // (d) L4b 真踏板刹车：ARMED + brakeRaw>50 -> 后排整片大红
+    lightingResetClock();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      tel.brakeRaw = 500;
+      lightingComputeFrame(leds, tel, 0.02f, 0, 180, 0);
+      bool rearRed = true;
+      for (int i = 48; i < LED_TOTAL_COUNT; i++) {
+        if (leds[i].r < 210 || leds[i].g != 0 || leds[i].b != 0) rearRed = false;
+      }
+      CHECK(rearRed);
+    }
+
+    // (e) L4b 手刹：ARMED + handbrakeOn -> 后排出现琥珀（绿分量>0）且不是整片红
+    lightingResetClock();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      tel.handbrakeOn = true;
+      lightingComputeFrame(leds, tel, 0.02f, 0, 180, 0);
+      int amber = 0;
+      for (int i = 48; i < LED_TOTAL_COUNT; i++) {
+        if (leds[i].r > 60 && leds[i].g >= 30 && leds[i].b == 0) amber++;
+      }
+      CHECK(amber > 0);
+    }
+
+    // (f) 覆盖层只在 ARMED 生效：锁车时旧包里的 brakeRaw/handbrakeOn 不得点亮刹车灯
+    lightingResetClock();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      tel.brakeRaw = 900;
+      tel.handbrakeOn = true;
+      lightingComputeFrame(leds, tel, 0.02f, 0, 180, 0);
+      bool anyBrightRed = false;
+      for (int i = 48; i < LED_TOTAL_COUNT; i++) {
+        if (leds[i].r > 120 && leds[i].g == 0 && leds[i].b == 0) anyBrightRed = true;
+      }
+      CHECK(!anyBrightRed);
+    }
+  }
+  endSection();
+
+  // ---------------------------------------------------------------------------
+  section("set_light persist: session theme never reaches NVS, explicit persist does");
+  {
+    using namespace light_persist;
+
+    // 1) persist 缺省（老 App）仍然持久化；显式 false 才是会话主题
+    CHECK(lightPersistRequested(false, false));
+    CHECK(lightPersistRequested(false, true));
+    CHECK(!lightPersistRequested(true, false));
+    CHECK(lightPersistRequested(true, true));
+
+    // 2) 基线 = 用户保存的设定
+    SavedLight st;
+    st.saved = LightCfg{0, 180, 0x00D4FFu, 1, 5};
+    st.sessionActive = false;
+    const LightCfg baseline = st.saved;
+
+    // 3) 会话主题：live 变了，但落盘内容仍是基线
+    const LightCfg streetTheme{1, 255, 0x00C8FFu, 1, 5};
+    lightOnSession(st);
+    CHECK(st.sessionActive);
+    LightCfg toSave = lightCfgToSave(streetTheme, st);
+    CHECK(toSave.mode == baseline.mode);
+    CHECK(toSave.brightness == baseline.brightness);
+    CHECK(toSave.color == baseline.color);
+
+    // 4) 连续换两次会话主题（普通 -> Forza 推荐 2），保存内容依然是基线
+    const LightCfg forzaTheme{2, 200, 0xAA1200u, 2, 7};
+    lightOnSession(st);
+    toSave = lightCfgToSave(forzaTheme, st);
+    CHECK(toSave.mode == baseline.mode);
+    CHECK(toSave.pattern == baseline.pattern);
+    CHECK(toSave.speed == baseline.speed);
+
+    // 5) 用户显式「保存为默认」后才真正改变基线
+    lightOnPersist(st, forzaTheme);
+    CHECK(!st.sessionActive);
+    CHECK(st.saved.mode == forzaTheme.mode);
+    CHECK(st.saved.color == forzaTheme.color);
+    toSave = lightCfgToSave(forzaTheme, st);
+    CHECK(toSave.mode == forzaTheme.mode);
+
+    // 6) 重新 load 后回到"全部已持久化"，会话标志必须为 false
+    SavedLight reloaded;
+    reloaded.saved = forzaTheme;
+    reloaded.sessionActive = false;
+    CHECK(lightCfgToSave(forzaTheme, reloaded).brightness == forzaTheme.brightness);
+
+    // 7) 安全覆盖层与持久化完全解耦：LightCfg 里没有 fault/estop/turn 字段
+    const LightCfg* probe = &st.saved;
+    CHECK(probe->mode <= 7);
+    CHECK(probe->speed >= 1 && probe->speed <= 10);
+  }
+  endSection();
 
   // -------------------------------------------------------------------------
   std::cout << "\n============================================================\n";

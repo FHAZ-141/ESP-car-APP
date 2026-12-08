@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
@@ -102,7 +103,13 @@ class AppUpdateManager(private val context: Context) {
         private const val LARGE_MIRROR_CONNECT_SEC = 5L
         private const val LARGE_DIRECT_CONNECT_SEC = 10L
         private const val LARGE_FILE_READ_SEC = 150L
-        private const val CELLULAR_REQUEST_WAIT_MS = 3500L
+        // v2.3.0: 一次更新（拉清单 + 下载 APK/固件）共用同一段蜂窝租约：
+        // 1) 只在会话开始等一次 VALIDATED，等待上限放宽到 10s（真我等机型拉起蜂窝很慢）；
+        // 2) 会话内的每个候选 URL 复用同一个 Network，不再短开短关回调（旧的 3.5s + 每 URL 申请
+        //    会让镜像回退链在半途把蜂窝关掉，表现为「第一个源超时后全挂」）；
+        // 3) 会话由 TTL 与 Activity onDestroy 的 closeCellularSession() 收尾，绝不 bindProcessToNetwork。
+        private const val CELLULAR_REQUEST_WAIT_MS = 10000L
+        private const val CELLULAR_SESSION_TTL_MS = 120000L
     }
 
     /** 未绑定任何车端 Network 的默认外网客户端 */
@@ -203,14 +210,31 @@ class AppUpdateManager(private val context: Context) {
         return fallback
     }
 
+    // ---- 会话级蜂窝租约：整段更新共用同一条已验证可上网的蜂窝 ----
+    private val cellularLock = Any()
+    private var cellularSessionNetwork: Network? = null
+    private var cellularSessionRelease: (() -> Unit)? = null
+    private var cellularSessionLastUsedMs = 0L
+
+    /** 只认「蜂窝 + INTERNET + VALIDATED」：未验证连通性的蜂窝不能拿来拉清单/下大文件 */
+    private fun findValidatedCellularNetwork(): Network? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val networks = runCatching { cm.allNetworks }.getOrNull() ?: return null
+        return networks.firstOrNull { net ->
+            val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: return@firstOrNull false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+    }
+
     /**
-     * SoftAP 下主动拉起蜂窝通道（不调用 bindProcessToNetwork）：
-     * 先扫 allNetworks；若系统休眠了蜂窝（常见于真我等机型连无网 Wi-Fi 时），
-     * 通过 requestNetwork(TRANSPORT_CELLULAR) 临时激活蜂窝并在完成后释放回调。
+     * 申请一段「已验证可上网」的蜂窝网络（不调用 bindProcessToNetwork）：
+     * onAvailable 不算成功——必须等到 onCapabilitiesChanged 带 VALIDATED 才返回，否则半通不通的
+     * 蜂窝会让清单/大文件卡在超时。失败返回 null，由调用方回退默认客户端并给出可执行提示。
      */
-    private fun acquireCellularForSoftAp(): Pair<Network?, () -> Unit> {
-        val existing = findCellularInternetNetwork()
-        if (existing != null) return existing to {}
+    private fun acquireValidatedCellular(): Pair<Network?, () -> Unit> {
+        findValidatedCellularNetwork()?.let { return it to {} }
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return null to {}
         val req = NetworkRequest.Builder()
@@ -220,17 +244,18 @@ class AppUpdateManager(private val context: Context) {
         val ref = AtomicReference<Network?>(null)
         val latch = CountDownLatch(1)
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                ref.compareAndSet(null, network)
-                latch.countDown()
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    ref.compareAndSet(null, network)
+                    latch.countDown()
+                }
             }
 
             override fun onUnavailable() {
                 latch.countDown()
             }
         }
-        val requested = runCatching { cm.requestNetwork(req, cb) }.isSuccess
-        if (!requested) return null to {}
+        if (!runCatching { cm.requestNetwork(req, cb) }.isSuccess) return null to {}
         runCatching { latch.await(CELLULAR_REQUEST_WAIT_MS, TimeUnit.MILLISECONDS) }
         val acquired = ref.get()
         val release: () -> Unit = { runCatching { cm.unregisterNetworkCallback(cb) } }
@@ -239,6 +264,53 @@ class AppUpdateManager(private val context: Context) {
             return null to {}
         }
         return acquired to release
+    }
+
+    /** 取当前更新会话的蜂窝 Network：TTL 内复用同一段租约，过期才重建。 */
+    private fun ensureCellularSession(): Network? {
+        synchronized(cellularLock) {
+            val now = SystemClock.elapsedRealtime()
+            val cached = cellularSessionNetwork
+            if (cached != null && now - cellularSessionLastUsedMs < CELLULAR_SESSION_TTL_MS) {
+                cellularSessionLastUsedMs = now
+                return cached
+            }
+            releaseCellularSessionLocked()
+            val (net, release) = acquireValidatedCellular()
+            cellularSessionNetwork = net
+            cellularSessionRelease = release
+            cellularSessionLastUsedMs = now
+            return net
+        }
+    }
+
+    private fun touchCellularSession() {
+        synchronized(cellularLock) { cellularSessionLastUsedMs = SystemClock.elapsedRealtime() }
+    }
+
+    private fun releaseCellularSessionLocked() {
+        cellularSessionRelease?.let { release -> runCatching { release() } }
+        cellularSessionRelease = null
+        cellularSessionNetwork = null
+    }
+
+    /** 更新流程结束/失败或 Activity 销毁时立即归还蜂窝回调（TTL 只是兜底）。 */
+    fun closeCellularSession() {
+        synchronized(cellularLock) { releaseCellularSessionLocked() }
+    }
+
+    /** 「车热点无外网」失败提示里的动作：打开系统网络/移动数据设置。 */
+    fun openNetworkSettings(): Boolean {
+        val candidates = listOf(
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_DATA_USAGE_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(intent) }.isSuccess) return true
+        }
+        return false
     }
 
     private data class ClientLease(
@@ -252,7 +324,8 @@ class AppUpdateManager(private val context: Context) {
      * 精准选网与超时构造（严禁调用 bindProcessToNetwork）：
      * 1. 私网/局域网地址：直接用默认客户端；
      * 2. 已有 VALIDATED 的非 SoftAP Wi-Fi 或以太网：用默认客户端，绝不强绑蜂窝；
-     * 3. 活跃 Wi-Fi 是 SoftAP（192.168.4.x 或无 VALIDATED）：主动拉起并绑定蜂窝 socketFactory + Dns；
+     * 3. 活跃 Wi-Fi 是 SoftAP（192.168.4.x 或无 VALIDATED）：走「会话级蜂窝租约」——只在会话首次
+     *    等一次 VALIDATED（上限 10s），之后所有候选 URL 复用同一个 Network 的 socketFactory + Dns；
      * 4. 镜像源给短 connectTimeout 快速跳过，大文件（APK/bin）给 150s readTimeout。
      */
     private fun acquireClient(
@@ -292,7 +365,9 @@ class AppUpdateManager(private val context: Context) {
 
         val onSoftAp = cm != null && isOnSoftApOrUnvalidatedWifi()
         if (onSoftAp) {
-            val (cellNet, release) = acquireCellularForSoftAp()
+            // 会话级蜂窝租约：整段更新复用同一条「已验证可上网」的蜂窝，
+            // 候选 URL 之间只 touch 续期，不再每个源都 requestNetwork/unregister 短开短关。
+            val cellNet = ensureCellularSession()
             if (cellNet != null) {
                 val cellClient = builder
                     .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
@@ -302,7 +377,12 @@ class AppUpdateManager(private val context: Context) {
                             cellNet.getAllByName(hostname).toList()
                     })
                     .build()
-                return ClientLease(cellClient, usedCellular = true, onSoftAp = true, release = release)
+                return ClientLease(
+                    cellClient,
+                    usedCellular = true,
+                    onSoftAp = true,
+                    release = { touchCellularSession() }
+                )
             }
         }
         return ClientLease(builder.build(), usedCellular = false, onSoftAp = onSoftAp, release = {})
@@ -514,7 +594,17 @@ class AppUpdateManager(private val context: Context) {
         if (rawUrl.isBlank() || isPrivateOrLocalHost(rawUrl)) return err
         if (msg.contains("车热点无外网") || msg.contains("未检测到可用移动数据")) return err
         if (!usedCellular && isOnSoftApOrUnvalidatedWifi()) {
-            return IllegalStateException("$msg（车热点无外网，请开流量或换 Wi-Fi）", err)
+            // 车热点无外网：给三条可执行动作（重试 / 开移动数据或换 Wi-Fi / 用已缓存固件）
+            val cached = loadCachedFirmware()
+            val cacheHint = if (cached != null) {
+                "或直接用已缓存固件（v${cached.fwVersion}，无需外网）"
+            } else {
+                "或用已缓存固件（当前未缓存，需先联网缓存一次）"
+            }
+            return IllegalStateException(
+                "$msg（车热点无外网：请开移动数据或改连家用 Wi-Fi 后重试；$cacheHint）",
+                err
+            )
         }
         if (!usedCellular && findCellularInternetNetwork() == null && !hasInternetConnection()) {
             return IllegalStateException("$msg（未检测到可用外网或移动数据，请检查网络）", err)

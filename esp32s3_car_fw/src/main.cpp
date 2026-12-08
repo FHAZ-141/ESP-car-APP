@@ -87,6 +87,9 @@ void taskControlCore1(void* pv) {
     gTel.yawEstDeg     = yawEst;
     gTel.slipEstDeg    = snap.slipEstDeg;
     gTel.faultMask     = snap.faultMask;
+    // v2.3.0 (批次 7): 灯效 L4b 的真刹车 / 手刹输入（只读镜像，不改 UDP 布局）
+    gTel.brakeRaw      = snap.brakeRaw;
+    gTel.handbrakeOn   = snap.handbrakeOn;
     gTel.tiltDeg = tiltDeg;
     gTel.imuOk         = imuOk;
     gTel.inaOk         = inaOk;

@@ -619,18 +619,22 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
     }
 
     // Per-wheel encoder stall / missing-feedback protection:
-    // If |tgt| >= ENCODER_FAULT_TGT_RPM while |meas| <= ENCODER_FAULT_MEAS_RPM for >= ENCODER_FAULT_TIMEOUT_MS,
-    // cut that wheel to BRIDGE_COAST and clear integrator instead of blindly ramping PWM.
-    if (!softDecelActive && fabsf(tgt[i]) >= ENCODER_FAULT_TGT_RPM && fabsf(measRpm[i]) <= ENCODER_FAULT_MEAS_RPM) {
+    // Armed as soon as the wheel is *commanded* at or above the closed-loop engage floor
+    // (ENCODER_FAULT_TGT_RPM == MOTOR_STICTION_RPM_ENGAGE = 6 RPM) while feedback is ~0.
+    // Only |tgt| < engage cancels the timer, which closes the old 6..25 RPM blind band;
+    // recovering feedback (> ENCODER_FAULT_MEAS_RPM) also clears it.
+    const bool encArm = !softDecelActive && fabsf(tgt[i]) >= ENCODER_FAULT_TGT_RPM &&
+                        fabsf(measRpm[i]) <= ENCODER_FAULT_MEAS_RPM;
+    if (encArm) {
       encZeroMs_[i] += dtMs;
       if (encZeroMs_[i] >= ENCODER_FAULT_TIMEOUT_MS) {
         encFaultLatched_[i] = true;
       }
     } else if (fabsf(measRpm[i]) > ENCODER_FAULT_MEAS_RPM) {
-      encZeroMs_[i] = 0;
+      encZeroMs_[i] = 0; // feedback reappeared: wheel is turning, not stalled
       encFaultLatched_[i] = false;
-    } else {
-      encZeroMs_[i] = 0;
+    } else if (fabsf(tgt[i]) < ENCODER_FAULT_TGT_RPM) {
+      encZeroMs_[i] = 0; // below engage floor: no drive demand, reset only here
     }
     if (encFaultLatched_[i]) {
       anyEncFault = true;
@@ -643,11 +647,21 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
     }
 
     const float err = tgt[i] - measRpm[i];
-    pidInteg_[i] = clampf(pidInteg_[i] + err * dtSec, -180.0f, 180.0f);
     const float dErr = (dtSec > 0.001f) ? (err - pidPrevErr_[i]) / dtSec : 0.0f;
     pidPrevErr_[i] = err;
     const float ff = (tgt[i] / MOTOR_MAX_RPM_NOM) * 235.0f;
     const float effKi = (fabsf(tgt[i]) < 60.0f) ? (params_.pidKi * MOTOR_LOW_SPEED_KI_SCALE) : params_.pidKi;
+    const float pwmCap = softDecelActive ? 140.0f : 255.0f; // Bound decel current
+
+    // Conditional integration (anti-windup): accumulate only while doing so does not push
+    // the output further into saturation in the direction of the current error. The ±180
+    // hard clamp on the integrator is preserved. Gains are untouched.
+    const float integCandidate = clampf(pidInteg_[i] + err * dtSec, -180.0f, 180.0f);
+    const float outCandidate =
+        ff + params_.pidKp * err + effKi * integCandidate + params_.pidKd * dErr;
+    const bool windUp = (outCandidate >= pwmCap && err > 0.0f) ||
+                        (outCandidate <= -pwmCap && err < 0.0f);
+    if (!windUp) pidInteg_[i] = integCandidate;
     float out = ff + params_.pidKp * err + effKi * pidInteg_[i] + params_.pidKd * dErr;
 
     // Low-speed stiction breakaway ramp: when |tgt| >= MOTOR_STICTION_RPM_ENGAGE and wheel hasn't
@@ -665,7 +679,6 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       stictionRampMs_[i] = 0;
     }
 
-    const float pwmCap = softDecelActive ? 140.0f : 255.0f; // Bound decel current
     cmd.pwmOut[i] = static_cast<int16_t>(clampf(out, -pwmCap, pwmCap));
     cmd.bridgeMode[i] = BRIDGE_DRIVE;
   }
@@ -697,6 +710,10 @@ MotionSafetyEngine::Snapshot MotionSafetyEngine::snapshot(uint32_t nowMs) const 
   s.torqueBiasFrontPct = torqueBiasFrontPct_;
   s.slipEstDeg = slipEstDeg_;
   s.tempSensorPresent = tempSensorPresent_;
+  // v2.3.0 (批次 7): 把已解析的踏板/手刹字段镜像给灯效；链路失联时归零，
+  // 免得旧包的 brake 值在灯上一直"踩着刹车"。
+  s.brakeRaw = hasPkt_ ? lastPkt_.brake : 0u;
+  s.handbrakeOn = hasPkt_ && ((lastPkt_.flags & FLAG_HANDBRAKE) != 0);
   return s;
 }
 

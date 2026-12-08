@@ -13,6 +13,8 @@ import androidx.lifecycle.lifecycleScope
 import com.esp32s3.car.input.GamepadController
 import com.esp32s3.car.protocol.*
 import com.esp32s3.car.ui.CockpitRootScreen
+import com.esp32s3.car.ui.UnlockGate
+import com.esp32s3.car.ui.computeUnlockGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,6 +31,20 @@ class MainActivity : ComponentActivity() {
         private const val UNLOCK_VERIFY_DELAY_MS = 350L
         private const val FAULT_UNLOCK_LONG_PRESS_MS = 1500L
         private val ZERO_AXES = intArrayOf(0, 0, 0, 0)
+
+        /**
+         * 切驾驶模式时是否按模式下发「会话级」推荐灯效（`set_light` + `persist = false`）。
+         *
+         * 必须同时满足 v2.3.0 固件（`FW_VERSION_CODE >= 230`，批次 9 起识别 `persist`）。
+         * 老固件（v2.2.x）会忽略该字段、把 `set_light` 当用户设定写进 `car_ui` NVS，
+         * 切一次模式就把用户保存的灯效覆盖了——所以这里按车端回读的 `fwCode` 做门控，
+         * 只有新版固件才真正下发会话主题。
+         *
+         * 与它无关的「应用推荐灯效 / 保存为默认灯效」两个按钮走 `persist = true`，
+         * 属于用户显式动作，永远可用（老固件就是普通持久化，行为正确）。
+         */
+        private const val SESSION_LIGHT_THEME_ENABLED = true
+        private const val SESSION_LIGHT_THEME_MIN_FW_CODE = 230
     }
 
     private lateinit var network: CarNetworkClient
@@ -45,7 +61,19 @@ class MainActivity : ComponentActivity() {
     @Volatile private var tsmGain = 45
     @Volatile private var unlockPulseFrames = 0
     @Volatile private var userLockPulseFrames = 0
-    @Volatile private var estopActive = false
+
+    /**
+     * 本地紧急停止锁存（UI 层）：点一次紧急停止即置位，只有「车端遥测新鲜且回读 ARMED」才清除。
+     * 它与发帧抑制 [suppressEstopTx] 分开，避免「为了发解锁上升沿先清锁存」把锁存本身弄丢。
+     */
+    @Volatile private var estopLatch = false
+
+    /**
+     * 发帧抑制：解锁上升沿期间暂停发送 FLAG_ESTOP，让车端能完成 estop → unlock 的切换。
+     * 它不是解除锁存——锁存仍由 [estopLatch] 保持；任何未确认成功的路径（失败/超时/中途松手）
+     * 都必须把它复位为 false，恢复发 ESTOP。
+     */
+    @Volatile private var suppressEstopTx = false
     @Volatile private var macroId = 0
     @Volatile private var macroSeq = 0
     @Volatile private var touchAxes = IntArray(4)
@@ -74,7 +102,7 @@ class MainActivity : ComponentActivity() {
     private val uiHasControlLeaseState = mutableStateOf(true)
     private val uiLeasePauseWarningState = mutableStateOf(false)
     private val uiInputsCenteredState = mutableStateOf(true)
-    private val uiEstopActiveState = mutableStateOf(false)
+    private val uiEstopLatchState = mutableStateOf(false)
     private val uiUnlockFeedbackState = mutableStateOf<String?>(null)
 
     // Car Firmware OTA states
@@ -130,12 +158,14 @@ class MainActivity : ComponentActivity() {
                 uiPivotState.intValue = pivotCenter
             },
             onModeCycle = {
-                // 切模式只切驾驶模式，不改灯效、不自动 sendLight（保持车端已保存的用户灯效与亮度）
+                // 切模式只切驾驶模式；会话主题由 applySessionLightingFor 统一处理，
+                // 它受 SESSION_LIGHT_THEME_ENABLED 保护，现役固件下不发任何灯效指令。
                 val list = DriveModePreset.VISIBLE_MODES
                 val idx = list.indexOf(activeMode)
                 val next = list[if (idx < 0) 0 else (idx + 1) % list.size]
                 activeMode = next
                 uiModeState.value = next
+                applySessionLightingFor(next)
             },
             onTurnSelect = { t ->
                 // 使用当前真实用户亮度与自定义灯效参数，不再写死 180
@@ -203,7 +233,8 @@ class MainActivity : ComponentActivity() {
                 if (hasControlLease) flags = flags or CarProtocolConfig.FLAG_CTRL_LEASE
                 if (activeMode.headless) flags = flags or CarProtocolConfig.FLAG_HEADLESS
                 if (sendHb) flags = flags or CarProtocolConfig.FLAG_HANDBRAKE
-                if (estopActive) flags = flags or CarProtocolConfig.FLAG_ESTOP
+                // ESTOP 锁存与发帧抑制分开：只有「锁存中且未抑制」才带 FLAG_ESTOP
+                if (estopLatch && !suppressEstopTx) flags = flags or CarProtocolConfig.FLAG_ESTOP
                 if (inUserLockPulse) {
                     flags = flags or CarProtocolConfig.FLAG_USER_LOCK
                     userLockPulseFrames--
@@ -254,8 +285,19 @@ class MainActivity : ComponentActivity() {
                 uiMatrixRowsState.value = cfg.matrixRows
             }
 
+            // 解锁门闩单一入口：界面与手柄都只消费这个结论，不再各自复制一份判断
+            val unlockGate = remember(tel, uiEstopLatchState.value) {
+                computeUnlockGate(tel, uiEstopLatchState.value)
+            }
+
+            // 只有车端回读 ARMED（且遥测新鲜）才清本地 ESTOP 锁存；绝不因本地点击或超时清锁存
             LaunchedEffect(tel.connected, tel.telemetryStale, tel.safetyState) {
                 if (tel.connected && !tel.telemetryStale && tel.safetyState == SafetyState.ARMED) {
+                    if (estopLatch) {
+                        estopLatch = false
+                        uiEstopLatchState.value = false
+                    }
+                    suppressEstopTx = false
                     uiUnlockFeedbackState.value = null
                 }
             }
@@ -283,16 +325,22 @@ class MainActivity : ComponentActivity() {
                 hasControlLease = uiHasControlLeaseState.value,
                 leasePauseWarning = uiLeasePauseWarningState.value,
                 inputsCentered = uiInputsCenteredState.value,
-                estopActive = uiEstopActiveState.value,
+                estopActive = uiEstopLatchState.value,
+                unlockGate = unlockGate,
                 unlockFeedback = uiUnlockFeedbackState.value,
                 onUnlockHint = { msg -> uiUnlockFeedbackState.value = msg },
                 onReconnect = { network.manualReconnectWebSocket() },
                 onForceTakeover = { network.forceTakeoverWebSocket() },
                 onSelectMode = {
-                    // 切驾驶模式只切模式，不写入 defaultLightMode，不自动 sendLight
+                    // 批次 8：切模式只切驾驶模式，绝不持久覆盖用户灯效。
+                    // applySessionLightingFor 受 SESSION_LIGHT_THEME_ENABLED 保护，
+                    // 现役固件下它是空操作（不发 set_light、不写 NVS）。
                     uiModeState.value = it
                     activeMode = it
+                    applySessionLightingFor(it)
                 },
+                onApplyRecommendedLighting = { applyRecommendedLighting() },
+                onSaveLightingAsDefault = { saveLightingAsDefault() },
                 onSelectGear = { uiGearState.intValue = it; gear = it },
                 onSelectPivot = { uiPivotState.intValue = it; pivotCenter = it },
                 onSelectTurn = {
@@ -310,8 +358,11 @@ class MainActivity : ComponentActivity() {
                 onUserLock = { requestUserLock() },
                 onEstop = {
                     cancelGamepadLongPress(cancelledByRelease = false)
-                    estopActive = true
-                    uiEstopActiveState.value = true
+                    // 本地立即锁存，并且立刻恢复发 FLAG_ESTOP（发帧抑制必须为 false）
+                    estopLatch = true
+                    suppressEstopTx = false
+                    uiEstopLatchState.value = true
+                    uiUnlockFeedbackState.value = "已发送紧急停止：需长按解锁 1.5s 才能恢复行驶"
                 },
                 onHornShort = { network.sendBuzzer(CarProtocolConfig.HORN_SHORT_FREQ, CarProtocolConfig.HORN_SHORT_MS) },
                 onHornLong = { network.sendBuzzer(CarProtocolConfig.HORN_SHORT_FREQ, CarProtocolConfig.HORN_LONG_MS) },
@@ -369,6 +420,8 @@ class MainActivity : ComponentActivity() {
                 onInstallAppUpdate = { downloadAndInstallAppUpdateAsync() },
                 onCacheFirmware = { downloadFirmwareToCacheAsync() },
                 onStartCachedFirmwareOta = { startCachedFirmwareOta() },
+                onOpenNetworkSettings = { openNetworkSettingsForUpdate() },
+                onUseCachedFirmware = { useCachedFirmwareFromDrawer() },
                 onTouchAxes = { th, br, st, sf, hb ->
                     touchAxes = intArrayOf(th, br, st, sf)
                     touchHandbrake = hb
@@ -443,9 +496,88 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** v2.3.0: 「车热点无外网」失败时的动作——跳到系统网络/移动数据设置 */
+    private fun openNetworkSettingsForUpdate() {
+        val ok = runCatching { appUpdater.openNetworkSettings() }.getOrDefault(false)
+        appUpdateStatusState.value = if (ok) {
+            "已打开系统网络设置：开启移动数据，或改连有外网的家用 Wi-Fi 后重试"
+        } else {
+            "无法打开系统网络设置，请手动进入「设置 → WLAN / 移动网络」开启外网后重试"
+        }
+    }
+
+    /** v2.3.0: 抽屉里「使用已缓存固件」——先刷新缓存元数据，再给出可直接刷写的提示 */
+    private fun useCachedFirmwareFromDrawer() {
+        val cached = runCatching { appUpdater.loadCachedFirmware() }.getOrNull()
+        cachedFirmwareState.value = cached
+        otaStatusState.value = if (cached != null) {
+            "已找到缓存固件 v${cached.fwVersion}（${cached.fwSize / 1024} KB），无需外网即可刷写；请使用抽屉里的「刷写缓存固件」"
+        } else {
+            "本地暂无已缓存固件：需先在能上外网时点一次「缓存固件到本地」"
+        }
+    }
+
+    /**
+     * 批次 8：会话级推荐灯效。切驾驶模式时按模式下发 `defaultLightMode`，
+     * 但必须带 `persist = false`（只改车端 RAM 会话主题、不写 `car_ui`），
+     * 重启后回到车端 NVS 里已保存的灯效。
+     *
+     * 受 [SESSION_LIGHT_THEME_ENABLED] 保护：现役固件（批次 9 之前）不认识 `persist`
+     * 字段、会把它当用户设定写盘，所以开关关闭时这里什么都不发，
+     * 保持"切模式不动灯效"的现行安全行为。
+     */
+    private fun applySessionLightingFor(preset: DriveModePreset) {
+        if (!SESSION_LIGHT_THEME_ENABLED) return
+        // 老固件忽略 persist 会写 NVS，必须按车端回读的版本门控
+        if (network.telemetry.value.fwCode < SESSION_LIGHT_THEME_MIN_FW_CODE) return
+        network.sendLight(
+            mode = preset.defaultLightMode,
+            bright = uiBrightState.intValue,
+            turn = uiTurnState.intValue,
+            colorHex = uiCustomColorState.value,
+            pattern = uiCustomPatternState.intValue,
+            speed = uiCustomSpeedState.intValue,
+            persist = false
+        )
+        uiLightModeState.intValue = preset.defaultLightMode
+    }
+
+    /**
+     * 显式「应用推荐灯效」：只换 mode（街车→0、漂移正常→1、Forza→2），
+     * 保留用户当前亮度 / turn / 自定义参数，并 `persist = true` 写入车端 `car_ui`。
+     */
+    private fun applyRecommendedLighting() {
+        val preset = activeMode
+        network.sendLight(
+            mode = preset.defaultLightMode,
+            bright = uiBrightState.intValue,
+            turn = uiTurnState.intValue,
+            colorHex = uiCustomColorState.value,
+            pattern = uiCustomPatternState.intValue,
+            speed = uiCustomSpeedState.intValue,
+            persist = true
+        )
+        uiLightModeState.intValue = preset.defaultLightMode
+        uiUnlockFeedbackState.value =
+            "已应用推荐灯效：${preset.displayName} → 灯效 ${preset.defaultLightMode}（亮度 ${uiBrightState.intValue} 保留，已写入车端）"
+    }
+
+    /** 显式「保存为默认灯效」：把灯效页当前全部参数以 `persist = true` 写进 `car_ui` NVS */
+    private fun saveLightingAsDefault() {
+        network.sendLight(
+            mode = uiLightModeState.intValue,
+            bright = uiBrightState.intValue,
+            turn = uiTurnState.intValue,
+            colorHex = uiCustomColorState.value,
+            pattern = uiCustomPatternState.intValue,
+            speed = uiCustomSpeedState.intValue,
+            persist = true
+        )
+        uiUnlockFeedbackState.value = "已保存为默认灯效：重启后仍会恢复"
+    }
+
     /** 优先从 filesDir/ota_cache/ 刷写已校验缓存固件（保留锁车门禁与 req_ota 一次性令牌） */
-    private fun startCachedFirmwareOta() {
-        val cached = cachedFirmwareState.value ?: appUpdater.loadCachedFirmware().also { cachedFirmwareState.value = it }
+    private fun startCachedFirmwareOta() {        val cached = cachedFirmwareState.value ?: appUpdater.loadCachedFirmware().also { cachedFirmwareState.value = it }
         if (cached == null) {
             otaStatusState.value = "本地暂无已缓存固件，请先在外网点击「缓存固件到本地」"
             return
@@ -657,51 +789,56 @@ class MainActivity : ComponentActivity() {
         window.attributes = attrs
     }
 
-    /** 当前是否处于故障锁存或 ESTOP 态（此时禁止单击解锁，必须长按 1.5s 确认） */
-    private fun isFaultOrEstopLocked(): Boolean {
-        val tel = network.telemetry.value
-        val telFresh = tel.connected && !tel.telemetryStale
-        return estopActive ||
-            (telFresh && (tel.safetyState == SafetyState.FAULT_LATCHED || (tel.faultMask and 0x0001) != 0))
-    }
+    /**
+     * 解锁门闩：本 Activity 内唯一判断入口（实现见 ui/UnlockGate.kt 的 computeUnlockGate）。
+     * SHORT 短按即执行 / LONG_PRESS 必须长按 1.5s / WAIT_TELEMETRY 只提示等待、绝不发解锁请求。
+     */
+    private fun unlockGate(): UnlockGate = computeUnlockGate(network.telemetry.value, estopLatch)
 
-    /** 手柄 B 键：ARMED/SOFT_BRAKE 短按锁车，LOCKED 短按解锁，FAULT/ESTOP 需长按 1.5s 解锁 */
+    /** 手柄 B 键：短按锁车↔解锁切换，故障或本地 ESTOP 锁存时长按 1.5s，遥测过期时只提示等待 */
     private fun handleGamepadLockToggleDown() {
-        val tel = network.telemetry.value
-        val telFresh = tel.connected && !tel.telemetryStale
-        if (!telFresh) {
+        when (unlockGate()) {
+            UnlockGate.WAIT_TELEMETRY -> {
+                uiUnlockFeedbackState.value = "等待实时遥测：暂不解锁，请确认车端在线后重试"
+                return
+            }
+
+            UnlockGate.LONG_PRESS -> {
+                startGamepadFaultUnlockLongPress(keyLabel = "B")
+                return
+            }
+
+            UnlockGate.SHORT -> Unit
+        }
+        val state = network.telemetry.value.safetyState
+        if (state == SafetyState.ARMED || state == SafetyState.SOFT_BRAKE) {
+            requestUserLock()
+        } else {
             requestUnlock(fromGamepad = true)
-            return
-        }
-        if (isFaultOrEstopLocked()) {
-            startGamepadFaultUnlockLongPress(keyLabel = "B")
-            return
-        }
-        when (tel.safetyState) {
-            SafetyState.ARMED, SafetyState.SOFT_BRAKE -> requestUserLock()
-            SafetyState.LOCKED -> requestUnlock(fromGamepad = true)
-            SafetyState.FAULT_LATCHED -> startGamepadFaultUnlockLongPress(keyLabel = "B")
         }
     }
 
-    /** 手柄 Y 键：LOCKED 短按解锁，FAULT/ESTOP 同样必须长按 1.5s，禁止单击恢复行驶 */
+    /** 手柄 Y 键：只在可短按解锁时（车端 LOCKED）解锁；故障/ESTOP 仍必须长按 1.5s，禁止单击恢复行驶 */
     private fun handleGamepadUnlockKeyDown() {
-        val tel = network.telemetry.value
-        val telFresh = tel.connected && !tel.telemetryStale
-        if (!telFresh) {
-            requestUnlock(fromGamepad = true)
-            return
+        when (unlockGate()) {
+            UnlockGate.WAIT_TELEMETRY -> {
+                uiUnlockFeedbackState.value = "等待实时遥测：暂不解锁，请确认车端在线后重试"
+                return
+            }
+
+            UnlockGate.LONG_PRESS -> {
+                startGamepadFaultUnlockLongPress(keyLabel = "Y")
+                return
+            }
+
+            UnlockGate.SHORT -> Unit
         }
-        if (isFaultOrEstopLocked()) {
-            startGamepadFaultUnlockLongPress(keyLabel = "Y")
-            return
-        }
-        if (tel.safetyState == SafetyState.LOCKED) {
+        if (network.telemetry.value.safetyState == SafetyState.LOCKED) {
             requestUnlock(fromGamepad = true)
         }
     }
 
-    /** 纯 UI 计时长按确认：计时期间不发 FLAG_UNLOCK_REQ/FLAG_USER_LOCK，也不清 estopActive */
+    /** 纯 UI 计时长按确认：计时期间不发 FLAG_UNLOCK_REQ/FLAG_USER_LOCK，也不清 ESTOP 锁存 */
     private fun startGamepadFaultUnlockLongPress(keyLabel: String) {
         if (gamepadLongPressJob?.isActive == true) return
         uiUnlockFeedbackState.value = "故障/ESTOP 后需长按手柄 $keyLabel 键 1.5s 确认解锁..."
@@ -716,12 +853,14 @@ class MainActivity : ComponentActivity() {
         val wasRunning = gamepadLongPressJob?.isActive == true
         gamepadLongPressJob?.cancel()
         gamepadLongPressJob = null
+        // 中途松手/取消：不得留下发帧抑制。ESTOP 锁存仍在时必须继续发 FLAG_ESTOP
+        suppressEstopTx = false
         if (wasRunning && cancelledByRelease) {
             uiUnlockFeedbackState.value = "已取消：故障/ESTOP 后需长按 1.5s 才能解锁"
         }
     }
 
-    /** 用户主动安静锁车（座舱「锁车」按钮与手柄 B 键共用）：仅发 FLAG_USER_LOCK，不置 FLAG_ESTOP / estopActive */
+    /** 用户主动安静锁车（座舱「锁车」按钮与手柄 B 键共用）：仅发 FLAG_USER_LOCK，不置 FLAG_ESTOP / ESTOP 锁存 */
     private fun requestUserLock() {
         cancelGamepadLongPress(cancelledByRelease = false)
         touchAxes = IntArray(4)
@@ -736,13 +875,18 @@ class MainActivity : ComponentActivity() {
 
     /**
      * P0-1 显式解锁流程（单次触发，绝不自动连点重试）：
+     * 0) 先过统一门闩 unlockGate()：遥测过期且无 ESTOP 锁存时只提示等待，绝不发 FLAG_UNLOCK_REQ；
      * 1) 检查 WS 连接与前台状态；
      * 2) 若物理手柄在线且摇杆/扳机未回中，拦截解锁并明确提示“请松开摇杆/扳机后再解锁”，防止上升沿被车端 prevUnlockBit_ 吃掉；
-     * 3) 强制清零 touchAxes 与手刹，发送 5 帧全 0 轴的 FLAG_UNLOCK_REQ 脉冲；
-     * 4) 一次性延迟校验遥测是否切入 ARMED，未生效则显示明确中文原因。
+     * 3) 强制清零 touchAxes 与手刹，抑制 FLAG_ESTOP 发帧但保留锁存，发送 5 帧全 0 轴的 FLAG_UNLOCK_REQ 脉冲；
+     * 4) 一次性延迟校验遥测是否切入 ARMED：成功才清锁存，失败立刻恢复发 ESTOP 并显示明确中文原因。
      */
     private fun requestUnlock(fromGamepad: Boolean) {
         val tel = network.telemetry.value
+        if (unlockGate() == UnlockGate.WAIT_TELEMETRY) {
+            uiUnlockFeedbackState.value = "等待实时遥测：暂不解锁，请确认车端在线后重试"
+            return
+        }
         if (!tel.connected) {
             uiUnlockFeedbackState.value = if (tel.lastAuthError == "SESSION_BUSY") {
                 "解锁失败：会话被其他端占用，请确认车端锁车后点击「强制接管」"
@@ -777,9 +921,9 @@ class MainActivity : ComponentActivity() {
         // 解锁前强制清零触控输入与手刹
         touchAxes = IntArray(4)
         touchHandbrake = false
-        estopActive = false
-        uiEstopActiveState.value = false
         userLockPulseFrames = 0
+        // 只抑制 ESTOP 发帧，不清锁存：锁存必须等车端回读 ARMED 才清
+        suppressEstopTx = true
         unlockPulseFrames = UNLOCK_PULSE_FRAME_COUNT
         uiUnlockFeedbackState.value = if (fromGamepad) "正在通过手柄解锁..." else "正在发送解锁脉冲..."
 
@@ -788,9 +932,17 @@ class MainActivity : ComponentActivity() {
             delay(UNLOCK_VERIFY_DELAY_MS)
             val latest = network.telemetry.value
             if (latest.connected && !latest.telemetryStale && latest.safetyState == SafetyState.ARMED) {
+                // 车端确认已解锁行驶：这才是唯一允许清锁存的地方
+                suppressEstopTx = false
+                if (estopLatch) {
+                    estopLatch = false
+                    uiEstopLatchState.value = false
+                }
                 uiUnlockFeedbackState.value = null
                 return@launch
             }
+            // 解锁未生效（含超时）：立刻恢复发 ESTOP，锁存仍在，仍需长按确认后才能重试
+            suppressEstopTx = false
             val reason = when {
                 !latest.connected || latest.telemetryStale -> "连接已断开或遥测过期"
                 !hasControlLease -> "控制租约已失效"
@@ -845,6 +997,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         unlockCheckJob?.cancel()
         gamepadLongPressJob?.cancel()
+        // v2.3.0: 归还会话级蜂窝租约，避免回调/网络引用泄漏（TTL 只是兜底）
+        runCatching { appUpdater.closeCellularSession() }
         network.close()
         super.onDestroy()
     }

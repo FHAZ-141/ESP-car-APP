@@ -1,14 +1,16 @@
 #pragma once
 #include <stdint.h>
 
-// Single source of truth for the firmware version. platformio.ini passes the
-// identical pair as -DFW_VERSION_STR=\"1.6.0\" / -DFW_VERSION_CODE=160, so these
-// fallbacks are only used by host builds and must be bumped together.
+// Single source of truth for the firmware version (platformio.ini does not
+// override these; host builds see the same values). Keep STR and CODE in sync
+// when releasing: v2.3.0 adds set_light.persist (session theme), L4b real
+// brake/handbrake lighting, MCPWM buzzer and the dome/comet/night-flame redraw.
+// The Android app gates session-theme sending on FW_VERSION_CODE >= 230.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "2.2.4"
+#define FW_VERSION_STR "2.3.0"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 215U
+#define FW_VERSION_CODE 230U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
@@ -105,9 +107,14 @@ constexpr float    MOTOR_STICTION_MEAS_THRESH   = 8.0f;   // [待实车标定] |
 constexpr float    MOTOR_STICTION_PWM_MIN       = 42.0f;  // [待实车标定] 破静摩擦最小驱动 PWM (约 16.5%)
 constexpr uint32_t MOTOR_STICTION_RAMP_MS       = 75;     // [待实车标定] 破静摩擦软斜坡时长 (50-100ms 防阶跃猛冲)
 constexpr float    MOTOR_LOW_SPEED_KI_SCALE     = 1.35f;  // [待实车标定] 低速段(|tgt|<60 RPM)有效 Ki 倍率（受 pidInteg_ ±180 限幅保护）
-constexpr float    ENCODER_FAULT_TGT_RPM        = 25.0f;  // [待实车标定] 触发编码器失步检测的最小目标转速
+// 失步检测的武装门槛必须与破静摩擦的闭环门槛对齐（都取 MOTOR_STICTION_RPM_ENGAGE = 6 RPM）。
+// 旧值 25 RPM 会在 约 6..25 RPM 之间留下空洞：tgt 落在这一档时既不清计时也不计时，
+// 轮子卡住时看不到失步，只能一直顶着 PWM。现在 6 RPM 起就纳入监测。
+constexpr float    ENCODER_FAULT_TGT_RPM        = MOTOR_STICTION_RPM_ENGAGE; // [待实车标定] 触发编码器失步检测的最小目标转速（与闭环门槛对齐，堵 6..25 RPM 空洞）
 constexpr float    ENCODER_FAULT_MEAS_RPM       = 2.0f;   // [待实车标定] 编码器零反馈判定阈值
-constexpr uint32_t ENCODER_FAULT_TIMEOUT_MS     = 400;    // [待实车标定] 300-500ms 无编码器反馈即单轮 COAST + 清积分
+// 超时取 550ms：破静摩擦软斜坡要 75ms 才把最小驱动拉满，实车起转还需要一段机械延迟。
+// 保留 75ms 斜坡期内不误判的余量（计时包含斜坡），又不会让真实卡死等太久。
+constexpr uint32_t ENCODER_FAULT_TIMEOUT_MS     = 550;    // [待实车标定] 500-600ms 无编码器反馈即单轮 COAST + 清积分（> MOTOR_STICTION_RAMP_MS 并留机械起转余量）
 
 // Dev-only fallback defaults (blocked when -DPRODUCTION_BUILD is active; runtime NVS overrides)
 #ifndef DEFAULT_AP_SSID

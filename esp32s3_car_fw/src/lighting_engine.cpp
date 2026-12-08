@@ -12,15 +12,16 @@
 // ============================================================================
 //  ESP32-S3 4WD RC Lighting Engine v2.2 (Host-Testable + 8-Layer Compositor)
 //
-//  Base modes (L0):
-//    0 = 穹光呼吸 (Dome Breathing)      - Mecanum Headed default
-//    1 = 星轨流光 (Star-Trail Chase)    - Drift Normal default
-//    2 = 夜雨烈焰 (Night-Rain Flame)    - Drift Forza default
+//  Base modes (L0) — v2.3.0 三套驾驶推荐主题（批次 7）:
+//    0 = 街车穹光 (Street Dome)         - 普通/街车默认：冷白→浅青慢 DRL，约 0.22 Hz 浅呼吸
+//    1 = 星轨流光 (Star-Trail Comet)    - 漂移正常默认：青→品红分区彗星，静止时退化成微星点
+//    2 = 夜雨烈焰 (Night-Rain Flame)    - Forza 默认：紫→橙热浪，后中心热核 + 外扩
 //    3 = 警灯双闪 (Police Strobe)
 //    4 = 自定义   (Custom RGB/Pattern/Speed)
 //    5 = 赛博脉冲 (Cyber Pulse)         - Mecanum Headless default
 //    6 = 极光波浪 (Aurora Wave)         - Dual-wave interference
 //    7 = 赛道遥测 (Track Telemetry)     - Live RPM / Yaw / Slip visualizer
+//  注意：3..7 仍完整保留在抽屉里，不再当作三套驾驶模式的"推荐"入口。
 //
 //  v2.2 Extension:
 //    Tail 4x18 Pixel Sign (`set_matrix`) renders above L0 and below L3/L4/L6/L7
@@ -30,13 +31,17 @@
 //    L0.5: Tail 4x18 pixel sign (`set_matrix`, when enabled)
 //    L1: Forza Drift Slip Chevrons (ARMED + DRIFT_FORZA + |yaw|>25 or |slip|>8)
 //    L2: Reverse Lamps (ARMED + debounced mean wheelRpm < -20 for >= 100ms)
-//    L4: Brake Override (SOFT_BRAKE; dynamically yields outer 4 cols to active L3)
+//    L4b: Real pedal brake (ARMED + UDP brake > 50) / handbrake (ARMED + FLAG_HANDBRAKE)
+//         - rear red (pedal) and mid-lower amber pulse (handbrake), both yield L3 outer 4 cols
+//    L4: Brake Override (SOFT_BRAKE = network jitter ramp-down; yields outer 4 cols to L3)
 //    L3: Turn Signal / Hazard Amber Flow (outer 4 cols rear + outer 4 front)
-//    L5: Locked Guard (LOCKED suppresses motion-only L1/L2/L4)
+//    L5: Locked Guard (LOCKED suppresses motion-only L1/L2/L4/L4b)
 //    L5b: Locked Ambient (LOCKED renders only the 0.25 Hz dim cool-blue breath below,
 //         keeps L3/L6 on top, and clamps the returned brightness to <= 45/255)
 //    L6: Low-Battery Corner Warning (1.0V < vbat < 10.2V w/ 10.6V hysteresis)
 //    L7: Fault Latched / E-Stop Strobe (STATE_FAULT_LATCHED overrides all 120 LEDs)
+//  v2.3.0 (批次 7): L4b 只读 CarTelemetry.brakeRaw / handbrakeOn（由 lastPkt_ 镜像而来，
+//  不改 36 字节 UDP 布局）；安全覆盖层（L4b/L3/L6/L7/L5b）一律不写 NVS。
 // ============================================================================
 
 namespace {
@@ -61,6 +66,7 @@ struct LightingClockState {
   float chevron        = 0.0f;
   float turnBlink      = 0.0f;
   float turnFlow       = 0.0f;
+  float hbPulse        = 0.0f;   // v2.3.0 L4b: handbrake amber pulse phase
   float faultBlink     = 0.0f;
   float lowBatBlink    = 0.0f;
   uint32_t reverseHoldMs = 0;
@@ -95,6 +101,20 @@ inline uint16_t loopLed(uint16_t p) {
     return rearXY(col, row);
   }
   return idxUnderL(static_cast<uint8_t>(15 - (p - 104)));
+}
+
+// v2.3.0 (批次 7): 后矩阵的「同高度左右镜像」索引。
+// loopLed() 把后 4x18 映射到 120 灯环 seq；彗星要左右对称，就让 18 列里
+// col 与 17-col 取同一个强度（列对称，行保持原高度，不会上下翻）。
+inline uint16_t loopLedMirror(uint16_t p) {
+  if (p < 32 || p >= 104) return p;
+  const uint16_t k      = static_cast<uint16_t>(p - 32);
+  const uint8_t  colIdx = static_cast<uint8_t>(k / 4);
+  const uint8_t  step   = static_cast<uint8_t>(k % 4);
+  const uint8_t  row    = (colIdx & 1u) ? step : static_cast<uint8_t>(3 - step);
+  const uint8_t  colIdx2 = static_cast<uint8_t>(17 - colIdx);
+  const uint8_t  step2   = (colIdx2 & 1u) ? row : static_cast<uint8_t>(3 - row);
+  return static_cast<uint16_t>(32 + colIdx2 * 4 + step2);
 }
 
 inline float advancePhase(float phase, float dt, float freqHz) {
@@ -176,54 +196,115 @@ inline void fillSolid(LightRgb leds[LED_TOTAL_COUNT], const LightRgb& c) {
   for (uint16_t i = 0; i < LED_TOTAL_COUNT; i++) leds[i] = c;
 }
 
+// ---- v2.3.0 (批次 7): 三套驾驶主题调色板 ----
+// 三套可见驾驶模式各有一套基灯，不再靠运行时 Hue 旋转凑色：
+//   街车（普通 / 麦轮）: 冷白 → 浅青，彩度极低
+//   漂移正常            : 青 → 品红（彗星拖尾）
+//   Forza               : 紫 → 橙（热浪 + 热核）
+struct ThemePalette {
+  LightRgb deep; // 最暗的底（暗场/内部填充）
+  LightRgb mid;  // 主体色
+  LightRgb hot;  // 高光 / 头灯核心
+};
+
+constexpr ThemePalette PAL_STREET    = {{0, 14, 38},    {30, 132, 190},  {186, 236, 255}};
+constexpr ThemePalette PAL_DOME_WARM = {{110, 0, 26},   {232, 18, 42},   {255, 88, 66}};
+constexpr ThemePalette PAL_DRIFT     = {{0, 24, 44},    {0, 208, 226},   {236, 0, 178}};
+constexpr ThemePalette PAL_FORZA     = {{56, 0, 74},    {168, 18, 0},    {255, 150, 24}};
+
+// Gamma 2.2 感知亮度（批次 7）：
+// 旧实现是 0.04x + 0.96x² 的二次近似，暗部被抬得偏高，低亮度呼吸发灰、
+// LOCKED 的 45/255 上限也显得不够"睡着"。改成接近 sRGB 的 2.2 gamma 查表：
+// 0→0、255→255、单调不减；表只在首次调用时算一次，不在每帧调 powf。
+// 注意：这是"亮度映射"，不参与任何控制/故障判断，也不改 L5b 的 45 上限常量。
 inline uint8_t mapPerceptualBrightness(uint8_t b) {
-  if (b == 0) return 0;
-  const float x = static_cast<float>(b) / 255.0f;
-  const float y = 0.04f * x + 0.96f * x * x;
-  const int v = static_cast<int>(4.0f + 251.0f * y + 0.5f);
-  return static_cast<uint8_t>(v > 255 ? 255 : v);
+  static uint8_t lut[256];
+  static bool    lutReady = false;
+  if (!lutReady) {
+    for (int i = 0; i < 256; i++) {
+      if (i == 0) {
+        lut[0] = 0;
+        continue;
+      }
+      const float x = static_cast<float>(i) / 255.0f;
+      const float y = powf(x, 2.2f);
+      const int   v = static_cast<int>(255.0f * y + 0.5f);
+      lut[i] = static_cast<uint8_t>(v > 255 ? 255 : (v < 0 ? 0 : v));
+    }
+    lutReady = true;
+  }
+  return lut[b];
 }
 
-// ---- Mode 0: Dome Breathing ----
+// ---- Mode 0: Street Dome (v2.3.0 批次 7) ----
+// 普通（街车 / 麦轮）走冷白→浅青：0.22 Hz 浅呼吸、底盘同色弱洗、不做彩虹与追逐；
+// 漂移正常 / Forza 仍保留暖红穹光，不把漂移的暖色语言换成冷色。
+// 关键修复：冷/暖按「可见驾驶模式」判定，而不是 activeProfile == PROFILE_MECANUM
+// （默认 profile 就是 PROFILE_DRIFT，所以旧代码在街车模式下一直渲染成绯红穹光）。
 void renderDomeBreath(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, float dt) {
-  gClk.breath    = advancePhase(gClk.breath, dt, 0.30f);
-  gClk.domeFlow1 = advancePhase(gClk.domeFlow1, dt, 0.55f);
-  gClk.domeFlow2 = advancePhase(gClk.domeFlow2, dt, 0.38f);
+  const bool driftWarm = (tel.activeMode == MODE_DRIFT_NORMAL) ||
+                         (tel.activeMode == MODE_DRIFT_FORZA);
+  const ThemePalette& pal = driftWarm ? PAL_DOME_WARM : PAL_STREET;
+  const LightRgb deep = pal.deep;
+  const LightRgb halo = pal.mid;
+  const LightRgb glow = pal.hot;
 
-  const bool ice = (tel.activeProfile == PROFILE_MECANUM);
-  const LightRgb deep = ice ? rgbOf(0, 26, 92)     : rgbOf(110, 0, 26);
-  const LightRgb halo = ice ? rgbOf(22, 118, 226)  : rgbOf(232, 18, 42);
-  const LightRgb glow = ice ? rgbOf(126, 216, 255) : rgbOf(255, 88, 66);
+  // 冷色街车要「慢而浅」：呼吸 0.22 Hz，两条流动几乎停住（明确不做追光）。
+  gClk.breath    = advancePhase(gClk.breath, dt, driftWarm ? 0.30f : 0.22f);
+  gClk.domeFlow1 = advancePhase(gClk.domeFlow1, dt, driftWarm ? 0.55f : 0.13f);
+  gClk.domeFlow2 = advancePhase(gClk.domeFlow2, dt, driftWarm ? 0.38f : 0.08f);
 
   const float breath = 0.5f - 0.5f * cosf(gClk.breath * TWO_PI_F);
-  const float amp    = 0.18f + 0.82f * breath;
+  // 漂移保留深呼吸（0.18..1.00）；街车只做浅呼吸（0.70..1.00），像稳定 DRL 而不是闪。
+  const float amp = driftWarm ? (0.18f + 0.82f * breath) : (0.70f + 0.30f * breath);
 
+  // 前 1x16：中间最亮的 DRL，向两端收成浅青
   for (uint8_t x = 0; x < 16; x++) {
     const uint8_t d = (x < 8) ? static_cast<uint8_t>(7 - x) : static_cast<uint8_t>(x - 8);
     const float e = static_cast<float>(d) / 7.0f;
-    leds[idxFront(x)] = mul1(mixf(glow, deep, e), amp * (0.95f - 0.45f * e));
+    leds[idxFront(x)] = mul1(mixf(glow, halo, e * 0.85f), amp * (0.98f - 0.30f * e));
   }
+
+  // 底盘 2x16：同色弱洗（冷色分支不做方向性 ripple，只留极浅的纵向渐变）
   for (uint8_t y = 0; y < 16; y++) {
     const float g = static_cast<float>(y) / 15.0f;
-    const float ripple = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.breath - y * 0.52f);
-    LightRgb c = mixf(mixf(halo, deep, g), glow, 0.28f * ripple);
+    LightRgb c;
+    if (driftWarm) {
+      const float ripple = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.breath - y * 0.52f);
+      c = mixf(mixf(halo, deep, g), glow, 0.28f * ripple);
+    } else {
+      c = mixf(mixf(halo, deep, g * 0.85f), glow, 0.10f * (1.0f - g));
+    }
     const LightRgb out = mul1(c, amp * (1.0f - 0.30f * g));
     leds[idxUnderL(y)] = out;
     leds[idxUnderR(y)] = out;
   }
+
+  // 后 4x18：只让最外一圈「细亮」，内部压暗
   for (uint8_t r = 0; r < 4; r++) {
     for (uint8_t c = 0; c < 18; c++) {
-      const bool frame = (r == 0 || r == 3 || c == 0 || c == 17);
-      if (frame) {
-        const float wave = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.domeFlow1 - (r * 1.15f + c * 0.34f));
-        leds[rearXY(c, r)] = mul1(mixf(halo, glow, wave), amp * (0.55f + 0.45f * wave));
+      const bool topBottom = (r == 0 || r == 3);
+      const bool leftRight = (c == 0 || c == 17);
+      if (topBottom || leftRight) {
+        if (driftWarm) {
+          const float w = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.domeFlow1 - (r * 1.15f + c * 0.34f));
+          leds[rearXY(c, r)] = mul1(mixf(halo, glow, w), amp * (0.55f + 0.45f * w));
+        } else {
+          // 冷色：细亮、不追逐；靠近中轴的上下边框更亮一点
+          const float cd = fabsf(static_cast<float>(c) - 8.5f) / 8.5f;
+          const float w = 1.0f - 0.55f * cd;
+          leds[rearXY(c, r)] = mul1(mixf(glow, halo, cd), amp * (topBottom ? 0.62f : 0.48f) * w);
+        }
       } else {
-        leds[rearXY(c, r)] = mul1(deep, 0.22f * amp);
+        leds[rearXY(c, r)] = mul1(deep, (driftWarm ? 0.22f : 0.10f) * amp);
       }
     }
   }
+
+  // 后框内侧 2 行：一条很慢的柔和高光，冷色分支幅度更小（不做左右流动）
   const float head1 = gClk.domeFlow1 * 18.0f;
   const float head2 = gClk.domeFlow2 * 18.0f;
+  const float flowGain = driftWarm ? 1.15f : 0.55f;
   for (uint8_t r = 1; r <= 2; r++) {
     for (uint8_t c = 1; c <= 16; c++) {
       float d1 = fabsf(static_cast<float>(c) - head1);
@@ -237,53 +318,88 @@ void renderDomeBreath(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, f
       const float g = (g1 > g2) ? g1 : g2;
       if (g <= 0.02f) continue;
       const LightRgb flow = mixf(glow, rgbOf(235, 245, 255), g);
-      leds[rearXY(c, r)] = addSat(leds[rearXY(c, r)], mul1(flow, g * amp * 1.15f));
+      leds[rearXY(c, r)] = addSat(leds[rearXY(c, r)], mul1(flow, g * amp * flowGain));
     }
   }
 }
-
-// ---- Mode 1: Star-Trail Chase ----
+// ---- Mode 1: Star-Trail Comet (v2.3.0 批次 7) ----
+// 旧实现把 120 灯当成一条 Hue 递增的彩虹环（hue = starHue*256 + p*68/120），
+// 转起来像色轮而不是彗星。现在按物理分区上色：
+//   前 1x16 = 青（冷头）／底盘 2x16 = 青→品红过渡／后 4x18 = 品红，左右镜像对称。
+// 速度跟转速走：静止几乎不动并退化成稀薄微星点，满转约 1 Hz。
 void renderStarTrail(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, float dt) {
   float rpm = 0.25f * (fabsf(tel.wheelRpm[0]) + fabsf(tel.wheelRpm[1]) +
                        fabsf(tel.wheelRpm[2]) + fabsf(tel.wheelRpm[3]));
   if (rpm > 520.0f) rpm = 520.0f;
-  const float freqHz = 0.22f + (rpm / 520.0f) * 1.10f;
+  const float norm = rpm / 520.0f;
+  const float freqHz = 0.06f + norm * 0.94f; // 0.06 Hz 静止 → 约 1.0 Hz 满转
   gClk.starFlow = advancePhase(gClk.starFlow, dt, freqHz);
-  gClk.starHue  = advancePhase(gClk.starHue, dt, 0.06f);
-  const float boost = 0.72f + 0.28f * (rpm / 520.0f);
-  const float headPos = gClk.starFlow * 120.0f;
-  const float TAIL = 11.0f;
+  const float boost = 0.55f + 0.45f * norm;
+  const bool parked = (norm < 0.04f);
 
-  for (uint16_t p = 0; p < LED_TOTAL_COUNT; p++) {
+  const float headPos = gClk.starFlow * 120.0f;
+  const float TAIL = 13.0f;
+
+  // 单颗彗星在 120 灯环上推进（保留原来 5 个等距头的密度）
+  auto cometAt = [&](float pos) -> float {
     float best = 0.0f;
     for (uint8_t k = 0; k < 5; k++) {
-      const float d = wrapf(static_cast<float>(p) - headPos - k * 24.0f, 120.0f);
+      const float d = wrapf(pos - headPos - k * 24.0f, 120.0f);
       if (d < TAIL) {
         float f = 1.0f - d / TAIL;
         f *= f;
         if (f > best) best = f;
       }
     }
-    const uint8_t hue = static_cast<uint8_t>(wrapf(gClk.starHue * 256.0f + (p * 68.0f) / 120.0f, 256.0f));
-    LightRgb c = hsvToRgb(hue, 236, 255);
-    if (best <= 0.01f) {
-      leds[loopLed(p)] = mul1(c, 0.06f);
+    return best;
+  };
+
+  for (uint16_t p = 0; p < LED_TOTAL_COUNT; p++) {
+    // 分区基色：前青、底盘过渡、后品红（不再按位置旋转 Hue）
+    LightRgb base;
+    if (p < 16) {
+      base = PAL_DRIFT.mid;
+    } else if (p < 32 || p >= 104) {
+      base = mixf(PAL_DRIFT.mid, PAL_DRIFT.hot, 0.35f);
+    } else {
+      base = mixf(PAL_DRIFT.mid, PAL_DRIFT.hot, 0.58f);
+    }
+
+    if (parked) {
+      // 停车：不追逐，只留极暗的静止微星点 + 深色底
+      const float tw = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.starFlow + p * 0.37f);
+      const bool star = ((p % 37u) == 5u) || ((p % 53u) == 11u);
+      leds[loopLed(p)] = star ? mul1(base, 0.045f + 0.05f * tw) : mul1(PAL_DRIFT.deep, 0.60f);
       continue;
     }
-    const LightRgb head = mixf(c, rgbOf(240, 250, 255), best * best * best);
-    leds[loopLed(p)] = mul1(head, (0.10f + 0.90f * best) * boost);
+
+    float best = cometAt(static_cast<float>(p));
+    if (p >= 32 && p < 104) {
+      const float bestMirror = cometAt(static_cast<float>(loopLedMirror(p)));
+      if (bestMirror > best) best = bestMirror; // 后部左右对称尾迹
+    }
+
+    if (best <= 0.01f) {
+      leds[loopLed(p)] = mul1(base, 0.05f); // 拖尾外的暗底，保留分区色相
+      continue;
+    }
+    // 亚像素加权：头部更白，拖尾按 best² 收束；boost 随转速抬起整体亮度
+    const LightRgb head = mixf(base, rgbOf(240, 250, 255), best * best * best);
+    leds[loopLed(p)] = mul1(head, (0.08f + 0.92f * best) * boost);
   }
 }
-
-// ---- Mode 2: Night-Rain Flame ----
+// ---- Mode 2: Night-Rain Flame (v2.3.0 批次 7 换 Forza 调色板) ----
+// 旧配色是「紫 58,0,48 / 砖红 148,12,0 / 琥珀 255,116,0」自成一派，和穹光/彗星
+// 两套主题不在一个色族里。现在统一取 PAL_FORZA：紫罗兰底 → 暗橙 ember → 琥珀热浪
+// → 亮黄热核，并把中心热核项加强，让后排像"熔炉"而不是一片橙雾。
 void renderNightFlame(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.flameRise = advancePhase(gClk.flameRise, dt, 1.35f);
   gClk.flameHeat = advancePhase(gClk.flameHeat, dt, 0.65f);
 
-  const LightRgb violet = rgbOf(58, 0, 48);
-  const LightRgb ember  = rgbOf(148, 12, 0);
-  const LightRgb amber  = rgbOf(255, 116, 0);
-  const LightRgb hot    = rgbOf(255, 196, 70);
+  const LightRgb violet = PAL_FORZA.deep;   // (56, 0, 74)
+  const LightRgb ember  = PAL_FORZA.mid;    // (168, 18, 0)
+  const LightRgb amber  = PAL_FORZA.hot;    // (255, 150, 24)
+  const LightRgb hot    = rgbOf(255, 214, 120); // 比调色板高光更亮的黄白热核
 
   for (uint8_t x = 0; x < 16; x++) {
     const float w = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.flameHeat - x * 0.42f);
@@ -309,7 +425,7 @@ void renderNightFlame(LightRgb leds[LED_TOTAL_COUNT], float dt) {
       const float front = oneMinusRing * oneMinusRing * oneMinusRing * heat;
       col = addSat(col, mul1(mixf(ember, amber, 0.80f), front * 0.95f));
       const float core = expf(-dist * dist * 0.32f) * (0.55f + 0.45f * sinf(TWO_PI_F * gClk.flameRise * 2.0f));
-      col = addSat(col, mul1(amber, core * 0.60f));
+      col = addSat(col, mul1(amber, core * 0.72f));
       col = addSat(col, mul1(hot, core * core * 0.22f));
       if (sinf(TWO_PI_F * gClk.flameRise + c * 1.7f + r * 2.3f) > 0.94f) {
         col = addSat(col, rgbOf(32, 68, 110));
@@ -523,7 +639,10 @@ void applyAmberTurns(LightRgb leds[LED_TOTAL_COUNT], uint8_t turnSignal, bool ha
   uint8_t lvl[4];
   for (int i = 0; i < 4; i++) {
     const float u = wrapf(3.0f - static_cast<float>(i) - ph, 4.0f);
-    lvl[i] = to8((0.30f + 0.70f * (1.0f - u / 4.0f)) * 255.0f);
+    // 批次 7：4 颗灯的流水改成亚像素加权（0.22 + 0.78·g² 的 gamma 平方），
+    // 避免整颗整颗跳亮；亮度曲线和其余层用同一套感知口径。
+    const float g = 1.0f - u / 4.0f;
+    lvl[i] = to8((0.22f + 0.78f * g * g) * 255.0f);
   }
   const LightRgb amber = rgbOf(255, 138, 0), amberHot = rgbOf(255, 196, 70);
   for (int i = 0; i < 4; i++) {
@@ -549,6 +668,26 @@ void applyBrakeOverride(LightRgb leds[LED_TOTAL_COUNT], uint8_t turnSignal, bool
       if (yieldL && c < 4) continue;
       if (yieldR && c >= 14) continue;
       leds[rearXY(c, r)] = red;
+    }
+  }
+}
+
+// ---- L4b: Handbrake Overlay (v2.3.0 批次 7) ----
+// FLAG_HANDBRAKE 是"后轮锁住"的机械动作，不是网络软刹（STATE_SOFT_BRAKE）。
+// 视觉上做成后排中下一条脉动的琥珀，而不是整片大红：一是和脚刹区分，
+// 二是琥珀在夜间同样醒目却不至于让后车误判成急停。L3 转向灯优先级更高，
+// 所以外侧 4 列（左 c<4 / 右 c>=14）照样让位。
+void applyHandbrakeOverlay(LightRgb leds[LED_TOTAL_COUNT], uint8_t turnSignal, bool hazard, float dt) {
+  gClk.hbPulse = advancePhase(gClk.hbPulse, dt, 1.60f);
+  const float pulse = 0.55f + 0.45f * (0.5f - 0.5f * cosf(TWO_PI_F * gClk.hbPulse));
+  const bool yieldL = hazard || (turnSignal == 1);
+  const bool yieldR = hazard || (turnSignal == 2);
+  const LightRgb amber = rgbOf(255, 150, 0);
+  for (uint8_t r = 2; r < 4; r++) {
+    for (uint8_t c = 6; c <= 11; c++) {
+      if (yieldL && c < 4) continue;
+      if (yieldR && c >= 14) continue;
+      leds[rearXY(c, r)] = mul1(amber, pulse);
     }
   }
 }
@@ -705,7 +844,20 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
   // L2: Reverse Lamps
   if (gClk.reverseActive) applyReverseLamps(outLeds);
 
-  // L4: Brake Override (dynamically yields outer 4 cols to L3 turn/hazard)
+  // L4b: 真踏板刹车 / 手刹（v2.3.0 批次 7）。只读遥测，绝不回写设定、不写 NVS。
+  // tel.brakeRaw 来自 UDP 的 brake 字段（0..1000），tel.handbrakeOn 来自 FLAG_HANDBRAKE；
+  // 两者都只在 ARMED 且 motionAllowed 时生效，避免锁车/故障时被旧包点亮。
+  const bool realBrake = motionAllowed && (tel.safetyState == STATE_ARMED) &&
+                         (tel.brakeRaw > 50u);
+  const bool handbrakeOn = motionAllowed && (tel.safetyState == STATE_ARMED) &&
+                           tel.handbrakeOn;
+  if (realBrake) {
+    applyBrakeOverride(outLeds, turnSignal, hazard);       // 脚刹：整片大红
+  } else if (handbrakeOn) {
+    applyHandbrakeOverlay(outLeds, turnSignal, hazard, dt); // 手刹：中下琥珀脉动
+  }
+
+  // L4: Brake Override (network soft-brake; dynamically yields outer 4 cols to L3 turn/hazard)
   if (motionAllowed && tel.safetyState == STATE_SOFT_BRAKE) {
     applyBrakeOverride(outLeds, turnSignal, hazard);
   }
