@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>v2.3.0 真机回归清单</title>
+<style>
+:root{--fg:#111;--muted:#666;--line:#d8dde3;--ok:#0a7d32;--bad:#b3261e;--bg:#fff;--chip:#f2f5f8}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 22px 60px;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);max-width:980px;margin-inline:auto}
+h1{font-size:22px;margin:0 0 6px}
+h2{font-size:17px;margin:30px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+.meta{color:var(--muted);font-size:13px;margin-bottom:18px}
+.note{background:#fff8e6;border-left:4px solid #e0a800;padding:10px 14px;border-radius:6px;font-size:14px;margin:16px 0}
+.item{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:10px 0;page-break-inside:avoid}
+.item.done{background:#f4fbf6}
+.head{display:flex;gap:10px;align-items:flex-start}
+.head input{width:20px;height:20px;margin:2px 0 0;flex:0 0 auto;accent-color:var(--ok)}
+.title{font-weight:650;font-size:15px}
+.row{display:grid;grid-template-columns:96px 1fr;gap:8px;margin:8px 0 0 30px;font-size:14px}
+.k{color:var(--muted);white-space:nowrap}
+.blank{border-bottom:1px dashed #98a2ad;height:1.35em;display:inline-block;min-width:110px}
+.verdict{margin:10px 0 0 30px;font-size:14px;color:var(--muted)}
+.verdict label{margin-right:16px;cursor:pointer}
+table{border-collapse:collapse;width:100%;font-size:14px;margin-top:10px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:var(--chip);font-weight:600}
+.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px}
+details{margin:12px 0}
+summary{cursor:pointer;color:#0b5cab;font-size:14px}
+footer{margin-top:34px;color:var(--muted);font-size:12px;border-top:1px solid var(--line);padding-top:12px}
+@media print{body{padding:0 0 10mm;max-width:none;font-size:12px}
+.item{break-inside:avoid} .note{break-inside:avoid} a{color:inherit;text-decoration:none}
+@page{size:A4;margin:14mm}}
+</style></head><body>
+<h1>v2.3.0 真机回归清单</h1>
+<div class="meta">Release：App <span class="mono">versionCode 122 / 2.3.0</span> ·
+固件 <span class="mono">FW Code 230 / 2.3.0</span> ·
+run <span class="mono">#22</span> ·
+<time>2026-12-08</time></div>
+
+<div class="note"><b>怎么用：</b>逐条勾选并填「实测」。CI 只能证明编得过、签名对、产物齐 —— 下面每一条都得在车上跑。
+任一条 FAIL 就地停下，记录现象与串口日志，不要跳着往下做。A 节没做完不要动车。</div>
+
+<h2>0. 前置准备</h2>
+<div class="item" id="i1"><div class="head"><input type="checkbox" aria-label="固件已刷"><div class="title">固件已刷</div></div><div class="row"><span class="k">做法</span><span>esp32s3_car_fw.bin（1 269 536 B，sha256 c9d286b5…ade2c），烧完串口确认版本 2.3.0 / 230</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v1"> PASS</label><label><input type="radio" name="v1"> FAIL</label></div></div>
+<div class="item" id="i2"><div class="head"><input type="checkbox" aria-label="App 已装"><div class="title">App 已装</div></div><div class="row"><span class="k">做法</span><span>esp32s3_car_app.apk（7 370 200 B），包名 com.esp32s3.car；旧的 com.esp32car.rc 实验包可并存，不会互相覆盖</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v2"> PASS</label><label><input type="radio" name="v2"> FAIL</label></div></div>
+<div class="item" id="i3"><div class="head"><input type="checkbox" aria-label="有对照基线"><div class="title">有对照基线</div></div><div class="row"><span class="k">做法</span><span>车端 NVS 里存一份已知用户灯效（模式/亮度/颜色）作为「不被覆盖」的对照：模式 ___ 亮度 ___ 颜色 ______</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v3"> PASS</label><label><input type="radio" name="v3"> FAIL</label></div></div>
+<div class="item" id="i4"><div class="head"><input type="checkbox" aria-label="救砖准备"><div class="title">救砖准备</div></div><div class="row"><span class="k">做法</span><span>USB 线 + esptool 在手边（F2 回滚演练可能需要）</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v4"> PASS</label><label><input type="radio" name="v4"> FAIL</label></div></div>
+<h2>A. 安全链路（最高优先级，先做完再动车）</h2>
+<div class="item" id="i5"><div class="head"><input type="checkbox" aria-label="A1 解锁必须有明确动作"><div class="title">A1 解锁必须有明确动作</div></div><div class="row"><span class="k">做法</span><span>拔掉/关闭车端 Wi-Fi 让遥测中断 → 短按顶栏解锁</span></div><div class="row"><span class="k">期望</span><span>不解锁，提示「等待实时遥测：暂不解锁，请确认车端在线后重试」</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v5"> PASS</label><label><input type="radio" name="v5"> FAIL</label></div></div>
+<div class="item" id="i6"><div class="head"><input type="checkbox" aria-label="A2 遥测正常 + LOCKED → 短按解锁"><div class="title">A2 遥测正常 + LOCKED → 短按解锁</div></div><div class="row"><span class="k">做法</span><span>恢复遥测 → 短按顶栏 / 手柄 B</span></div><div class="row"><span class="k">期望</span><span>正常解锁：5 帧脉冲 ≈350ms 后核对 ARMED，成功则进入行驶态</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v6"> PASS</label><label><input type="radio" name="v6"> FAIL</label></div></div>
+<div class="item" id="i7"><div class="head"><input type="checkbox" aria-label="A3 急停后必须长按 1.5s"><div class="title">A3 急停后必须长按 1.5s</div></div><div class="row"><span class="k">做法</span><span>点紧急停止 → 先短按、再按住约 1.5s（顶栏有进度环）</span></div><div class="row"><span class="k">期望</span><span>短按不恢复；长按到底才回到 ARMED；手柄 Y 行为相同</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v7"> PASS</label><label><input type="radio" name="v7"> FAIL</label></div></div>
+<div class="item" id="i8"><div class="head"><input type="checkbox" aria-label="A4 长按失败 / 中途松手仍保持 ESTOP"><div class="title">A4 长按失败 / 中途松手仍保持 ESTOP</div></div><div class="row"><span class="k">做法</span><span>锁存态下按住 0.7s 松手；另一次长按中途关掉车端 Wi-Fi</span></div><div class="row"><span class="k">期望</span><span>两种情况都保持 ESTOP 锁存，并给出原因（连接/租约/摇杆未回中/车端锁存）</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v8"> PASS</label><label><input type="radio" name="v8"> FAIL</label></div></div>
+<div class="item" id="i9"><div class="head"><input type="checkbox" aria-label="A5 锁车/解锁同一按钮"><div class="title">A5 锁车/解锁同一按钮</div></div><div class="row"><span class="k">做法</span><span>ARMED 状态短按同一按钮</span></div><div class="row"><span class="k">期望</span><span>执行锁车（FLAG_USER_LOCK），不是解锁</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v9"> PASS</label><label><input type="radio" name="v9"> FAIL</label></div></div>
+<div class="item" id="i10"><div class="head"><input type="checkbox" aria-label="A6 租约丢失后仍需长按"><div class="title">A6 租约丢失后仍需长按</div></div><div class="row"><span class="k">做法</span><span>切后台或第二台手机接管制造 SESSION_BUSY → 回前台短按</span></div><div class="row"><span class="k">期望</span><span>仍要求长按；提示租约/占用原因</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v10"> PASS</label><label><input type="radio" name="v10"> FAIL</label></div></div>
+<h2>B. 运动与故障</h2>
+<div class="item" id="i11"><div class="head"><input type="checkbox" aria-label="B1 失步：6–25 RPM 空洞已补"><div class="title">B1 失步：6–25 RPM 空洞已补</div></div><div class="row"><span class="k">做法</span><span>顶住某一轮，给油门让目标转速落在 10–15 RPM 档</span></div><div class="row"><span class="k">期望</span><span>约 550ms 后该轮报 FAULT_ENCODER_STALL(bit9)，该轮 PWM 归零、桥接 COAST；其余三轮照常、Q1 保持导通、整车不锁存</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v11"> PASS</label><label><input type="radio" name="v11"> FAIL</label></div></div>
+<div class="item" id="i12"><div class="head"><input type="checkbox" aria-label="B2 低速不误报"><div class="title">B2 低速不误报</div></div><div class="row"><span class="k">做法</span><span>同上但目标转速压到约 4 RPM（低于 6 RPM engage 门限）</span></div><div class="row"><span class="k">期望</span><span>不报失步（刻意保留的低速轻推区间）</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v12"> PASS</label><label><input type="radio" name="v12"> FAIL</label></div></div>
+<div class="item" id="i13"><div class="head"><input type="checkbox" aria-label="B3 手刹 5s 热保护"><div class="title">B3 手刹 5s 热保护</div></div><div class="row"><span class="k">做法</span><span>ARMED 按住手刹约 6s 不放</span></div><div class="row"><span class="k">期望</span><span>前 5s 后排两轮 BRIDGE_BRAKE；超 5s 四轮切断并保持到松手；松手恢复动力；再按仍能制动</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v13"> PASS</label><label><input type="radio" name="v13"> FAIL</label></div></div>
+<div class="item" id="i14"><div class="head"><input type="checkbox" aria-label="B4 翻车消抖"><div class="title">B4 翻车消抖</div></div><div class="row"><span class="k">做法</span><span>把车翻过来持续 &gt;300ms；另一次只翻 &lt;300ms</span></div><div class="row"><span class="k">期望</span><span>前者稳定 300ms 后锁存 FAULT_ROLLOVER 四轮停；后者不留故障</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v14"> PASS</label><label><input type="radio" name="v14"> FAIL</label></div></div>
+<h2>C. 灯效（三主题 + 三覆盖层）</h2>
+<div class="item" id="i15"><div class="head"><input type="checkbox" aria-label="C1 三套驾驶推荐主题"><div class="title">C1 三套驾驶推荐主题</div></div><div class="row"><span class="k">做法</span><span>依次切 普通 / 漂移正常 / Forza</span></div><div class="row"><span class="k">期望</span><span>普通=冷色穹光（青蓝）；漂移正常=暖色穹光（红琥珀）；Forza=夜焰紫外→琥珀（不再是旧单一火红）</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v15"> PASS</label><label><input type="radio" name="v15"> FAIL</label></div></div>
+<div class="item" id="i16"><div class="head"><input type="checkbox" aria-label="C2 切模式不持久覆盖"><div class="title">C2 切模式不持久覆盖</div></div><div class="row"><span class="k">做法</span><span>改成与基线不同的灯效 → 切几次驾驶模式 → 断电重启</span></div><div class="row"><span class="k">期望</span><span>重启后回到前置准备里记下的用户基线值，不是模式推荐值</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v16"> PASS</label><label><input type="radio" name="v16"> FAIL</label></div></div>
+<div class="item" id="i17"><div class="head"><input type="checkbox" aria-label="C3 显式保存才持久"><div class="title">C3 显式保存才持久</div></div><div class="row"><span class="k">做法</span><span>点「应用推荐灯效」→ 重启；再点「保存为默认灯效」→ 重启</span></div><div class="row"><span class="k">期望</span><span>前者重启回基线（会话级）；后者重启保留新设定</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v17"> PASS</label><label><input type="radio" name="v17"> FAIL</label></div></div>
+<div class="item" id="i18"><div class="head"><input type="checkbox" aria-label="C4 ARMED 真刹车 / 手刹覆盖层（新增 L4b）"><div class="title">C4 ARMED 真刹车 / 手刹覆盖层（新增 L4b）</div></div><div class="row"><span class="k">做法</span><span>ARMED 踩真脚刹（brakeRaw&gt;50）；再按手刹；分别打转向</span></div><div class="row"><span class="k">期望</span><span>脚刹=后排整片大红；手刹=后排中下琥珀脉动约 1.6Hz；两者都让位转向灯；都不写 NVS</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v18"> PASS</label><label><input type="radio" name="v18"> FAIL</label></div></div>
+<div class="item" id="i19"><div class="head"><input type="checkbox" aria-label="C5 锁车冷蓝呼吸 / 故障 2Hz 全红"><div class="title">C5 锁车冷蓝呼吸 / 故障 2Hz 全红</div></div><div class="row"><span class="k">做法</span><span>短按锁车观察；再人为触发故障</span></div><div class="row"><span class="k">期望</span><span>锁车=冷蓝呼吸、有效亮度 ≤45、无模式基灯预览；故障=2Hz 全红且与模式无关；解锁后恢复用户设定</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v19"> PASS</label><label><input type="radio" name="v19"> FAIL</label></div></div>
+<div class="item" id="i20"><div class="head"><input type="checkbox" aria-label="C6 亮度 100% 不超电流"><div class="title">C6 亮度 100% 不超电流</div></div><div class="row"><span class="k">做法</span><span>亮度拖到 100%，两种自定义颜色都试</span></div><div class="row"><span class="k">期望</span><span>灯条不发黄、不闪断（LED_MAX_MA 生效）</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v20"> PASS</label><label><input type="radio" name="v20"> FAIL</label></div></div>
+<div class="item" id="i21"><div class="head"><input type="checkbox" aria-label="C7 帧率/核绑定未变"><div class="title">C7 帧率/核绑定未变</div></div><div class="row"><span class="k">做法</span><span>观察串口 + 灯效流畅度</span></div><div class="row"><span class="k">期望</span><span>仍 50 FPS（pdMS_TO_TICKS(20)）、仍 Core 1，无 FastLED 看门狗告警</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v21"> PASS</label><label><input type="radio" name="v21"> FAIL</label></div></div>
+<h2>D. 喇叭（MCPWM 改造）</h2>
+<div class="item" id="i22"><div class="head"><input type="checkbox" aria-label="D1 换音无咔嗒"><div class="title">D1 换音无咔嗒</div></div><div class="row"><span class="k">做法</span><span>播放警告音与春泥棒，重点听换音瞬间</span></div><div class="row"><span class="k">期望</span><span>音符间是干净静音（BUZ_NOTE_GAP_MS=10），无旧版重击/咔嗒</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v22"> PASS</label><label><input type="radio" name="v22"> FAIL</label></div></div>
+<div class="item" id="i23"><div class="head"><input type="checkbox" aria-label="D2 不占电机 PWM"><div class="title">D2 不占电机 PWM</div></div><div class="row"><span class="k">做法</span><span>拉满油门同时播放长音</span></div><div class="row"><span class="k">期望</span><span>电机无异常、喇叭不断音（MCPWM group0 与电机 LEDC 互不影响）</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v23"> PASS</label><label><input type="radio" name="v23"> FAIL</label></div></div>
+<h2>E. 更新通路（车热点无外网）</h2>
+<div class="item" id="i24"><div class="head"><input type="checkbox" aria-label="E1 三条出路可见可执行"><div class="title">E1 三条出路可见可执行</div></div><div class="row"><span class="k">做法</span><span>手机只连车热点 → 抽屉点检查更新</span></div><div class="row"><span class="k">期望</span><span>约 10s 后失败提示里有「打开网络设置」「使用已缓存固件」（未缓存时提示需先缓存）与重试</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v24"> PASS</label><label><input type="radio" name="v24"> FAIL</label></div></div>
+<div class="item" id="i25"><div class="head"><input type="checkbox" aria-label="E2 会话级蜂窝租约"><div class="title">E2 会话级蜂窝租约</div></div><div class="row"><span class="k">做法</span><span>开移动数据 → 下载安装 APK → 期间反复点其它更新按钮</span></div><div class="row"><span class="k">期望</span><span>只在开头等一次网络就绪（≤10s），后续复用；闲置到期才重新申请</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v25"> PASS</label><label><input type="radio" name="v25"> FAIL</label></div></div>
+<div class="item" id="i26"><div class="head"><input type="checkbox" aria-label="E3 会话主题回读"><div class="title">E3 会话主题回读</div></div><div class="row"><span class="k">做法</span><span>发一次 set_light 带 persist:false → 读 get_cfg</span></div><div class="row"><span class="k">期望</span><span>lightSession=true，light* 仍是 NVS 旧值；重启后灯效回 NVS 值</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v26"> PASS</label><label><input type="radio" name="v26"> FAIL</label></div></div>
+<h2>F. 版本与回滚（安全网）</h2>
+<div class="item" id="i27"><div class="head"><input type="checkbox" aria-label="F1 防降级闸门"><div class="title">F1 防降级闸门</div></div><div class="row"><span class="k">做法</span><span>确认车上固件码应为 230；不要用低码包 OTA</span></div><div class="row"><span class="k">期望</span><span>低码包被拒（ROLLBACK_BLOCKED），不会变砖</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v27"> PASS</label><label><input type="radio" name="v27"> FAIL</label></div></div>
+<div class="item" id="i28"><div class="head"><input type="checkbox" aria-label="F2 坏固件自动回滚演练"><div class="title">F2 坏固件自动回滚演练</div></div><div class="row"><span class="k">做法</span><span>烧确认可用的 v2.3.0 → 推一个启动 5s 内必 panic 的测试固件 → 等重启</span></div><div class="row"><span class="k">期望</span><span>bootloader 因未 mark_app_valid 自动回滚到上一可用槽，设备恢复可连；失败则立即 USB 救砖并留串口日志</span></div><div class="row"><span class="k">实测</span><span><span class="blank" style="min-width:70%"></span></span></div><div class="verdict"><label><input type="radio" name="v28"> PASS</label><label><input type="radio" name="v28"> FAIL</label></div></div>
+<h2>G. 结果汇总</h2>
+<table><thead><tr><th>节</th><th>条目</th><th>PASS</th><th>FAIL</th><th>备注</th></tr></thead><tbody>
+<tr><td>A 安全链路</td><td>6</td><td></td><td></td><td></td></tr>
+<tr><td>B 运动与故障</td><td>4</td><td></td><td></td><td></td></tr>
+<tr><td>C 灯效</td><td>7</td><td></td><td></td><td></td></tr>
+<tr><td>D 喇叭</td><td>2</td><td></td><td></td><td></td></tr>
+<tr><td>E 更新通路</td><td>3</td><td></td><td></td><td></td></tr>
+<tr><td>F 版本与回滚</td><td>2</td><td></td><td></td><td></td></tr>
+</tbody></table>
+<div class="row" style="margin-top:14px"><span class="k">整体结论</span><span>PASS / FAIL（FAIL 条：<span class="blank"></span>）</span></div>
+<div class="row" style="margin-top:6px"><span class="k">失败现象</span><span><span class="blank" style="min-width:80%"></span></span></div>
+<details><summary>粘贴串口日志 / 复现步骤（点开填写或打印后手写）</summary>
+<div style="border:1px dashed #98a2ad;border-radius:6px;height:120px;margin-top:8px"></div></details>
+
+<h2>附：判定用的关键常量</h2><table><thead><tr><th>常量</th><th>值</th><th>位置</th></tr></thead><tbody>
+<tr><td class="mono">ENCODER_FAULT_TGT_RPM</td><td class="mono">6.0 RPM（=MOTOR_STICTION_RPM_ENGAGE）</td><td class="mono">car_config.h</td></tr>
+<tr><td class="mono">ENCODER_FAULT_MEAS_RPM</td><td class="mono">2.0 RPM</td><td class="mono">car_config.h</td></tr>
+<tr><td class="mono">ENCODER_FAULT_TIMEOUT_MS</td><td class="mono">550 ms</td><td class="mono">car_config.h</td></tr>
+<tr><td class="mono">ROLLOVER_DEBOUNCE_MS</td><td class="mono">300 ms</td><td class="mono">状态机</td></tr>
+<tr><td class="mono">HANDBRAKE_MAX_HOLD_MS</td><td class="mono">5000 ms（HANDBRAKE_LOCK_MS=160 仅兼容）</td><td class="mono">car_config.h</td></tr>
+<tr><td class="mono">LOCK_AMBIENT_MAX_BRIGHT</td><td class="mono">45</td><td class="mono">lighting_engine.cpp</td></tr>
+<tr><td class="mono">故障灯效频率</td><td class="mono">2.0 Hz 全红</td><td class="mono">applyFaultStrobe</td></tr>
+<tr><td class="mono">BUZ_NOTE_GAP_MS</td><td class="mono">10 ms</td><td class="mono">hw_drivers.cpp</td></tr>
+<tr><td class="mono">UNLOCK_PULSE_FRAME_COUNT / UNLOCK_VERIFY_DELAY_MS</td><td class="mono">5 帧 / 350 ms</td><td class="mono">MainActivity.kt</td></tr>
+<tr><td class="mono">FAULT_UNLOCK_LONG_PRESS_MS</td><td class="mono">1500 ms</td><td class="mono">MainActivity.kt</td></tr>
+<tr><td class="mono">CELLULAR_REQUEST_WAIT_MS / CELLULAR_SESSION_TTL_MS</td><td class="mono">10000 ms / 120000 ms</td><td class="mono">AppUpdateManager.kt</td></tr>
+<tr><td class="mono">FW_VERSION_CODE（本地默认 / CI 发布值）</td><td class="mono">230 / 230</td><td class="mono">car_config.h</td></tr>
+</tbody></table>
+<footer>产物：<span class="mono">esp32s3_car_app.apk</span> 7 370 200 B ·
+<span class="mono">esp32s3_car_fw.bin</span> 1 269 536 B ·
+<span class="mono">manifest.json</span> 930 B ·
+发布：<span class="mono">github.com/FHAZ-141/ESP-car-APP/releases/tag/v2.3.0</span><br>
+本文件为单文件离线页，可直接用手机打开勾选，或用浏览器「打印 → 存为 PDF」带上车。生成于 2026-12-08。</footer>
+</body></html>
