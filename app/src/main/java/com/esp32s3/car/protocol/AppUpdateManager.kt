@@ -234,9 +234,9 @@ class AppUpdateManager(private val context: Context) {
      * 蜂窝会让清单/大文件卡在超时。失败返回 null，由调用方回退默认客户端并给出可执行提示。
      */
     private fun acquireValidatedCellular(): Pair<Network?, () -> Unit> {
-        findValidatedCellularNetwork()?.let { return it to {} }
+        findValidatedCellularNetwork()?.let { net -> return Pair(net, {}) }
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return null to {}
+            ?: return Pair(null, {})
         val req = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -255,15 +255,15 @@ class AppUpdateManager(private val context: Context) {
                 latch.countDown()
             }
         }
-        if (!runCatching { cm.requestNetwork(req, cb) }.isSuccess) return null to {}
+        if (!runCatching { cm.requestNetwork(req, cb) }.isSuccess) return Pair(null, {})
         runCatching { latch.await(CELLULAR_REQUEST_WAIT_MS, TimeUnit.MILLISECONDS) }
         val acquired = ref.get()
         val release: () -> Unit = { runCatching { cm.unregisterNetworkCallback(cb) } }
         if (acquired == null) {
             release()
-            return null to {}
+            return Pair(null, {})
         }
-        return acquired to release
+        return Pair(acquired, release)
     }
 
     /** 取当前更新会话的蜂窝 Network：TTL 内复用同一段租约，过期才重建。 */

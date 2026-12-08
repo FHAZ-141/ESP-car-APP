@@ -73,6 +73,10 @@ fun CockpitRootScreen(
     onSelectMode: (DriveModePreset) -> Unit,
     onApplyRecommendedLighting: () -> Unit,
     onSaveLightingAsDefault: () -> Unit,
+    // 批次 6：车热点无外网时的两条可执行出路（网络设置 / 已缓存固件），
+    // 由 MainActivity 的 openNetworkSettingsForUpdate / useCachedFirmwareFromDrawer 提供
+    onOpenNetworkSettings: () -> Unit,
+    onUseCachedFirmware: () -> Unit,
     onSelectGear: (Int) -> Unit,
     onSelectPivot: (Int) -> Unit,
     onSelectTurn: (Int) -> Unit,
@@ -390,6 +394,8 @@ fun CockpitRootScreen(
                 onLightChange = onLightChange,
                 onApplyRecommendedLighting = onApplyRecommendedLighting,
                 onSaveLightingAsDefault = onSaveLightingAsDefault,
+                onOpenNetworkSettings = onOpenNetworkSettings,
+                onUseCachedFirmware = onUseCachedFirmware,
                 onMatrixPreset = onMatrixPreset,
                 onMatrixToggleCell = onMatrixToggleCell,
                 onMatrixApplyCustom = onMatrixApplyCustom,
