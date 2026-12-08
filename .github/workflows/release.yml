@@ -21,8 +21,8 @@ env:
   # 已发布 latest 固件码的人工兜底值：每次发版成功后必须提升为本次 FW_CODE。
   # 运行时仍会向 GitHub API 真实读取 releases/latest 的 manifest.json firmware.versionCode，
   # 并与本值取 max；两者都拿不到时 CI 会失败（绝不靠猜）。
-  # 当前 latest = v2.2.5，manifest firmware.versionCode = 216（已实测）。
-  PUBLISHED_FW_CODE_FLOOR: '216'
+  # 当前 latest = v2.3.0，manifest firmware.versionCode = 230（run #22 实测发布值）。
+  PUBLISHED_FW_CODE_FLOOR: '230'
 
 on:
   push:
