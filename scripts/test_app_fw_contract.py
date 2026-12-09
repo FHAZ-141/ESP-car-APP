@@ -128,7 +128,8 @@ net_cpp = read(os.path.join(ROOT_FW, r'src\net_ota.cpp'))
 
 # ---------------------------------------------------------------- 3. 协议契约
 for cmd in ['set_light', 'set_matrix', 'set_torque_bias', 'headless_zero', 'buzzer',
-            'buzzer_seq', 'set_fan', 'gyro_cal', 'set_cred', 'req_ota']:
+            'buzzer_seq', 'set_fan', 'gyro_cal', 'set_cred', 'req_ota',
+            'unlock_progress', 'set_mode_light']:
     check((('"%s"' % cmd) in net_kt) and (('"%s"' % cmd) in net_cpp),
           'WS command parity: %s' % cmd)
 
@@ -186,8 +187,8 @@ check('applyHandbrakeOverlay' in le_cpp and 'brakeRaw' in le_cpp,
       'Firmware has L4b real brake / handbrake overlay (批次 7)')
 
 # 解锁门闩：遥测过期不得短按解锁（批次 2 契约，防止回退）
-check('WAIT_TELEMETRY' in gate_kt and '0x0001' in gate_kt,
-      'UnlockGate keeps WAIT_TELEMETRY branch and FAULT_ESTOP bit')
+check('WAIT_TELEMETRY' in gate_kt and 'UNLOCK_LONG_PRESS_MS' in gate_kt,
+      'UnlockGate keeps WAIT_TELEMETRY branch and the unified long-press constant')
 
 # 文档不得再写已被推翻的说法
 doc = read(os.path.join(ROOT, r'docs\CAR_INTERFACE_AND_FEATURES.md'))
@@ -220,6 +221,62 @@ check('?: 230' in app_gradle and '"2.3.0"' in app_gradle,
 rel_yml = read(os.path.join(ROOT, r'.github\workflows\release.yml'))
 check('FW_MIN_CODE=230' in rel_yml,
       'release workflow minimum firmware code raised to 230')
+
+# 批次 11（v2.3.1）：全解锁长按 + 车灯进度 + 模式灯效双端绑定
+check('UNLOCK_LONG_PRESS_MS' in gate_kt and 'LONG_PRESS' in gate_kt,
+      'v2.3.1: every unlock path is long-press only')
+check('UnlockGate.SHORT' not in screen_kt and 'UnlockGate.SHORT' not in main_kt,
+      'v2.3.1: no short-press unlock branch left (SHORT enum removed)')
+check('sendUnlockProgress' in net_kt and 'unlock_progress' in net_cpp,
+      'unlock progress streamed from app to firmware')
+check('onUnlockProgress' in screen_kt and 'onUnlockProgress' in main_kt,
+      'unlock progress wired screen -> activity -> network')
+check('lightingSetUnlockProgress' in le_cpp and 'UNLOCK_PROGRESS_HOLD_SEC' in le_cpp,
+      'firmware renders unlock progress on the underglow bars')
+check('UNDERGLOW_FLIP_RIGHT' in le_cpp,
+      'firmware has an explicit right underglow flip switch (排线方向差异)')
+check('sendModeLightBinds' in net_kt and 'set_mode_light' in net_cpp,
+      'mode -> light binding command wired end to end')
+check('md_light' in net_cpp and 'modeLight' in net_cpp,
+      'firmware persists mode->light bindings in NVS and echoes them in cfg')
+check('netOtaNoteActiveMode' in net_cpp and 'netOtaNoteActiveMode' in read(os.path.join(ROOT_FW, r'src\main.cpp')),
+      'firmware auto-applies the bound light when drive mode changes')
+check('modeLightBinds' in drawer_kt and 'onBindModeLight' in drawer_kt,
+      'drawer exposes per-mode light binding UI')
+check('mode_light_binds' in main_kt and 'SharedPreferences' in main_kt,
+      'app keeps its own copy of the bindings (dual-side save)')
+
+# 批次 12（v2.3.1）：歌曲导入（简谱 / MIDI）+ 流式蜂鸣器
+audio_dir = os.path.join(KT, 'audio')
+midi_kt = read(os.path.join(audio_dir, 'MidiParser.kt'))
+textp_kt = read(os.path.join(audio_dir, 'BuzzerTextParser.kt'))
+preview_kt = read(os.path.join(audio_dir, 'BuzzerPreview.kt'))
+fw_hw = read(os.path.join(ROOT_FW, r'src\hw_drivers.cpp'))
+fw_hw_h = read(os.path.join(ROOT_FW, r'include\hw_drivers.h'))
+fw_main = read(os.path.join(ROOT_FW, r'src\main.cpp'))
+check('BUZZER_STREAM_CAP' in fw_cfg and 'BUZZER_STREAM_APPEND' in fw_cfg,
+      'firmware defines buzzer stream buffer / batch limits')
+check('buzzer_stream_begin' in net_cpp and 'buzzer_stream_append' in net_cpp
+      and 'buzzer_stream_end' in net_cpp and 'buzzer_stream_abort' in net_cpp
+      and 'buzzer_stream_flush' in net_cpp,
+      'firmware implements all six buzzer_stream_* commands')
+check('hwBuzzerStreamAppend' in fw_hw and 'hwBuzzerStreamCredit' in fw_hw,
+      'firmware stream ring buffer tracks credit/played')
+check('hwBuzzerEmergencySilence' in fw_hw_h and 'hwBuzzerEmergencySilence' in fw_main,
+      'firmware silences the buzzer immediately on ESTOP')
+check('\\"code\\":8' in net_cpp,
+      'firmware answers unknown WS commands with err code 8 (app feature detection)')
+check('buzzerStreamBegin' in net_kt and 'buzzerStreamAppend' in net_kt
+      and 'BuzzerStreamState' in net_kt,
+      'app sends buzzer_stream_* and tracks credit/played acks')
+check('MidiParser' in main_kt and 'selectMelody' in main_kt and 'BuzzerPreview' in main_kt,
+      'app imports .mid, picks a melody track and previews it locally')
+check('BuzzerTextParser' in drawer_kt and 'parseText' in drawer_kt,
+      'drawer parses jianpu / f:ms / json song text')
+check('AudioTrack' in preview_kt and 'isPlaying' in preview_kt,
+      'local preview synthesises square wave via AudioTrack')
+check('data class BuzzerNote' in midi_kt and 'data class TrackInfo' in midi_kt,
+      'audio package owns the single BuzzerNote model + MIDI track summary')
 
 if failures:
     print('\nFAILED (%d checks):' % len(failures))

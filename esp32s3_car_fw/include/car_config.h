@@ -70,6 +70,11 @@ constexpr uint16_t LED_MAX_MA       = 1500;   // FastLED software power limit (p
 constexpr uint8_t  MATRIX_ROWS      = 4;
 constexpr uint8_t  MATRIX_COLS      = 18;
 constexpr uint8_t  BUZZER_MAX_SEQ   = 128;    // v2.2 custom buzzer_seq note capacity
+// v2.3.1 buzzer_stream: ring buffer for streamed songs (docs/蜂鸣器-歌曲导入方案-v2.md §4.2)
+constexpr uint16_t BUZZER_STREAM_CAP    = 256; // ring capacity in notes (256 x 4 B = 1 KB)
+constexpr uint16_t BUZZER_STREAM_LOW    = 96;  // credit refill threshold (~300 ms of audio)
+constexpr uint16_t BUZZER_STREAM_START  = 32;  // auto-start once this many notes are buffered
+constexpr uint16_t BUZZER_STREAM_APPEND = 64;  // max notes accepted per append batch
 
 constexpr uint32_t UDP_SOFT_BRAKE_MS = 200;   // Network jitter level 1 -> smooth ramp-down
 constexpr uint32_t UDP_HARD_LOCK_MS  = 1500;  // Network loss level 2 -> latch Q1 OFF
@@ -104,8 +109,15 @@ constexpr float    STREET_TSM_GAIN_SCALE        = 0.0f;   // 普通模式保持�
 constexpr float    MOTOR_COAST_RPM_THRESH       = 5.0f;   // |tgt| < 5 RPM -> BRIDGE_COAST
 constexpr float    MOTOR_STICTION_RPM_ENGAGE    = 6.0f;   // [待实车标定] |tgt| >= 6 RPM 激活闭环与破静摩擦辅助（高于 COAST 门限无冲突）
 constexpr float    MOTOR_STICTION_MEAS_THRESH   = 8.0f;   // [待实车标定] |meas| < 8 RPM (~1.1 PCNT count/10ms) 判定尚未起转
-constexpr float    MOTOR_STICTION_PWM_MIN       = 42.0f;  // [待实车标定] 破静摩擦最小驱动 PWM (约 16.5%)
-constexpr uint32_t MOTOR_STICTION_RAMP_MS       = 75;     // [待实车标定] 破静摩擦软斜坡时长 (50-100ms 防阶跃猛冲)
+constexpr float    MOTOR_STICTION_PWM_MIN       = 58.0f;  // [待实车标定] 破静摩擦最小驱动 PWM (约 22.7%，v2.3.1 由 42 上调：42 时低油门仍顶不动)
+constexpr float    MOTOR_KICK_PWM               = 95.0f;  // [待实车标定] 斜坡前段 kick 脉冲占空（约 37%，先顶过静摩擦再回落 PWM_MIN）
+constexpr uint32_t MOTOR_KICK_MS                = 45;     // [待实车标定] kick 脉冲时长
+constexpr uint32_t MOTOR_STICTION_RAMP_MS       = 120;    // [待实车标定] 破静摩擦软斜坡时长 (v2.3.1 由 75 上调，配合更高 PWM_MIN 减少阶跃猛冲)
+// v2.3.1 摇杆油门整形：真机反馈「推少了不动、用力一点就窜」= 线性映射在低端落在
+// 电机死区之下。对 |x| 做指数 <1 的整形并给 3% 死区，低行程即可跨过破静摩擦、
+// 同时不改变满行程极速。
+constexpr float    STICK_SHAPING_EXP            = 0.75f;  // 指数整形：x^0.75（1.0 = 线性）
+constexpr float    STICK_DEADBAND               = 0.012f; // 1.2% 死区（v2.3.1 从 0.03 回退：0.03 让"推少了不动"更明显；App 侧另有 8% 摇杆死区）
 constexpr float    MOTOR_LOW_SPEED_KI_SCALE     = 1.35f;  // [待实车标定] 低速段(|tgt|<60 RPM)有效 Ki 倍率（受 pidInteg_ ±180 限幅保护）
 // 失步检测的武装门槛必须与破静摩擦的闭环门槛对齐（都取 MOTOR_STICTION_RPM_ENGAGE = 6 RPM）。
 // 旧值 25 RPM 会在 约 6..25 RPM 之间留下空洞：tgt 落在这一档时既不清计时也不计时，
@@ -115,6 +127,13 @@ constexpr float    ENCODER_FAULT_MEAS_RPM       = 2.0f;   // [待实车标定] �
 // 超时取 550ms：破静摩擦软斜坡要 75ms 才把最小驱动拉满，实车起转还需要一段机械延迟。
 // 保留 75ms 斜坡期内不误判的余量（计时包含斜坡），又不会让真实卡死等太久。
 constexpr uint32_t ENCODER_FAULT_TIMEOUT_MS     = 550;    // [待实车标定] 500-600ms 无编码器反馈即单轮 COAST + 清积分（> MOTOR_STICTION_RAMP_MS 并留机械起转余量）
+
+// v2.3.1 失步锁存自动重试：锁存后 PWM 归零，编码器不可能自己恢复，如果只等摇杆回中，
+// 轮子会一直死着（真机反馈「轻推卡死、加大油门也不动」）。改为冷却后自动重试，连续
+// 失败 N 次才保持锁存并把 FAULT_ENCODER_STALL 报给 App；摇杆回中立即清空计数。
+constexpr uint32_t ENCODER_RETRY_COOLDOWN_MS    = 600;    // 每次重试前的冷却时间
+constexpr uint8_t  ENCODER_RETRY_MAX            = 3;      // 连续重试上限（之后进入长退避，再开新一轮）
+constexpr uint32_t ENCODER_RETRY_RESTART_MS     = 2000;   // 用尽重试后的长退避时间，之后重新开始一轮
 
 // Dev-only fallback defaults (blocked when -DPRODUCTION_BUILD is active; runtime NVS overrides)
 #ifndef DEFAULT_AP_SSID

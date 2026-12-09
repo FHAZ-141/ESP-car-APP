@@ -660,6 +660,33 @@ static size_t     customSeqLen = 0;
 static size_t     customSeqIdx = 0;
 static bool       buzPlayingSeq = false;
 
+// ---- v2.3.1: streamed-song ring buffer (buzzer_stream) ----
+// Pushed by the WebSocket task, popped by hwBuzzerTick() in the loop task -> guarded by
+// streamMux. Only hwBuzzerApplyState() (called from the tick) writes MCPWM registers.
+static BuzzerNote   streamBuf[BUZZER_STREAM_CAP];
+static uint16_t     streamHead    = 0;
+static uint16_t     streamCount   = 0;
+static uint32_t     streamPlayed  = 0;
+static bool         streamActive  = false;
+static bool         streamEnded   = false;
+static bool         streamPlaying = false;
+static volatile bool streamEstopPending = false;
+static portMUX_TYPE streamMux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool hwBuzzerStreamPop(BuzzerNote* out) {
+  bool ok = false;
+  portENTER_CRITICAL(&streamMux);
+  if (streamCount > 0) {
+    *out = streamBuf[streamHead];
+    streamHead = static_cast<uint16_t>((streamHead + 1) % BUZZER_STREAM_CAP);
+    streamCount--;
+    streamPlayed++;
+    ok = true;
+  }
+  portEXIT_CRITICAL(&streamMux);
+  return ok;
+}
+
 void hwBuzzerBeep(uint16_t freqHz, uint16_t durMs) {
   buzPlayingSong = false;
   buzPlayingSeq  = false;
@@ -692,6 +719,111 @@ void hwBuzzerPlaySequence(const BuzzerNote* notes, size_t count) {
   buzStopMs      = millis();
 }
 
+void hwBuzzerStreamBegin() {
+  portENTER_CRITICAL(&streamMux);
+  streamHead    = 0;
+  streamCount   = 0;
+  streamPlayed  = 0;
+  streamActive  = true;
+  streamEnded   = false;
+  streamPlaying = false;
+  portEXIT_CRITICAL(&streamMux);
+  // Streaming takes over from any legacy source (song / sequence / warning).
+  buzPlayingSeq  = false;
+  buzPlayingSong = false;
+  buzPlayingWarn = false;
+  buzStopMs      = 0;
+  hwBuzzerSilence();
+}
+
+int hwBuzzerStreamAppend(const BuzzerNote* notes, size_t count) {
+  if (!notes || count == 0) return -4;
+  int rc = 0;
+  portENTER_CRITICAL(&streamMux);
+  if (!streamActive) {
+    rc = -1;
+  } else if (count > BUZZER_STREAM_APPEND) {
+    rc = -4;
+  } else if (static_cast<uint32_t>(streamCount) + count > BUZZER_STREAM_CAP) {
+    rc = -2;  // whole batch rejected, never a partial write
+  } else {
+    for (size_t i = 0; i < count; i++) {
+      streamBuf[(streamHead + streamCount + i) % BUZZER_STREAM_CAP] = notes[i];
+    }
+    streamCount = static_cast<uint16_t>(streamCount + count);
+    // Auto-start, or resume/start immediately when the tail has already been announced.
+    if (!streamPlaying && (streamCount >= BUZZER_STREAM_START || streamEnded)) {
+      streamPlaying = true;
+    }
+  }
+  portEXIT_CRITICAL(&streamMux);
+  return rc;
+}
+
+void hwBuzzerStreamEnd() {
+  portENTER_CRITICAL(&streamMux);
+  streamEnded = true;
+  if (streamCount > 0) streamPlaying = true;  // short songs (< BUZZER_STREAM_START) must still play
+  portEXIT_CRITICAL(&streamMux);
+}
+
+void hwBuzzerStreamAbort() {
+  portENTER_CRITICAL(&streamMux);
+  streamHead = 0;
+  streamCount = 0;
+  streamActive = false;
+  streamEnded = false;
+  streamPlaying = false;
+  portEXIT_CRITICAL(&streamMux);
+  buzStopMs = 0;
+  hwBuzzerSilence();
+}
+
+void hwBuzzerStreamFlush() {
+  portENTER_CRITICAL(&streamMux);
+  streamHead = 0;
+  streamCount = 0;
+  streamPlaying = false;
+  portEXIT_CRITICAL(&streamMux);
+  hwBuzzerSilence();
+}
+
+bool hwBuzzerStreamActive() {
+  return streamActive;
+}
+
+bool hwBuzzerStreamEnded() {
+  return streamEnded;
+}
+
+uint16_t hwBuzzerStreamCredit() {
+  uint16_t credit = 0;
+  portENTER_CRITICAL(&streamMux);
+  credit = static_cast<uint16_t>(BUZZER_STREAM_CAP - streamCount);
+  portEXIT_CRITICAL(&streamMux);
+  return credit;
+}
+
+uint16_t hwBuzzerStreamBuffered() {
+  uint16_t n = 0;
+  portENTER_CRITICAL(&streamMux);
+  n = streamCount;
+  portEXIT_CRITICAL(&streamMux);
+  return n;
+}
+
+uint32_t hwBuzzerStreamPlayed() {
+  uint32_t p = 0;
+  portENTER_CRITICAL(&streamMux);
+  p = streamPlayed;
+  portEXIT_CRITICAL(&streamMux);
+  return p;
+}
+
+void hwBuzzerEmergencySilence() {
+  streamEstopPending = true;  // consumed by the loop task in hwBuzzerTick()
+}
+
 void hwBuzzerWarnPulse() {
   // Non-blocking: only arms the two-beep pattern, hwBuzzerTick() advances it.
   buzPlayingSong = false;
@@ -703,6 +835,10 @@ void hwBuzzerWarnPulse() {
 
 void hwBuzzerTick() {
   uint32_t now = millis();
+  if (streamEstopPending) {  // ESTOP from the control side: drop the stream and mute now
+    streamEstopPending = false;
+    hwBuzzerStreamAbort();
+  }
   hwBuzzerApplyState(now); // only place that writes MCPWM registers (loop task, not Core1 control)
   if (buzPlayingWarn) {
     if (now >= buzStopMs) {
@@ -736,6 +872,28 @@ void hwBuzzerTick() {
       } else {
         buzPlayingSeq = false;
         hwBuzzerSilence();
+      }
+    }
+  } else if (streamPlaying) {
+    if (now >= buzStopMs) {
+      BuzzerNote bn = {};
+      if (hwBuzzerStreamPop(&bn)) {
+        if (bn.freq > 0) hwBuzzerStartTone(bn.freq);
+        else hwBuzzerSilence();
+        buzStopMs = now + (bn.durMs > 0 ? bn.durMs : 10);
+      } else {
+        // Underrun: stay in the stream and wait for the App to refill (credit is back to full).
+        hwBuzzerSilence();
+        buzStopMs = now + 10;
+        bool finished = false;
+        portENTER_CRITICAL(&streamMux);
+        if (streamEnded) {
+          streamPlaying = false;
+          streamActive  = false;
+          finished = true;
+        }
+        portEXIT_CRITICAL(&streamMux);
+        if (finished) buzStopMs = 0;
       }
     }
   } else if (buzStopMs != 0 && now >= buzStopMs) {

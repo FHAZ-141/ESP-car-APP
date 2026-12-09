@@ -81,9 +81,18 @@ CRGB gHwLeds[LED_TOTAL_COUNT];
 #endif
 
 // Physical 120-LED mapping verified on welded strips (v3.4):
+// v2.3.1 修正：两条底面灯条排线方向不一致（真机实测普通漂移前进时「左底灯往后、右底灯
+// 往前」，即左右呈镜像）。这里把两侧的 y 方向统一到同一物理方向，并留下两个编译期开关
+// 便于实车一键翻转（改 1 即把该侧灯条反向）。
+#ifndef UNDERGLOW_FLIP_LEFT
+#define UNDERGLOW_FLIP_LEFT 0
+#endif
+#ifndef UNDERGLOW_FLIP_RIGHT
+#define UNDERGLOW_FLIP_RIGHT 0
+#endif
 inline uint16_t idxFront(uint8_t x)  { return (x < 16) ? (15 - x) : 0; }
-inline uint16_t idxUnderL(uint8_t y) { return (y < 16) ? (16 + y) : 16; }
-inline uint16_t idxUnderR(uint8_t y) { return (y < 16) ? (47 - y) : 32; }
+inline uint16_t idxUnderL(uint8_t y) { return (y < 16) ? (16 + (UNDERGLOW_FLIP_LEFT ? (15 - y) : y)) : 16; }
+inline uint16_t idxUnderR(uint8_t y) { return (y < 16) ? (32 + (UNDERGLOW_FLIP_RIGHT ? (15 - y) : y)) : 32; }
 
 inline uint16_t rearXY(uint8_t col, uint8_t row) {
   return rearMatrixIndex(col, row);
@@ -503,6 +512,51 @@ void renderCustomEffect(LightRgb leds[LED_TOTAL_COUNT], float dt, uint32_t rgb, 
   }
 }
 
+// ---- v2.3.1 解锁进度层（App 长按解锁期间 0..100 实时下发）----
+static int   gUnlockProgress        = -1;    // -1 = 关闭，0..100 = 进度
+static float gUnlockProgressHoldSec = 0.0f;  // 距离上次更新的时长，用于断连自动关闭
+static constexpr float UNLOCK_PROGRESS_HOLD_SEC = 2.0f;
+
+// 公共设置入口在匿名命名空间之外定义（见文件末尾），这里只有内部状态与绘制。
+// 进度层：两条底灯从后(y=15)向前(y=0)逐段点亮，前灯环保持暗蓝底；
+// 100% 时整圈转白，提示「松手即解锁」。
+static void applyUnlockProgressUnderglow(LightRgb leds[LED_TOTAL_COUNT], int pct) {
+  // 仅覆盖两条底灯：y=15（车尾）先亮，向 y=0（车头）推进；不动前灯环与尾灯
+  for (uint8_t y = 0; y < 16; y++) {
+    const int lit = (pct * 16) / 100;      // 0..16 段
+    const int fromTail = 15 - static_cast<int>(y);
+    const LightRgb c = (fromTail < lit) ? rgbOf(0, 160, 255) : rgbOf(0, 12, 26);
+    leds[idxUnderL(y)] = c;
+    leds[idxUnderR(y)] = c;
+  }
+}
+
+static void applyUnlockProgress(LightRgb leds[LED_TOTAL_COUNT], int pct) {
+  const LightRgb dimBlue = rgbOf(0, 18, 40);
+  for (int i = 0; i < LED_TOTAL_COUNT; i++) leds[i] = rgbOf(0, 0, 0);
+  for (uint8_t x = 0; x < 16; x++) leds[idxFront(x)] = dimBlue;
+
+  if (pct >= 100) {
+    // 100% = 「可以松手了」：整圈冷白但只给 60% 通道值（外层再压 45 亮度上限），
+    // 不做 120 灯满白常亮（1500mA 限流下会明显压降、锁车态也不该这么费电）。
+    const LightRgb done = rgbOf(150, 150, 150);
+    for (int i = 0; i < LED_TOTAL_COUNT; i++) leds[i] = done;
+    return;
+  }
+  // 0..100 → 0..16 段；从车尾往前长
+  int seg = (pct * 16) / 100;
+  if (pct > 0 && seg == 0) seg = 1;
+  const float u = static_cast<float>(pct) / 100.0f;
+  const LightRgb tip = rgbOf(0, static_cast<int>(120 + 135 * u), static_cast<int>(255 - 60 * u));
+  const LightRgb trail = rgbOf(0, 40, 90);
+  for (uint8_t y = 0; y < 16; y++) {
+    const int order = 15 - y;  // 0 = 车尾
+    const LightRgb col = (order < seg) ? tip : trail;
+    leds[idxUnderL(y)] = col;
+    leds[idxUnderR(y)] = col;
+  }
+}
+
 // ---- Mode 5: Cyber Pulse ----
 void renderCyberPulse(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, float dt) {
   float avgRpm = 0.25f * (tel.wheelRpm[0] + tel.wheelRpm[1] + tel.wheelRpm[2] + tel.wheelRpm[3]);
@@ -753,6 +807,18 @@ void applyLockedAmbient(LightRgb leds[LED_TOTAL_COUNT], float dt) {
 
 } // namespace
 
+// ---- v2.3.1 解锁进度：公共设置入口（外部链接，供 net_ota.cpp 调用）----
+void lightingSetUnlockProgress(int pct) {
+  if (pct < 0) {
+    gUnlockProgress = -1;
+  } else {
+    gUnlockProgress = (pct > 100) ? 100 : pct;
+  }
+  gUnlockProgressHoldSec = 0.0f;
+}
+
+int lightingGetUnlockProgress() { return gUnlockProgress; }
+
 void lightingResetClock() {
   gClk = LightingClockState{};
 }
@@ -779,9 +845,29 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
     gClk.lowBatLatched = false;
   }
 
+  // L8 (v2.3.1): 解锁进度层 —— 只在「真能解锁」的两种状态下生效。
+  // 只在 LOCKED 时整层绘制；FAULT_LATCHED 下 L7 红闪必须保持可见（那是车上唯一的
+  // 本地故障指示），所以进度只画在两条底灯上、叠在红闪之上（见下面 L7 之后那段）。
+  if (gUnlockProgress >= 0) {
+    gUnlockProgressHoldSec += dt;
+    if (gUnlockProgressHoldSec > UNLOCK_PROGRESS_HOLD_SEC ||
+        (tel.safetyState != STATE_LOCKED && tel.safetyState != STATE_FAULT_LATCHED)) {
+      gUnlockProgress = -1;  // 断连/崩溃/已解锁：立刻收层，避免行驶中残留白灯
+    } else if (tel.safetyState == STATE_LOCKED) {
+      applyUnlockProgress(outLeds, gUnlockProgress);
+      const uint8_t cap = mapPerceptualBrightness(brightness);
+      return (cap > LOCK_AMBIENT_MAX_BRIGHT) ? LOCK_AMBIENT_MAX_BRIGHT : cap;
+    }
+  }
+
   // L7: Fault latched / E-Stop overrides all 120 LEDs
   if (tel.safetyState == STATE_FAULT_LATCHED) {
     applyFaultStrobe(outLeds, dt);
+    if (gUnlockProgress >= 0) {
+      applyUnlockProgressUnderglow(outLeds, gUnlockProgress);  // 只覆盖两条底灯
+      const uint8_t cap = mapPerceptualBrightness(brightness);
+      return (cap > LOCK_AMBIENT_MAX_BRIGHT) ? LOCK_AMBIENT_MAX_BRIGHT : cap;
+    }
     return mapPerceptualBrightness(brightness);
   }
 

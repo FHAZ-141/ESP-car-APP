@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import com.esp32s3.car.audio.BuzzerNote
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -42,6 +43,8 @@ data class TelemetryState(
     val torqueBias: Int = 50,
     val macroId: Int = 0,
     val matrixEnabled: Boolean = false,
+    /** v2.3.1：车端灯效/解锁进度回显（-1 = 无进度层，0..100 = 当前进度）。 */
+    val lightProgress: Int = -1,
     val yawRateDps: Float = 0f,
     val yawEstDeg: Float = 0f,
     val slipEstDeg: Float = 0f,
@@ -64,6 +67,31 @@ data class TelemetryState(
             .toInt().coerceIn(0, 100)
 }
 
+/**
+ * v2.3.1 流式蜂鸣器状态：由 buzzer_stream_* 的 ack/err 更新。
+ * credit = 车端还能再收多少音（App 必须 credit >= 批大小 才发下一批）。
+ */
+data class BuzzerStreamState(
+    val active: Boolean = false,
+    val off: Int = 0,
+    val played: Int = 0,
+    val credit: Int = 0,
+    val ended: Boolean = false,
+    val lastErrCmd: String? = null,
+    val lastErrCode: Int = 0
+)
+
+/**
+ * v2.3.1 MIDI 导入面板的状态（由 MainActivity 持有，抽屉只读展示）。
+ * tracks: MIDI 轨摘要（原始轨号 -> 展示名），点选后由 Activity 生成 csv 回填文本框。
+ */
+data class BuzzerImportState(
+    val busy: Boolean = false,
+    val error: String? = null,
+    val tracks: List<Pair<Int, String>> = emptyList(),
+    val csv: String? = null
+)
+
 /** 车端持久化的用户设定回读快照（来自 auth_ok.cfg 或 type=cfg），作为 App UI 的 Source of Truth */
 data class CarRuntimeConfig(
     val lightMode: Int = 0,
@@ -76,6 +104,8 @@ data class CarRuntimeConfig(
     val matrixEnabled: Boolean = false,
     val matrixColorHex: String = "#FFD600",
     val matrixRows: List<String> = MatrixPresets.EMPTY,
+    /** v2.3.1：驾驶模式 → 预设灯效绑定（下标 = drive mode，-1 = 未绑定） */
+    val modeLight: List<Int> = List(8) { -1 },
     val syncSeq: Int = 0
 )
 
@@ -85,6 +115,9 @@ data class CarRuntimeConfig(
 class CarNetworkClient(private val context: Context) {
     private val _telemetry = MutableStateFlow(TelemetryState())
     val telemetry: StateFlow<TelemetryState> = _telemetry
+    private val _buzzerStream = MutableStateFlow(BuzzerStreamState())
+    /** v2.3.1：流式蜂鸣器的 credit/played 回执（导入面板据此节流与显示进度） */
+    val buzzerStream: StateFlow<BuzzerStreamState> = _buzzerStream
     private val _carConfig = MutableStateFlow<CarRuntimeConfig?>(null)
     val carConfig: StateFlow<CarRuntimeConfig?> = _carConfig
     private var cfgSyncCounter = 0
@@ -323,13 +356,36 @@ class CarNetworkClient(private val context: Context) {
             "err" -> {
                 val cmd = obj.optString("cmd", "")
                 val reason = obj.optString("reason", "ERR")
+                if (cmd.startsWith("buzzer_stream")) {
+                    _buzzerStream.value = _buzzerStream.value.copy(
+                        active = false,
+                        lastErrCmd = cmd,
+                        lastErrCode = obj.optInt("code", 0)
+                    )
+                }
                 _telemetry.value = _telemetry.value.copy(
                     lastCmdError = if (cmd.isNotEmpty()) "$cmd:$reason" else reason
                 )
             }
             "ack" -> {
+                val ackCmd = obj.optString("cmd", "")
+                if (ackCmd.startsWith("buzzer_stream")) {
+                    val cur = _buzzerStream.value
+                    val isBeginOrAppend = ackCmd == "buzzer_stream_begin" ||
+                        ackCmd == "buzzer_stream_append" ||
+                        ackCmd == "buzzer_stream_status"
+                    _buzzerStream.value = cur.copy(
+                        active = obj.optBoolean("active", isBeginOrAppend),
+                        off = obj.optInt("off", cur.off),
+                        played = obj.optInt("played", cur.played),
+                        credit = obj.optInt("credit", cur.credit),
+                        ended = obj.optBoolean("ended", ackCmd == "buzzer_stream_end" || cur.ended),
+                        lastErrCmd = null,
+                        lastErrCode = 0
+                    )
+                }
                 _telemetry.value = _telemetry.value.copy(
-                    lastAckCmd = obj.optString("cmd", ""),
+                    lastAckCmd = ackCmd,
                     lastCmdError = null
                 )
             }
@@ -353,6 +409,7 @@ class CarNetworkClient(private val context: Context) {
                     torqueBias = obj.optInt("torqueBias", _telemetry.value.torqueBias),
                     macroId = obj.optInt("macroId", 0),
                     matrixEnabled = obj.optBoolean("matrixEn", _telemetry.value.matrixEnabled),
+            lightProgress = obj.optInt("lp", _telemetry.value.lightProgress),
                     yawRateDps = obj.optDouble("yawRateDps", 0.0).toFloat(),
                     yawEstDeg = obj.optDouble("yawEstDeg", 0.0).toFloat(),
                     slipEstDeg = obj.optDouble("slipEstDeg", 0.0).toFloat(),
@@ -397,6 +454,12 @@ class CarNetworkClient(private val context: Context) {
             _carConfig.value?.matrixRows ?: MatrixPresets.EMPTY
         }
         val prev = _carConfig.value ?: CarRuntimeConfig()
+        val modeLightArr = cfgObj.optJSONArray("modeLight")
+        val modeLight = if (modeLightArr != null) {
+            List(8) { idx -> modeLightArr.optInt(idx, -1).let { if (it in 0..5) it else -1 } }
+        } else {
+            prev.modeLight
+        }
         _carConfig.value = CarRuntimeConfig(
             lightMode = cfgObj.optInt("lightMode", prev.lightMode).coerceIn(0, 7),
             lightBright = cfgObj.optInt("lightBright", prev.lightBright).coerceIn(0, 255),
@@ -408,6 +471,7 @@ class CarNetworkClient(private val context: Context) {
             matrixEnabled = cfgObj.optBoolean("matrixEn", prev.matrixEnabled),
             matrixColorHex = cfgObj.optString("matrixColor", prev.matrixColorHex).ifBlank { prev.matrixColorHex },
             matrixRows = rows,
+            modeLight = modeLight,
             syncSeq = ++cfgSyncCounter
         )
     }
@@ -482,12 +546,113 @@ class CarNetworkClient(private val context: Context) {
         ws?.send(JSONObject().put("cmd", "buzzer_seq").put("notes", arr).toString())
     }
 
+    // ---------------- v2.3.1 流式蜂鸣器（buzzer_stream_*） ----------------
+
+    /**
+     * 开一个流。sid 由 App 生成（建议 System.currentTimeMillis() and 0xFFFFFFFF，非 0），
+     * total = 总音符数（≤128）。车端回 ack{buffered, played, credit, err}。
+     */
+    fun buzzerStreamBegin(sid: Long, total: Int) {
+        ws?.send(
+            JSONObject()
+                .put("cmd", "buzzer_stream_begin")
+                .put("sid", sid and 0xFFFFFFFFL)
+                .put("total", total.coerceIn(1, 128))
+                .toString()
+        )
+    }
+
+    /** 追加一批（服务端上限 64；off 是该批第一个音在整首里的绝对下标） */
+    fun buzzerStreamAppend(sid: Long, off: Int, notes: List<BuzzerNote>) {
+        if (notes.isEmpty()) return
+        val arr = JSONArray()
+        notes.take(64).forEach { n ->
+            arr.put(
+                JSONObject()
+                    .put("f", n.freqHz.coerceIn(0, 8000))
+                    .put("ms", n.durationMs.coerceIn(1, 5000))
+            )
+        }
+        ws?.send(
+            JSONObject()
+                .put("cmd", "buzzer_stream_append")
+                .put("sid", sid and 0xFFFFFFFFL)
+                .put("off", off.coerceAtLeast(0))
+                .put("notes", arr)
+                .toString()
+        )
+    }
+
+    /** 查一下车端缓冲/credit（断线重连后用来对齐，不必重发整首） */
+    fun buzzerStreamStatus(sid: Long) {
+        ws?.send(
+            JSONObject()
+                .put("cmd", "buzzer_stream_status")
+                .put("sid", sid and 0xFFFFFFFFL)
+                .toString()
+        )
+    }
+
+    /** 声明"没有更多了"：车端会播放完缓冲再结束 */
+    fun buzzerStreamEnd(sid: Long) {
+        ws?.send(
+            JSONObject()
+                .put("cmd", "buzzer_stream_end")
+                .put("sid", sid and 0xFFFFFFFFL)
+                .toString()
+        )
+    }
+
+    /** 中止播放并丢弃缓冲（用户停止 / ESTOP 场景） */
+    fun buzzerStreamAbort(sid: Long) {
+        ws?.send(
+            JSONObject()
+                .put("cmd", "buzzer_stream_abort")
+                .put("sid", sid and 0xFFFFFFFFL)
+                .toString()
+        )
+    }
+
+    /** 只清空缓冲、不回拍子，用于重连后清残留音 */
+    fun buzzerStreamFlush(sid: Long) {
+        ws?.send(
+            JSONObject()
+                .put("cmd", "buzzer_stream_flush")
+                .put("sid", sid and 0xFFFFFFFFL)
+                .toString()
+        )
+    }
+
+    fun resetBuzzerStreamState() {
+        _buzzerStream.value = BuzzerStreamState()
+    }
+
     fun sendTorqueBias(frontPct: Int) {
         ws?.send(JSONObject().put("cmd", "set_torque_bias").put("frontPct", frontPct.coerceIn(0, 100)).toString())
     }
 
+    /** v2.3.1：下发「驾驶模式 → 预设灯效」绑定（binds[driveMode] = 0..5，-1 = 不绑定） */
+    fun sendModeLightBinds(binds: List<Int>) {
+        val arr = JSONArray()
+        binds.take(8).forEach { v -> arr.put(if (v in 0..5) v else -1) }
+        ws?.send(JSONObject().put("cmd", "set_mode_light").put("binds", arr).toString())
+    }
+
     fun sendHeadlessZero() {
         ws?.send(JSONObject().put("cmd", "headless_zero").toString())
+    }
+
+    /**
+     * v2.3.1 解锁进度：App 长按解锁期间持续下发 0..100，固件用两条底灯显示进度。
+     * pct < 0 表示取消（松手/放弃），固件立刻关闭进度层。
+     */
+    fun sendUnlockProgress(pct: Int) {
+        ws?.send(
+            JSONObject()
+                .put("cmd", "unlock_progress")
+                .put("pct", pct.coerceIn(-1, 100))
+                .toString()
+        )
     }
 
     fun sendGyroCal() {

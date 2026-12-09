@@ -29,3 +29,7 @@ void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYP
 void netOtaLoop();
 NetRuntimeConfig netGetUiConfig();
 bool netIsApStarted();
+// v2.3.1：驾驶模式 → 灯效绑定（游标 / 自动套用 / 只读查询）
+void netOtaNoteActiveMode(uint8_t driveMode);
+void netOtaApplyModeLight(uint8_t driveMode);
+void netOtaGetModeLightBindings(int8_t out[8]);
