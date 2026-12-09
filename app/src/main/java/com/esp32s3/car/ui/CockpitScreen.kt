@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.protocol.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -91,6 +92,15 @@ fun CockpitRootScreen(
     onHornWarn: () -> Unit,
     onPlaySong: () -> Unit,
     onPlayBuzzerSeq: (List<Pair<Int, Int>>) -> Unit,
+    /** v2.3.1 歌曲导入（透传给抽屉的导入面板） */
+    buzzerImport: BuzzerImportState = BuzzerImportState(),
+    buzzerStream: BuzzerStreamState = BuzzerStreamState(),
+    onImportMidi: () -> Unit = {},
+    onPickMidiTrack: (Int) -> Unit = {},
+    onPreviewBuzzer: (List<BuzzerNote>) -> Unit = {},
+    onStopBuzzerPreview: () -> Unit = {},
+    onSendBuzzerStream: (List<BuzzerNote>) -> Unit = {},
+    onSendBuzzerAbort: () -> Unit = {},
     onMacroTrigger: (MacroPreset) -> Unit,
     onLightChange: (mode: Int, bright: Int, colorHex: String, pattern: Int, speed: Int) -> Unit,
     onMatrixPreset: (String) -> Unit,
@@ -411,6 +421,14 @@ fun CockpitRootScreen(
                 onHornWarn = onHornWarn,
                 onPlaySong = onPlaySong,
                 onPlayBuzzerSeq = onPlayBuzzerSeq,
+                buzzerImport = buzzerImport,
+                buzzerStream = buzzerStream,
+                onImportMidi = onImportMidi,
+                onPickMidiTrack = onPickMidiTrack,
+                onPreviewBuzzer = onPreviewBuzzer,
+                onStopBuzzerPreview = onStopBuzzerPreview,
+                onSendBuzzerStream = onSendBuzzerStream,
+                onSendBuzzerAbort = onSendBuzzerAbort,
                 onFanChange = onFanChange,
                 onTsmChange = onTsmChange,
                 onTorqueChange = onTorqueChange,
