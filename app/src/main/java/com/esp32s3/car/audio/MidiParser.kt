@@ -228,7 +228,7 @@ object MidiParser {
         } else {
             var t = 0L
             for (n in source) {
-                work.add(WorkNote(n.freqHz, pitchFromFreq(n.freqHz), t, n.durationMs.toLong()))
+                work.add(WorkNote(n.freqHz, pitchFromFreq(n.freqHz), t, n.durationMs))
                 t += maxOf(0, n.durationMs).toLong()
             }
         }
