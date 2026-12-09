@@ -122,6 +122,8 @@ void taskLightingCore1(void* pv) {
     portENTER_CRITICAL(&gTelMux);
     snap = gTel;
     portEXIT_CRITICAL(&gTelMux);
+    // v2.3.1：驾驶模式变化时套用该模式绑定的灯效（会话主题语义，不写 NVS）
+    netOtaNoteActiveMode(snap.activeMode);
     NetRuntimeConfig ui = netGetUiConfig();
     LightMatrixOverlay mat;
     mat.enabled = ui.matrix.enabled;
@@ -150,6 +152,10 @@ void setup() {
 
 void loop() {
   netOtaLoop();
+  // v2.3.1: an ESTOP latch must silence the buzzer immediately (streaming songs included).
+  if ((gEngine.getFaultMask() & FAULT_ESTOP) != 0 && hwBuzzerStreamActive()) {
+    hwBuzzerEmergencySilence();
+  }
   hwBuzzerTick();
   // Fan policy: a locked / latched car must not keep blowing. Force 0 % in LOCKED and
   // FAULT_LATCHED; only ARMED / SOFT_BRAKE pass the UI duty through. No deep sleep here,

@@ -10,6 +10,18 @@ static inline float clampf(float v, float lo, float hi) {
   return (v < lo) ? lo : (v > hi ? hi : v);
 }
 
+// v2.3.1 摇杆油门整形（真机反馈「推少了不动、用力一点就窜」）：
+//   1) 3% 死区，避免摇杆机械漂移造成蠕行；
+//   2) |x| 取 x^0.75（<1 的指数把低行程抬高），满行程仍为 1.0，极速不受影响。
+// 只作用于运动映射，不影响 areInputsZero()/解锁门控使用的原始油门。
+static inline float shapeStick(float x) {
+  const float a = fabsf(x);
+  if (a <= STICK_DEADBAND) return 0.0f;
+  const float n = clampf((a - STICK_DEADBAND) / (1.0f - STICK_DEADBAND), 0.0f, 1.0f);
+  const float shaped = powf(n, STICK_SHAPING_EXP);
+  return (x < 0.0f) ? -shaped : shaped;
+}
+
 // ============================================================================
 //  Internal state lock
 // ----------------------------------------------------------------------------
@@ -81,6 +93,9 @@ void MotionSafetyEngine::resetLocked() {
     stictionRampMs_[i] = 0;
     encZeroMs_[i] = 0;
     encFaultLatched_[i] = false;
+    encHardLatch_[i] = false;
+    encRetryCount_[i] = 0;
+    encRetryCooldownMs_[i] = 0;
   }
   prevYawErr_ = 0.0f;
   slipEstDeg_ = 0.0f;
@@ -143,6 +158,9 @@ void MotionSafetyEngine::triggerFaultLocked(uint16_t bit) {
     stictionRampMs_[i] = 0;
     encZeroMs_[i] = 0;
     encFaultLatched_[i] = false;
+    encHardLatch_[i] = false;
+    encRetryCount_[i] = 0;
+    encRetryCooldownMs_[i] = 0;
   }
 }
 
@@ -199,6 +217,9 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
     stictionRampMs_[i] = 0;
     encZeroMs_[i] = 0;
     encFaultLatched_[i] = false;
+    encHardLatch_[i] = false;
+    encRetryCount_[i] = 0;
+    encRetryCooldownMs_[i] = 0;
   }
     prevUnlockBit_ = (pkt.flags & FLAG_UNLOCK_REQ) != 0;
     return;
@@ -230,6 +251,9 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
     stictionRampMs_[i] = 0;
     encZeroMs_[i] = 0;
     encFaultLatched_[i] = false;
+    encHardLatch_[i] = false;
+    encRetryCount_[i] = 0;
+    encRetryCooldownMs_[i] = 0;
   }
       prevYawErr_ = 0.0f;
       handbrakeActive_ = false;
@@ -362,6 +386,9 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       stictionRampMs_[i] = 0;
       encZeroMs_[i] = 0;
       encFaultLatched_[i] = false;
+      encHardLatch_[i] = false;
+      encRetryCount_[i] = 0;
+      encRetryCooldownMs_[i] = 0;
     }
     faultMask_ &= ~FAULT_ENCODER_STALL;
     return cmd;
@@ -394,9 +421,10 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
         activeMacroId_ = 0;
       }
     } else {
-      float thr = clampf(lastPkt_.throttle / 1000.0f, -1.0f, 1.0f);
+      float thr = shapeStick(clampf(lastPkt_.throttle / 1000.0f, -1.0f, 1.0f));
       const float brk = clampf(lastPkt_.brake / 1000.0f, 0.0f, 1.0f);
-      const float str = clampf(lastPkt_.steer / 1000.0f, -1.0f, 1.0f); // + = left (CCW)
+      // 转向同样做整形：低速小打舵不再突变，手感与油门一致（+ = left, CCW）
+      const float str = shapeStick(clampf(lastPkt_.steer / 1000.0f, -1.0f, 1.0f));
       // Strafe is hard-disabled outside the mecanum profile.
       const float stf = (profile_ == PROFILE_MECANUM)
                             ? clampf(lastPkt_.strafe / 1000.0f, -1.0f, 1.0f)
@@ -615,6 +643,8 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       stictionRampMs_[i] = 0;
       encZeroMs_[i] = 0;
       encFaultLatched_[i] = false;
+      encRetryCount_[i] = 0;
+      encRetryCooldownMs_[i] = 0;
       continue;
     }
 
@@ -633,17 +663,56 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
     } else if (fabsf(measRpm[i]) > ENCODER_FAULT_MEAS_RPM) {
       encZeroMs_[i] = 0; // feedback reappeared: wheel is turning, not stalled
       encFaultLatched_[i] = false;
+      encRetryCount_[i] = 0;
+      encRetryCooldownMs_[i] = 0;
     } else if (fabsf(tgt[i]) < ENCODER_FAULT_TGT_RPM) {
       encZeroMs_[i] = 0; // below engage floor: no drive demand, reset only here
+      if (fabsf(tgt[i]) < MOTOR_COAST_RPM_THRESH) {
+        // 摇杆真正回中：解除硬锁存，下次推动从零预算开始（唯一的人工恢复入口）
+        encHardLatch_[i] = false;
+        encRetryCount_[i] = 0;
+        encRetryCooldownMs_[i] = 0;
+      }
     }
     if (encFaultLatched_[i]) {
+      // v2.3.1：锁存后 PWM=0，measRpm 不可能自己恢复；旧逻辑只等摇杆回中才清 latched，
+      // 于是「轻推卡死 → 加大油门也不动」。这里改成**有预算**的自动重试：
+      //   冷却 ENCODER_RETRY_COOLDOWN_MS → 清锁存并重新驱动（带 kick + 破静摩擦斜坡）；
+      //   多次仍无反馈 → 长退避；再不行 → 硬锁存，等摇杆回中才解除（避免永久满压脉冲）。
+      // 冷却/重试期间 FAULT_ENCODER_STALL 一直保持置位：不是「时有时无」的抖动。
       anyEncFault = true;
-      cmd.pwmOut[i] = 0;
-      cmd.bridgeMode[i] = BRIDGE_COAST;
-      pidInteg_[i] = 0.0f;
-      pidPrevErr_[i] = 0.0f;
-      stictionRampMs_[i] = 0;
-      continue;
+      encRetryCooldownMs_[i] += dtMs;
+      const uint32_t cooldownNeed = (encRetryCount_[i] < ENCODER_RETRY_MAX)
+                                        ? ENCODER_RETRY_COOLDOWN_MS
+                                        : ENCODER_RETRY_RESTART_MS;
+      // 全油门时不自动重试：轮子顶在墙/石头上时反复满压脉冲只会发热、拉垮电池
+      const bool retryAllowed = !encHardLatch_[i] &&
+                                fabsf(tgt[i]) <= MOTOR_MAX_RPM_NOM * 0.25f;
+      if (retryAllowed && encRetryCooldownMs_[i] >= cooldownNeed) {
+        if (encRetryCount_[i] >= ENCODER_RETRY_MAX) {
+          encRetryCount_[i]++;
+          if (encRetryCount_[i] >= ENCODER_RETRY_MAX + 1) {
+            encHardLatch_[i] = true; // 预算耗尽：保持锁存，等摇杆回中
+          }
+        } else {
+          encRetryCount_[i]++;
+        }
+        encRetryCooldownMs_[i] = 0;
+        encFaultLatched_[i] = false;
+        encZeroMs_[i] = 0;
+        stictionRampMs_[i] = 0;
+        pidInteg_[i] = 0.0f;
+        pidPrevErr_[i] = 0.0f;
+        // 本周期继续往下走，重新给一次驱动；失败会在 ENCODER_FAULT_TIMEOUT_MS 后再次锁存。
+      } else {
+        anyEncFault = true;
+        cmd.pwmOut[i] = 0;
+        cmd.bridgeMode[i] = BRIDGE_COAST;
+        pidInteg_[i] = 0.0f;
+        pidPrevErr_[i] = 0.0f;
+        stictionRampMs_[i] = 0;
+        continue;
+      }
     }
 
     const float err = tgt[i] - measRpm[i];
@@ -671,8 +740,10 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       stictionRampMs_[i] = (stictionRampMs_[i] + dtMs <= MOTOR_STICTION_RAMP_MS)
                                ? (stictionRampMs_[i] + dtMs)
                                : MOTOR_STICTION_RAMP_MS;
-      const float ramp = static_cast<float>(stictionRampMs_[i]) / static_cast<float>(MOTOR_STICTION_RAMP_MS);
-      const float minDrive = MOTOR_STICTION_PWM_MIN * ramp;
+      // 两段式：先 kick 顶过静摩擦，再回落到 PWM_MIN 平滑续推（线性从 0 爬升会白等一个斜坡）
+      const float minDrive = (stictionRampMs_[i] <= MOTOR_KICK_MS)
+                                 ? MOTOR_KICK_PWM
+                                 : MOTOR_STICTION_PWM_MIN;
       if (tgt[i] > 0.0f && out < minDrive) out = minDrive;
       else if (tgt[i] < 0.0f && out > -minDrive) out = -minDrive;
     } else {

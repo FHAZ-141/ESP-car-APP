@@ -20,9 +20,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.esp32s3.car.audio.BuzzerNote
+import com.esp32s3.car.audio.BuzzerTextParser
 import com.esp32s3.car.protocol.AppUpdateManager
+import com.esp32s3.car.protocol.BuzzerImportState
+import com.esp32s3.car.protocol.BuzzerStreamState
 import com.esp32s3.car.protocol.CachedFirmwareMeta
 import com.esp32s3.car.protocol.CarProtocolConfig
+import com.esp32s3.car.protocol.DriveModePreset
 import com.esp32s3.car.protocol.MatrixPresets
 import com.esp32s3.car.protocol.SafetyState
 import com.esp32s3.car.protocol.TelemetryState
@@ -58,6 +63,8 @@ fun RightControlDrawer(
     onLightChange: (mode: Int, bright: Int, colorHex: String, pattern: Int, speed: Int) -> Unit,
     onApplyRecommendedLighting: () -> Unit,
     onSaveLightingAsDefault: () -> Unit,
+    modeLightBinds: List<Int>,
+    onBindModeLight: (driveMode: Int, lightMode: Int) -> Unit,
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (enable: Boolean, colorHex: String, rows: List<String>) -> Unit,
@@ -67,6 +74,16 @@ fun RightControlDrawer(
     onHornWarn: () -> Unit,
     onPlaySong: () -> Unit,
     onPlayBuzzerSeq: (List<Pair<Int, Int>>) -> Unit,
+    /** v2.3.1 歌曲导入：MIDI 解析状态（由 MainActivity 持有） */
+    buzzerImport: BuzzerImportState = BuzzerImportState(),
+    /** v2.3.1 流式下发回执（credit/played），面板据此显示进度 */
+    buzzerStream: BuzzerStreamState = BuzzerStreamState(),
+    onImportMidi: () -> Unit = {},
+    onPickMidiTrack: (Int) -> Unit = {},
+    onPreviewBuzzer: (List<BuzzerNote>) -> Unit = {},
+    onStopBuzzerPreview: () -> Unit = {},
+    onSendBuzzerStream: (List<BuzzerNote>) -> Unit = {},
+    onSendBuzzerAbort: () -> Unit = {},
     onFanChange: (Int) -> Unit,
     onTsmChange: (Int) -> Unit,
     onTorqueChange: (Int) -> Unit,
@@ -137,6 +154,8 @@ fun RightControlDrawer(
                 onLightChange = onLightChange,
                 onApplyRecommendedLighting = onApplyRecommendedLighting,
                 onSaveLightingAsDefault = onSaveLightingAsDefault,
+                modeLightBinds = modeLightBinds,
+                onBindModeLight = onBindModeLight,
                 onMatrixPreset = onMatrixPreset,
                 onMatrixToggleCell = onMatrixToggleCell,
                 onMatrixApplyCustom = onMatrixApplyCustom
@@ -154,6 +173,14 @@ fun RightControlDrawer(
                 onHornWarn = onHornWarn,
                 onPlaySong = onPlaySong,
                 onPlayBuzzerSeq = onPlayBuzzerSeq,
+            buzzerImport = buzzerImport,
+            buzzerStream = buzzerStream,
+            onImportMidi = onImportMidi,
+            onPickMidiTrack = onPickMidiTrack,
+            onPreviewBuzzer = onPreviewBuzzer,
+            onStopBuzzerPreview = onStopBuzzerPreview,
+            onSendBuzzerStream = onSendBuzzerStream,
+            onSendBuzzerAbort = onSendBuzzerAbort,
                 onFanChange = onFanChange,
                 onTsmChange = onTsmChange,
                 onTorqueChange = onTorqueChange,
@@ -205,6 +232,8 @@ private fun LightingDrawerTab(
     onLightChange: (Int, Int, String, Int, Int) -> Unit,
     onApplyRecommendedLighting: () -> Unit,
     onSaveLightingAsDefault: () -> Unit,
+    modeLightBinds: List<Int>,
+    onBindModeLight: (Int, Int) -> Unit,
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (Boolean, String, List<String>) -> Unit
@@ -241,6 +270,28 @@ private fun LightingDrawerTab(
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("应用推荐灯效", false, palette, onClick = onApplyRecommendedLighting)
         DrawerChip("保存为默认灯效", false, palette, onClick = onSaveLightingAsDefault)
+    }
+
+    // v2.3.1：三个模式的灯效绑定（点一下在 0..7 里循环，同时写入 App 本地与车端 NVS）
+    Text("模式灯效绑定（点一下在灯效 0..5 里循环，App 与小车各存一份）", color = palette.textMuted, fontSize = 11.sp)
+    DriveModePreset.VISIBLE_MODES.forEach { preset ->
+        val dm = preset.mode
+        val bind = modeLightBinds.getOrNull(dm) ?: -1
+        val label = if (bind < 0) "未绑定" else "灯效 $bind"
+        DrawerChip(
+            text = "${preset.displayName} → $label",
+            active = bind >= 0,
+            palette = palette,
+            onClick = {
+                // 未绑定 → 0；已是 5（8 套灯效里可绑定的最后一套）→ 回到未绑定；其余 +1
+                val next = when {
+                    bind < 0 -> 0
+                    bind >= 5 -> -1
+                    else -> bind + 1
+                }
+                onBindModeLight(dm, next)
+            }
+        )
     }
 
     // 1. 状态模拟 L0-L7 + 三区点阵实时预览（1×16 前灯、2×16 底盘、4×18 尾灯）
@@ -438,6 +489,14 @@ private fun PeripheralsDrawerTab(
     onHornWarn: () -> Unit,
     onPlaySong: () -> Unit,
     onPlayBuzzerSeq: (List<Pair<Int, Int>>) -> Unit,
+    buzzerImport: BuzzerImportState,
+    buzzerStream: BuzzerStreamState,
+    onImportMidi: () -> Unit,
+    onPickMidiTrack: (Int) -> Unit,
+    onPreviewBuzzer: (List<BuzzerNote>) -> Unit,
+    onStopBuzzerPreview: () -> Unit,
+    onSendBuzzerStream: (List<BuzzerNote>) -> Unit,
+    onSendBuzzerAbort: () -> Unit,
     onFanChange: (Int) -> Unit,
     onTsmChange: (Int) -> Unit,
     onTorqueChange: (Int) -> Unit,
@@ -445,6 +504,22 @@ private fun PeripheralsDrawerTab(
 ) {
     var customSeqText by remember { mutableStateOf("523:160,659:160,784:200,0:40,1047:300") }
     var seqFeedback by remember { mutableStateOf<String?>(null) }
+
+    // 三种格式统一入口：解析成功回调音符列表，失败把中文原因写进 seqFeedback
+    fun parseText(text: String, onOk: (List<BuzzerNote>) -> Unit) {
+        try {
+            val notes = BuzzerTextParser.parse(text)
+            if (notes.isEmpty()) {
+                seqFeedback = "解析失败：没有解析到音符"
+                return
+            }
+            val totalMs = notes.sumOf { it.durationMs.toLong() }
+            seqFeedback = "解析到 ${notes.size} 个音，约 ${"%.1f".format(totalMs / 1000.0)} 秒"
+            onOk(notes)
+        } catch (e: Exception) {
+            seqFeedback = "解析失败：${e.message ?: "格式不支持"}"
+        }
+    }
 
     val buzzerPresets = remember {
         listOf(
@@ -463,7 +538,8 @@ private fun PeripheralsDrawerTab(
 
     Text("喇叭与音乐（内置《春日影》+ 自定义音符）", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     Text(
-        "格式：频率Hz:时长ms，逗号分隔（0Hz=休止符，最多128段；需固件 ≥2.2.0，行驶中发声需刷本版非 LEDC 固件）",
+        "文本支持三种格式：①频率:时长（523:160,659:160）②简谱（1 2 3 5 | 6 5 3 -，' 升八度 , 降八度 _ 半拍 - 延长，1=C5）③JSON。" +
+            "超过 32 个音自动走流式下发（车端边播边收，最多 128 音）。",
         color = palette.textMuted,
         fontSize = 9.sp
     )
@@ -472,6 +548,42 @@ private fun PeripheralsDrawerTab(
         DrawerChip("长鸣", false, palette, onHornLong)
         DrawerChip("双鸣", false, palette, onHornWarn)
         DrawerChip("《春日影》", true, palette, onPlaySong)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        DrawerChip(if (buzzerImport.busy) "解析中…" else "导入 .mid", false, palette) {
+            if (!buzzerImport.busy) onImportMidi()
+        }
+        DrawerChip("试听", false, palette) {
+            parseText(customSeqText) { notes ->
+                onPreviewBuzzer(notes)
+                seqFeedback = "试听 ${notes.size} 个音（手机合成，车上不下发）"
+            }
+        }
+        DrawerChip("停止", false, palette) {
+            onStopBuzzerPreview()
+            seqFeedback = "已停止试听；如需停车上的播放请点「中止」"
+        }
+    }
+    if (!buzzerImport.error.isNullOrBlank()) {
+        Text("导入失败：${buzzerImport.error}", color = palette.danger, fontSize = 9.sp)
+    }
+    if (buzzerImport.tracks.isNotEmpty()) {
+        Text("MIDI 轨道（点选一条载入到文本框）：", color = palette.textMuted, fontSize = 9.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            buzzerImport.tracks.forEach { (idx, label) ->
+                DrawerChip(label, false, palette) { onPickMidiTrack(idx) }
+            }
+        }
+    }
+    LaunchedEffect(buzzerImport.csv) {
+        val csv = buzzerImport.csv
+        if (!csv.isNullOrBlank()) {
+            customSeqText = csv
+            seqFeedback = "已载入 MIDI 轨道（可编辑后下发）"
+        }
     }
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -507,46 +619,29 @@ private fun PeripheralsDrawerTab(
             customSeqText = it
             seqFeedback = null
         },
-        label = { Text("自定义音符 (例: 523:160,659:160,0:40,784:220)", fontSize = 10.sp) },
-        singleLine = true,
+        label = { Text("曲谱文本（频率:时长 / 简谱 / JSON）", fontSize = 10.sp) },
+        minLines = 3,
+        maxLines = 6,
         modifier = Modifier.fillMaxWidth()
     )
-    DrawerChip("播放自定义音符序列 (buzzer_seq)", true, palette) {
-        val tokens = customSeqText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) {
-            seqFeedback = "解析失败：音符序列为空，请输入如 523:160,659:160"
-            return@DrawerChip
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        DrawerChip("下发到车（自动分段/流式）", true, palette) {
+            parseText(customSeqText) { notes -> onSendBuzzerStream(notes) }
         }
-        if (tokens.size > 128) {
-            seqFeedback = "解析失败：超过 128 段上限（当前 ${tokens.size} 段）"
-            return@DrawerChip
+        DrawerChip("中止播放", false, palette) {
+            onStopBuzzerPreview()
+            onSendBuzzerAbort()
+            seqFeedback = "已请求中止车端播放"
         }
-        val parsed = ArrayList<Pair<Int, Int>>(tokens.size)
-        var errorMsg: String? = null
-        for ((idx, token) in tokens.withIndex()) {
-            val parts = token.split(":")
-            if (parts.size != 2) {
-                errorMsg = "第 ${idx + 1} 段「$token」格式错误（应为 频率:时长）"
-                break
-            }
-            val f = parts[0].trim().toIntOrNull()
-            val ms = parts[1].trim().toIntOrNull()
-            if (f == null || ms == null) {
-                errorMsg = "第 ${idx + 1} 段「$token」含非整数"
-                break
-            }
-            if (f !in 0..8000 || ms !in 1..5000) {
-                errorMsg = "第 ${idx + 1} 段「$token」超范围（频率 0..8000Hz，时长 1..5000ms）"
-                break
-            }
-            parsed.add(f to ms)
-        }
-        if (errorMsg != null) {
-            seqFeedback = "解析失败：$errorMsg"
-        } else {
-            seqFeedback = "已下发 ${parsed.size} 段音符"
-            onPlayBuzzerSeq(parsed)
-        }
+    }
+    if (buzzerStream.active || buzzerStream.played > 0) {
+        val creditText = if (buzzerStream.credit > 0) "，还可再收 ${buzzerStream.credit} 个" else ""
+        val endedText = if (buzzerStream.ended) "，已收完" else ""
+        Text(
+            "车端进度：已播 ${buzzerStream.played} 个音" + creditText + endedText,
+            color = palette.ok,
+            fontSize = 9.sp
+        )
     }
     if (!seqFeedback.isNullOrBlank()) {
         Text(

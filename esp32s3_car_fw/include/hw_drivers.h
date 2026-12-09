@@ -40,4 +40,19 @@ void hwBuzzerPlaySequence(const BuzzerNote* notes, size_t count);
 void hwBuzzerWarnPulse();
 void hwBuzzerTick();
 
+// v2.3.1 streamed song playback (buzzer_stream). All functions are non-blocking;
+// hwBuzzerTick() consumes the ring buffer. Notes are pushed from the WebSocket task,
+// so the implementation guards the ring with its own critical section.
+void hwBuzzerStreamBegin();                                   // reset ring + take over playback
+int  hwBuzzerStreamAppend(const BuzzerNote* notes, size_t count); // 0 ok, -1 not active, -2 overflow, -4 bad batch
+void hwBuzzerStreamEnd();                                     // no more data (flushes tail, starts short songs)
+void hwBuzzerStreamAbort();                                   // stop + clear + silence
+void hwBuzzerStreamFlush();                                   // drop unplayed notes, keep session
+bool     hwBuzzerStreamActive();
+bool     hwBuzzerStreamEnded();
+uint16_t hwBuzzerStreamCredit();                              // free slots in the ring
+uint16_t hwBuzzerStreamBuffered();                            // notes still queued
+uint32_t hwBuzzerStreamPlayed();                              // monotonic consumed-note counter
+void hwBuzzerEmergencySilence();                              // ESTOP hook: abort stream on next tick
+
 void hwRunUsbBenchSelfTest(char cmd);

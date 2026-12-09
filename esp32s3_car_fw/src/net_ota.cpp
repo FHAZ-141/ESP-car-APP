@@ -2,6 +2,7 @@
 #include "car_config.h"
 #include "hw_drivers.h"
 #include "light_persist.h"
+#include "lighting_engine.h"
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -44,6 +45,7 @@ bool     apStarted = false;
 bool     sessionActive = false;
 uint8_t  sessionClientNum = 0;
 uint32_t sessionId = 0;
+uint32_t streamSid = 0;  // v2.3.1 buzzer_stream session id (bound on begin)
 uint8_t  sessionKey[SESSION_KEY_LEN] = {0};
 bool     hasPrevSeq = false;
 uint16_t lastUdpSeq = 0;
@@ -103,6 +105,52 @@ uint32_t uiCfgDirtyAtMs = 0;
  */
 light_persist::SavedLight lightPersistState;
 
+// ---------------------------------------------------------------------------
+// v2.3.1：驾驶模式 ↔ 灯效绑定（App 与车端各存一份，抽屉里可改）
+//   modeLightBind[mode] = 灯效编号 0..5，0xFF = 未绑定（保持用户当前选择）
+// 切模式时按「会话主题」语义套用：只改 RAM（lightOnSession），不覆盖用户
+// 保存的默认灯效，也不会被 saveUiCfgToNvs() 顺手写进 NVS。
+// ---------------------------------------------------------------------------
+static uint8_t modeLightBind[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+static uint8_t modeLightApplied = 0xFF;
+
+static String modeLightBindToCsv() {
+  String out;
+  for (uint8_t i = 0; i < 8; i++) {
+    if (i) out += ',';
+    if (modeLightBind[i] > 5) {
+      out += '-';
+    } else {
+      out += String(static_cast<int>(modeLightBind[i]));
+    }
+  }
+  return out;
+}
+
+static void modeLightBindFromCsv(const String& csv) {
+  uint8_t idx = 0;
+  int pos = 0;
+  while (idx < 8 && pos <= static_cast<int>(csv.length())) {
+    int sep = csv.indexOf(',', pos);
+    if (sep < 0) sep = static_cast<int>(csv.length());
+    String tok = csv.substring(pos, sep);
+    tok.trim();
+    bool numeric = tok.length() > 0;
+    for (size_t k = 0; k < tok.length(); k++) {
+      const char c = tok[k];
+      if (c < '0' || c > '9') { numeric = false; break; }
+    }
+    // 脏值（"abc"/"3abc"/"1.5"）一律记 0xFF，绝不静默落到灯效 0.
+    int v = -1;
+    if (tok.length() > 0 && tok != "-") {
+      if (!numeric) { modeLightBind[idx++] = 0xFF; pos = sep + 1; continue; }
+      v = tok.toInt();
+    }
+    modeLightBind[idx++] = (v < 0 || v > 5) ? 0xFF : static_cast<uint8_t>(v);
+    pos = sep + 1;
+  }
+}
+
 void markUiCfgDirty() {
   uiCfgDirty = true;
   uiCfgDirtyAtMs = millis();
@@ -129,6 +177,7 @@ void loadUiCfgFromNvs() {
     loaded.matrix.rows[r][MATRIX_COLS] = '\0';
   }
   savedTorqueBiasFrontPct = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("tq_front", 50)), 0, 100));
+  modeLightBindFromCsv(nvs.getString("md_light", ""));
   nvs.end();
 
   portENTER_CRITICAL(&gUiCfgMux);
@@ -173,6 +222,7 @@ void saveUiCfgToNvs() {
     nvs.putString(rowKeys[r], snap.matrix.rows[r]);
   }
   nvs.putUChar("tq_front", savedTorqueBiasFrontPct);
+  nvs.putString("md_light", modeLightBindToCsv());
   nvs.end();
 }
 
@@ -202,6 +252,13 @@ void populateCfgJson(JsonObject cfgObj) {
   // v2.3.0 批次 9：light* 当前是否只是会话主题（未写 NVS）。App 可用它在
   // auth_ok.cfg / get_cfg 回读时区分"车端已保存"与"临时覆盖"；旧 App 忽略即可。
   cfgObj["lightSession"] = lightPersistState.sessionActive;
+  // v2.3.1：模式→灯效绑定表（下标 = drive mode 0..7，-1 = 未绑定）
+  {
+    JsonArray modeLight = cfgObj["modeLight"].to<JsonArray>();
+    for (uint8_t i = 0; i < 8; i++) {
+      modeLight.add(modeLightBind[i] > 5 ? -1 : static_cast<int>(modeLightBind[i]));
+    }
+  }
   cfgObj["fanDutyReq"]   = snap.fanDutyPct;
   cfgObj["fanDutyOut"]   = fanOut;
   cfgObj["torqueBias"]   = savedTorqueBiasFrontPct;
@@ -405,6 +462,29 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
       light_persist::lightOnSession(lightPersistState);
     }
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_light\"}");
+  } else if (strcmp(cmd, "set_mode_light") == 0) {
+    // v2.3.1：App 下发「驾驶模式 → 预设灯效」绑定（binds[driveMode]，-1 = 不绑定）。
+    // 车端存 car_ui/md_light，切模式时由 Core1 自动套用；App 侧另有 SharedPreferences 副本。
+    JsonArray binds = doc["binds"];
+    if (doc["binds"].isNull() || !doc["binds"].is<JsonArray>() ||
+        static_cast<int>(binds.size()) != 8) {
+      ws.sendTXT(num, "{\"type\":\"error\",\"cmd\":\"set_mode_light\",\"msg\":\"binds must be array of 8\"}");
+      return;  // 不动既有绑定：半包/旧版 App 不得静默清空
+    }
+    for (uint8_t i = 0; i < 8; i++) {
+      const int v = (static_cast<int>(binds.size()) > i) ? (binds[i] | -1) : -1;
+      modeLightBind[i] = (v < 0 || v > 5) ? 0xFF : static_cast<uint8_t>(v);
+    }
+    markUiCfgDirty();
+    uint8_t curMode = 0;
+    if (gTel && gMux) {
+      portENTER_CRITICAL(gMux);
+      curMode = gTel->activeMode;
+      portEXIT_CRITICAL(gMux);
+    }
+    modeLightApplied = 0xFF;  // 强制重套一次，改动立刻可见
+    netOtaApplyModeLight(curMode);
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_mode_light\"}");
   } else if (strcmp(cmd, "set_matrix") == 0) {
     portENTER_CRITICAL(&gUiCfgMux);
     uiCfg.matrix.enabled = doc["enable"] | false;
@@ -444,6 +524,10 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     gEngine->zeroHeadlessHeading(curYaw);
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"headless_zero\"}");
   } else if (strcmp(cmd, "buzzer_seq") == 0) {
+    if (hwBuzzerStreamActive()) {  // streaming owns the buzzer: abort first
+      ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"buzzer_seq\",\"code\":6}");
+      return;
+    }
     BuzzerNote notes[BUZZER_MAX_SEQ];
     size_t cnt = 0;
     if (doc["notes"].is<JsonArray>()) {
@@ -457,6 +541,83 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     }
     hwBuzzerPlaySequence(notes, cnt);
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"buzzer_seq\"}");
+  } else if (strcmp(cmd, "buzzer_stream_begin") == 0) {
+    streamSid = static_cast<uint32_t>(doc["sid"] | 0u);
+    hwBuzzerStreamBegin();
+    char buf[128];
+    snprintf(buf, sizeof(buf),
+             "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_begin\",\"sid\":%lu,\"credit\":%u,\"played\":0}",
+             static_cast<unsigned long>(streamSid),
+             static_cast<unsigned>(hwBuzzerStreamCredit()));
+    ws.sendTXT(num, buf);
+  } else if (strcmp(cmd, "buzzer_stream_append") == 0) {
+    const uint32_t sid = static_cast<uint32_t>(doc["sid"] | 0u);
+    const uint32_t off = static_cast<uint32_t>(doc["off"] | 0u);
+    int rc = 0;
+    if (!hwBuzzerStreamActive()) {
+      rc = -1;
+    } else if (sid != streamSid) {
+      rc = -3;
+    } else {
+      BuzzerNote batch[BUZZER_STREAM_APPEND];
+      size_t cnt = 0;
+      if (doc["notes"].is<JsonArray>()) {
+        for (JsonVariant v : doc["notes"].as<JsonArray>()) {
+          if (cnt >= BUZZER_STREAM_APPEND) break;
+          const int f = constrain(static_cast<int>(v["f"] | 0), 0, 8000);
+          const int m = constrain(static_cast<int>(v["ms"] | 0), 0, 5000);
+          batch[cnt++] = BuzzerNote{static_cast<uint16_t>(f), static_cast<uint16_t>(m)};
+        }
+      }
+      rc = (cnt == 0) ? -4 : hwBuzzerStreamAppend(batch, cnt);
+    }
+    char buf[168];
+    if (rc == 0) {
+      snprintf(buf, sizeof(buf),
+               "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_append\",\"sid\":%lu,\"off\":%lu,\"played\":%lu,\"credit\":%u}",
+               static_cast<unsigned long>(streamSid), static_cast<unsigned long>(off),
+               static_cast<unsigned long>(hwBuzzerStreamPlayed()),
+               static_cast<unsigned>(hwBuzzerStreamCredit()));
+    } else {
+      const int code = (rc == -1) ? 1 : (rc == -2) ? 2 : (rc == -3) ? 3 : 4;
+      snprintf(buf, sizeof(buf),
+               "{\"type\":\"err\",\"cmd\":\"buzzer_stream_append\",\"code\":%d}", code);
+    }
+    ws.sendTXT(num, buf);
+  } else if (strcmp(cmd, "buzzer_stream_status") == 0) {
+    char buf[184];
+    snprintf(buf, sizeof(buf),
+             "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_status\",\"sid\":%lu,\"played\":%lu,\"buffered\":%u,\"credit\":%u,\"ended\":%d,\"active\":%d}",
+             static_cast<unsigned long>(streamSid),
+             static_cast<unsigned long>(hwBuzzerStreamPlayed()),
+             static_cast<unsigned>(hwBuzzerStreamBuffered()),
+             static_cast<unsigned>(hwBuzzerStreamCredit()),
+             hwBuzzerStreamEnded() ? 1 : 0, hwBuzzerStreamActive() ? 1 : 0);
+    ws.sendTXT(num, buf);
+  } else if (strcmp(cmd, "buzzer_stream_end") == 0) {
+    hwBuzzerStreamEnd();
+    char buf[112];
+    snprintf(buf, sizeof(buf),
+             "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_end\",\"sid\":%lu,\"done\":%d}",
+             static_cast<unsigned long>(streamSid), hwBuzzerStreamActive() ? 0 : 1);
+    ws.sendTXT(num, buf);
+  } else if (strcmp(cmd, "buzzer_stream_abort") == 0) {
+    hwBuzzerStreamAbort();
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_abort\"}");
+  } else if (strcmp(cmd, "buzzer_stream_flush") == 0) {
+    hwBuzzerStreamFlush();
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_flush\"}");
+  } else if (strcmp(cmd, "unlock_progress") == 0) {
+    // v2.3.1：App 长按解锁期间持续下发 0..100，固件用底灯显示进度；
+    // pct < 0 表示取消（松手/放弃）。仅 LOCKED / FAULT_LATCHED 下有意义。
+    const int pct = doc["pct"] | -1;
+    const SafetyState st = gEngine->getSafetyState();
+    if (st == STATE_LOCKED || st == STATE_FAULT_LATCHED) {
+      lightingSetUnlockProgress(pct < 0 ? -1 : constrain(pct, 0, 100));
+    } else {
+      lightingSetUnlockProgress(-1);   // 已解锁/行驶中不接受进度层
+    }
+    // 高频命令不逐条回 ack（每 50ms 一条会淹没 WS 发送队列）
   } else if (strcmp(cmd, "set_fan") == 0) {
     int d = doc["duty"] | 0;
     portENTER_CRITICAL(&gUiCfgMux);
@@ -518,6 +679,12 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     String out;
     serializeJson(resp, out);
     ws.sendTXT(num, out);
+  } else {
+    // v2.3.1: unknown-command fallback. The App relies on this to detect whether the
+    // firmware supports buzzer_stream_* (otherwise it would wait for a timeout).
+    char ubuf[112];
+    snprintf(ubuf, sizeof(ubuf), "{\"type\":\"err\",\"code\":8,\"cmd\":\"%s\"}", cmd);
+    ws.sendTXT(num, ubuf);
   }
 }
 
@@ -597,6 +764,33 @@ void handleHttpOtaUpload() {
   }
 }
 } // namespace
+
+// ---- v2.3.1 驾驶模式 ↔ 灯效绑定：对外接口（外部链接，供 main.cpp / 主机单测调用）----
+/** 套用某个驾驶模式绑定的灯效（无绑定则什么都不做） */
+void netOtaApplyModeLight(uint8_t driveMode) {
+  if (driveMode >= 8) return;
+  modeLightApplied = driveMode;
+  if (modeLightBind[driveMode] > 5) return;
+  portENTER_CRITICAL(&gUiCfgMux);
+  uiCfg.lightMode = modeLightBind[driveMode];
+  light_persist::lightOnSession(lightPersistState);
+  portEXIT_CRITICAL(&gUiCfgMux);
+}
+
+/** Core 1 灯效任务每帧调用：驾驶模式变了就套用该模式的绑定灯效 */
+void netOtaNoteActiveMode(uint8_t driveMode) {
+  if (driveMode >= 8) return;
+  if (driveMode == modeLightApplied) return;
+  netOtaApplyModeLight(driveMode);
+}
+
+/** 当前绑定表（0..5，-1 表示未绑定），供 get_cfg / 单测读取 */
+void netOtaGetModeLightBindings(int8_t out[8]) {
+  for (uint8_t i = 0; i < 8; i++) {
+    out[i] = (modeLightBind[i] > 5) ? -1 : static_cast<int8_t>(modeLightBind[i]);
+  }
+}
+
 
 // Cross-core latency probe, consumed by taskControlCore1() in main.cpp.
 // Returns true exactly once per accepted UDP frame (pending flag is cleared) and
@@ -878,6 +1072,7 @@ void netOtaLoop() {
     doc["torqueBias"] = snap.torqueBiasFrontPct;
     doc["macroId"]    = snap.activeMacroId;
     doc["matrixEn"]   = snap.matrixEnabled;
+    doc["lp"]         = lightingGetUnlockProgress();  // v2.3.1: 解锁进度回显（-1 = 无进度层）
     doc["q1Cmd"]      = snap.q1CmdOn ? 1 : 0;
     doc["vbat"]       = roundf(snap.vbatV * 100.0f) / 100.0f;
     doc["curr"]       = roundf(snap.currA * 100.0f) / 100.0f;

@@ -10,10 +10,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.lifecycle.lifecycleScope
+import com.esp32s3.car.audio.BuzzerNote
+import com.esp32s3.car.audio.BuzzerPreview
+import com.esp32s3.car.audio.BuzzerTextParser
+import com.esp32s3.car.audio.MidiParser
 import com.esp32s3.car.input.GamepadController
 import com.esp32s3.car.protocol.*
 import com.esp32s3.car.ui.CockpitRootScreen
 import com.esp32s3.car.ui.UnlockGate
+import com.esp32s3.car.ui.UNLOCK_LONG_PRESS_MS
 import com.esp32s3.car.ui.computeUnlockGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +34,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val UNLOCK_PULSE_FRAME_COUNT = 5
         private const val UNLOCK_VERIFY_DELAY_MS = 350L
-        private const val FAULT_UNLOCK_LONG_PRESS_MS = 1500L
+        private const val KEY_MODE_LIGHT_BINDS = "mode_light_binds"
         private val ZERO_AXES = intArrayOf(0, 0, 0, 0)
 
         /**
@@ -97,6 +102,8 @@ class MainActivity : ComponentActivity() {
     private val uiMatrixRowsState = mutableStateOf(MatrixPresets.EMPTY)
     private val uiMatrixColorState = mutableStateOf("#FFD600")
     private val uiMatrixEnabledState = mutableStateOf(false)
+    /** v2.3.1：模式→灯效绑定（下标 = drive mode，-1 = 未绑定），App 本地副本 + 车端 NVS 各一份 */
+    private val uiModeLightBindsState = mutableStateOf(List(8) { -1 })
     private val uiMacroOpenState = mutableStateOf(false)
     private val uiGamepadConnectedState = mutableStateOf(false)
     private val uiHasControlLeaseState = mutableStateOf(true)
@@ -132,6 +139,17 @@ class MainActivity : ComponentActivity() {
         handleOtaMetadataPicked(uri)
     }
 
+    // v2.3.1 歌曲导入（.mid → 曲谱文本 → 流式下发）
+    private val uiBuzzerImportState = mutableStateOf(BuzzerImportState())
+    private var midiSongCache: MidiParser.Song? = null
+    private var buzzerStreamJob: Job? = null
+    private var activeBuzzerSid: Long = 0L
+
+    private val pickMidiLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        handleMidiPicked(uri)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -140,6 +158,7 @@ class MainActivity : ComponentActivity() {
         network = CarNetworkClient(applicationContext)
         appUpdater = AppUpdateManager(applicationContext)
         cachedFirmwareState.value = appUpdater.loadCachedFirmware()
+        uiModeLightBindsState.value = loadModeLightBinds()
         network.bindSoftApWifi()
         network.connectWebSocket(CarProtocolConfig.DEFAULT_PIN, force = false)
 
@@ -283,6 +302,18 @@ class MainActivity : ComponentActivity() {
                 uiMatrixEnabledState.value = cfg.matrixEnabled
                 uiMatrixColorState.value = cfg.matrixColorHex
                 uiMatrixRowsState.value = cfg.matrixRows
+                // v2.3.1 双端保存：
+                //  - 车端已有绑定 → 用车端的（车端是 source of truth）并回写本地副本；
+                //  - 车端还是全未绑定、本地有绑定 → 连上后把本地副本推回车端，避免重连把用户
+                //    刚设好的绑定清空（老固件没有 modeLight 字段，推过去会被静默忽略）。
+                val carBinds = cfg.modeLight
+                val localBinds = uiModeLightBindsState.value
+                if (carBinds.any { it >= 0 } && carBinds != localBinds) {
+                    uiModeLightBindsState.value = carBinds
+                    persistModeLightBinds(carBinds)
+                } else if (localBinds.any { it >= 0 } && carBinds.none { it >= 0 }) {
+                    network.sendModeLightBinds(localBinds)
+                }
             }
 
             // 解锁门闩单一入口：界面与手柄都只消费这个结论，不再各自复制一份判断
@@ -341,6 +372,8 @@ class MainActivity : ComponentActivity() {
                 },
                 onApplyRecommendedLighting = { applyRecommendedLighting() },
                 onSaveLightingAsDefault = { saveLightingAsDefault() },
+                modeLightBinds = uiModeLightBindsState.value,
+                onBindModeLight = { driveMode, lightMode -> updateModeLightBind(driveMode, lightMode) },
                 onSelectGear = { uiGearState.intValue = it; gear = it },
                 onSelectPivot = { uiPivotState.intValue = it; pivotCenter = it },
                 onSelectTurn = {
@@ -356,6 +389,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onUnlock = { requestUnlock(fromGamepad = false) },
                 onUserLock = { requestUserLock() },
+                onUnlockProgress = { pct -> network.sendUnlockProgress(pct) },
                 onEstop = {
                     cancelGamepadLongPress(cancelledByRelease = false)
                     // 本地立即锁存，并且立刻恢复发 FLAG_ESTOP（发帧抑制必须为 false）
@@ -369,6 +403,14 @@ class MainActivity : ComponentActivity() {
                 onHornWarn = { network.sendBuzzer(warn = true) },
                 onPlaySong = { network.sendBuzzer(song = true) },
                 onPlayBuzzerSeq = { notes -> network.sendBuzzerSequence(notes) },
+                buzzerImport = uiBuzzerImportState.value,
+                buzzerStream = network.buzzerStream.collectAsState().value,
+                onImportMidi = { pickMidiLauncher.launch(arrayOf("*/*")) },
+                onPickMidiTrack = { idx -> handleMidiTrackPicked(idx) },
+                onPreviewBuzzer = { notes -> handlePreviewBuzzer(notes) },
+                onStopBuzzerPreview = { handleStopBuzzerPreview() },
+                onSendBuzzerStream = { notes -> handleSendBuzzerStream(notes) },
+                onSendBuzzerAbort = { handleAbortBuzzerStream() },
                 onMacroTrigger = { m -> macroId = m.macroId; macroSeq = (macroSeq + 1) and 0x0F },
                 onLightChange = { m, b, color, pat, spd ->
                     uiLightModeState.intValue = m
@@ -451,6 +493,108 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---------------- v2.3.1 歌曲导入（.mid / 简谱 / f:ms） ----------------
+
+    private fun handleMidiPicked(uri: Uri) {
+        uiBuzzerImportState.value = uiBuzzerImportState.value.copy(busy = true, error = null, csv = null)
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("无法读取文件")
+                if (bytes.size > 2 * 1024 * 1024) error("文件过大（>2MB）")
+                val song = MidiParser.parse(bytes) ?: error("不是有效的 MIDI 文件")
+                midiSongCache = song
+                val tracks = song.tracks.map { t ->
+                    t.index to ("#${t.index} " + t.name.ifBlank { "未命名" } +
+                        " (${t.noteCount}音 ${t.minPitch}-${t.maxPitch})")
+                }
+                withContext(Dispatchers.Main) {
+                    uiBuzzerImportState.value = BuzzerImportState(tracks = tracks)
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    uiBuzzerImportState.value = BuzzerImportState(error = err.message ?: "解析失败")
+                }
+            }
+        }
+    }
+
+    private fun handleMidiTrackPicked(trackIndex: Int) {
+        val song = midiSongCache ?: return
+        val notes = runCatching { MidiParser.selectMelody(song, trackIndex, 0, 1.0f) }.getOrNull()
+        if (notes.isNullOrEmpty()) {
+            uiBuzzerImportState.value = uiBuzzerImportState.value.copy(error = "该轨没有可用音符")
+            return
+        }
+        val csv = notes.joinToString(",") { "${it.freqHz}:${it.durationMs}" }
+        uiBuzzerImportState.value = uiBuzzerImportState.value.copy(csv = csv, error = null)
+    }
+
+    private fun handlePreviewBuzzer(notes: List<BuzzerNote>) {
+        BuzzerPreview.play(notes)
+    }
+
+    private fun handleStopBuzzerPreview() {
+        BuzzerPreview.stop()
+    }
+
+    /**
+     * v2.3.1 流式下发：begin → 按 credit 逐批 append(≤64) → end。
+     * 固件不认识 buzzer_stream_*（err code 8）或 3s 内无回执时，退回一次性 buzzer_seq（≤128 音）。
+     */
+    private fun handleSendBuzzerStream(notes: List<BuzzerNote>) {
+        if (notes.isEmpty()) return
+        val capped = notes.take(128)
+        buzzerStreamJob?.cancel()
+        network.resetBuzzerStreamState()
+        val sid = (System.currentTimeMillis() and 0xFFFFFFFFL).let { if (it == 0L) 1L else it }
+        activeBuzzerSid = sid
+        buzzerStreamJob = lifecycleScope.launch {
+            network.buzzerStreamBegin(sid, capped.size)
+            val begin = awaitBuzzerStream(3000L) { it.credit > 0 || it.lastErrCmd != null }
+            if (begin == null || begin.lastErrCmd != null) {
+                network.sendBuzzerSequence(capped.map { it.freqHz to it.durationMs })
+                return@launch
+            }
+            var nextOff = 0
+            for (chunk in capped.chunked(64)) {
+                val ready = awaitBuzzerStream(3000L) { it.credit >= chunk.size || it.lastErrCmd != null }
+                if (ready == null || ready.lastErrCmd != null) {
+                    network.buzzerStreamAbort(sid)
+                    return@launch
+                }
+                val off = nextOff
+                network.buzzerStreamAppend(sid, off, chunk)
+                nextOff += chunk.size
+                awaitBuzzerStream(3000L) { it.off >= off || it.lastErrCmd != null }
+            }
+            network.buzzerStreamEnd(sid)
+        }
+    }
+
+    private fun handleAbortBuzzerStream() {
+        buzzerStreamJob?.cancel()
+        BuzzerPreview.stop()
+        if (activeBuzzerSid != 0L) {
+            network.buzzerStreamAbort(activeBuzzerSid)
+            activeBuzzerSid = 0L
+        }
+    }
+
+    /** 轮询流式回执：条件满足返回最新状态，超时返回 null */
+    private suspend fun awaitBuzzerStream(
+        timeoutMs: Long,
+        cond: (BuzzerStreamState) -> Boolean
+    ): BuzzerStreamState? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val st = network.buzzerStream.value
+            if (cond(st)) return st
+            delay(50L)
+        }
+        return null
+    }
+
     private fun handleOtaMetadataPicked(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
@@ -515,6 +659,41 @@ class MainActivity : ComponentActivity() {
         } else {
             "本地暂无已缓存固件：需先在能上外网时点一次「缓存固件到本地」"
         }
+    }
+
+    /**
+     * v2.3.1：模式→灯效绑定（第④项需求）。
+     *
+     * 双端保存：App 存 SharedPreferences（换手机/重装后仍能恢复并推回车端），
+     * 车端存 NVS 的 car_ui/md_light（断连时切模式也能自动套用）。
+     * 语义与「会话主题」一致——绑定只改 RAM 里的当前灯效，不覆盖用户保存的默认灯效。
+     */
+    private fun modeLightPrefs() =
+        getSharedPreferences("car_mode_light", MODE_PRIVATE)
+
+    private fun loadModeLightBinds(): List<Int> {
+        val raw = modeLightPrefs().getString(KEY_MODE_LIGHT_BINDS, null) ?: return List(8) { -1 }
+        val parts = raw.split(',')
+        return List(8) { idx ->
+            val v = parts.getOrNull(idx)?.trim()?.toIntOrNull() ?: -1
+            if (v in 0..5) v else -1
+        }
+    }
+
+    private fun persistModeLightBinds(binds: List<Int>) {
+        modeLightPrefs().edit()
+            .putString(KEY_MODE_LIGHT_BINDS, binds.take(8).joinToString(","))
+            .apply()
+    }
+
+    /** 抽屉里点某个模式的灯效：本地副本 + 车端 NVS 同时更新，并立即套用到当前模式 */
+    private fun updateModeLightBind(driveMode: Int, lightMode: Int) {
+        val cur = uiModeLightBindsState.value.toMutableList()
+        if (driveMode !in cur.indices) return
+        cur[driveMode] = if (lightMode in 0..5) lightMode else -1
+        uiModeLightBindsState.value = cur
+        persistModeLightBinds(cur)
+        network.sendModeLightBinds(cur)
     }
 
     /**
@@ -791,60 +970,60 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 解锁门闩：本 Activity 内唯一判断入口（实现见 ui/UnlockGate.kt 的 computeUnlockGate）。
-     * SHORT 短按即执行 / LONG_PRESS 必须长按 1.5s / WAIT_TELEMETRY 只提示等待、绝不发解锁请求。
+     * v2.3.1 起只有两种结论：LONG_PRESS 必须长按 1.5s / WAIT_TELEMETRY 只提示等待、绝不发解锁请求。
      */
     private fun unlockGate(): UnlockGate = computeUnlockGate(network.telemetry.value, estopLatch)
 
-    /** 手柄 B 键：短按锁车↔解锁切换，故障或本地 ESTOP 锁存时长按 1.5s，遥测过期时只提示等待 */
+    /** 手柄 B 键：行驶中短按锁车；其余情况一律长按 1.5s 解锁；遥测过期只提示等待 */
     private fun handleGamepadLockToggleDown() {
-        when (unlockGate()) {
-            UnlockGate.WAIT_TELEMETRY -> {
-                uiUnlockFeedbackState.value = "等待实时遥测：暂不解锁，请确认车端在线后重试"
-                return
-            }
-
-            UnlockGate.LONG_PRESS -> {
-                startGamepadFaultUnlockLongPress(keyLabel = "B")
-                return
-            }
-
-            UnlockGate.SHORT -> Unit
+        if (unlockGate() == UnlockGate.WAIT_TELEMETRY) {
+            uiUnlockFeedbackState.value = "等待实时遥测：暂不解锁，请确认车端在线后重试"
+            return
         }
         val state = network.telemetry.value.safetyState
         if (state == SafetyState.ARMED || state == SafetyState.SOFT_BRAKE) {
             requestUserLock()
         } else {
-            requestUnlock(fromGamepad = true)
+            startGamepadFaultUnlockLongPress(keyLabel = "B")
         }
     }
 
-    /** 手柄 Y 键：只在可短按解锁时（车端 LOCKED）解锁；故障/ESTOP 仍必须长按 1.5s，禁止单击恢复行驶 */
+    /** 手柄 Y 键：v2.3.1 起与 B 键一致——解锁必须长按 1.5s，禁止单击恢复行驶 */
     private fun handleGamepadUnlockKeyDown() {
-        when (unlockGate()) {
-            UnlockGate.WAIT_TELEMETRY -> {
-                uiUnlockFeedbackState.value = "等待实时遥测：暂不解锁，请确认车端在线后重试"
-                return
-            }
-
-            UnlockGate.LONG_PRESS -> {
-                startGamepadFaultUnlockLongPress(keyLabel = "Y")
-                return
-            }
-
-            UnlockGate.SHORT -> Unit
+        if (unlockGate() == UnlockGate.WAIT_TELEMETRY) {
+            uiUnlockFeedbackState.value = "等待实时遥测：暂不解锁，请确认车端在线后重试"
+            return
         }
-        if (network.telemetry.value.safetyState == SafetyState.LOCKED) {
-            requestUnlock(fromGamepad = true)
-        }
+        startGamepadFaultUnlockLongPress(keyLabel = "Y")
     }
 
-    /** 纯 UI 计时长按确认：计时期间不发 FLAG_UNLOCK_REQ/FLAG_USER_LOCK，也不清 ESTOP 锁存 */
+    /**
+     * 纯 UI 计时长按确认（v2.3.1 所有解锁共用）：计时期间不发 FLAG_UNLOCK_REQ/FLAG_USER_LOCK，
+     * 也不清 ESTOP 锁存；同时每 100ms 把进度下发给车灯，让小车灯跟着长按进度走。
+     */
+    /** v2.3.1：手柄长按解锁已积累比例（0..1），松手后保留、下次续接。 */
+    private var gamepadUnlockPct: Float = 0f
+
+    private var gamepadUnlockElapsedMs: Long = 0L
+
     private fun startGamepadFaultUnlockLongPress(keyLabel: String) {
         if (gamepadLongPressJob?.isActive == true) return
-        uiUnlockFeedbackState.value = "故障/ESTOP 后需长按手柄 $keyLabel 键 1.5s 确认解锁..."
+        uiUnlockFeedbackState.value = "解锁需长按手柄 $keyLabel 键 1.5s，小车灯会同步显示进度..."
         gamepadLongPressJob = lifecycleScope.launch {
-            delay(FAULT_UNLOCK_LONG_PRESS_MS)
+            val stepMs = 100L
+            // v2.3.1：上次松开时已积累的进度作为起点（触屏与手柄共用同一语义）
+            var elapsed = (gamepadUnlockPct * UNLOCK_LONG_PRESS_MS.toFloat()).toLong()
+            while (elapsed < UNLOCK_LONG_PRESS_MS) {
+                val pct = ((elapsed.toFloat() / UNLOCK_LONG_PRESS_MS) * 100f)
+                    .toInt().coerceIn(1, 99)
+                network.sendUnlockProgress(pct)
+                gamepadUnlockElapsedMs = elapsed
+                delay(stepMs)
+                elapsed += stepMs
+            }
+            network.sendUnlockProgress(100)
             gamepadLongPressJob = null
+            gamepadUnlockPct = 0f
             requestUnlock(fromGamepad = true)
         }
     }
@@ -853,10 +1032,19 @@ class MainActivity : ComponentActivity() {
         val wasRunning = gamepadLongPressJob?.isActive == true
         gamepadLongPressJob?.cancel()
         gamepadLongPressJob = null
-        // 中途松手/取消：不得留下发帧抑制。ESTOP 锁存仍在时必须继续发 FLAG_ESTOP
-        suppressEstopTx = false
+        if (wasRunning) {
+            // 松手保留已积累进度，下次长按续接
+            gamepadUnlockPct = (gamepadUnlockElapsedMs /
+                UNLOCK_LONG_PRESS_MS.toFloat()).coerceIn(0f, 1f)
+            network.sendUnlockProgress(-1)
+        }
+        // 注意：这里**不能**无条件清 suppressEstopTx。
+        // 长按达成后 requestUnlock() 会把它置 true 并发 100ms 的解锁脉冲；用户松手
+        // 必然发生在达成之后，若在此清掉，50Hz 循环会立刻恢复 FLAG_ESTOP，把刚刚
+        // 解锁的会话重新锁存成 FAULT_ESTOP。抑制只由 requestUnlock 的 350ms 校验
+        // 与 ARMED 的 LaunchedEffect 负责收回（见 unlockCheckJob / estopLatch 分支）。
         if (wasRunning && cancelledByRelease) {
-            uiUnlockFeedbackState.value = "已取消：故障/ESTOP 后需长按 1.5s 才能解锁"
+            uiUnlockFeedbackState.value = "已取消：解锁需长按 1.5s"
         }
     }
 

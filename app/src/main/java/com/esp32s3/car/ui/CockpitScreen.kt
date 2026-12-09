@@ -73,6 +73,8 @@ fun CockpitRootScreen(
     onSelectMode: (DriveModePreset) -> Unit,
     onApplyRecommendedLighting: () -> Unit,
     onSaveLightingAsDefault: () -> Unit,
+    modeLightBinds: List<Int>,
+    onBindModeLight: (driveMode: Int, lightMode: Int) -> Unit,
     // 批次 6：车热点无外网时的两条可执行出路（网络设置 / 已缓存固件），
     // 由 MainActivity 的 openNetworkSettingsForUpdate / useCachedFirmwareFromDrawer 提供
     onOpenNetworkSettings: () -> Unit,
@@ -82,6 +84,7 @@ fun CockpitRootScreen(
     onSelectTurn: (Int) -> Unit,
     onUnlock: () -> Unit,
     onUserLock: () -> Unit,
+    onUnlockProgress: (Int) -> Unit,
     onEstop: () -> Unit,
     onHornShort: () -> Unit,
     onHornLong: () -> Unit,
@@ -195,6 +198,7 @@ fun CockpitRootScreen(
                     onUserLock()
                 },
                 onUnlockHint = onUnlockHint,
+                onUnlockProgress = onUnlockProgress,
                 onToggleDrawer = {
                     drawerOpen = !drawerOpen
                     if (drawerOpen) onMacroOpenChange(false)
@@ -394,6 +398,8 @@ fun CockpitRootScreen(
                 onLightChange = onLightChange,
                 onApplyRecommendedLighting = onApplyRecommendedLighting,
                 onSaveLightingAsDefault = onSaveLightingAsDefault,
+                modeLightBinds = modeLightBinds,
+                onBindModeLight = onBindModeLight,
                 onOpenNetworkSettings = onOpenNetworkSettings,
                 onUseCachedFirmware = onUseCachedFirmware,
                 onMatrixPreset = onMatrixPreset,
@@ -448,6 +454,7 @@ private fun TopHudBar(
     onUnlock: () -> Unit,
     onUserLock: () -> Unit,
     onUnlockHint: (String) -> Unit,
+    onUnlockProgress: (Int) -> Unit,
     onToggleDrawer: () -> Unit,
     onEstop: () -> Unit
 ) {
@@ -461,7 +468,6 @@ private fun TopHudBar(
     }
     val activeFaultCount = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask).size else 0
     // 门闩结论由 MainActivity 统一计算后传入，这里只消费，不再本地复制一份判断
-    val requiresLongPressUnlock = unlockGate == UnlockGate.LONG_PRESS
     val waitTelemetryForUnlock = unlockGate == UnlockGate.WAIT_TELEMETRY
     val isDriving = telFresh && !estopActive &&
         (telemetry.safetyState == SafetyState.ARMED || telemetry.safetyState == SafetyState.SOFT_BRAKE)
@@ -510,26 +516,36 @@ private fun TopHudBar(
     // 右侧统一切换按钮的长按 1.5s 计时状态（纯 UI 计时，满 1.5s 才触发 onUnlock）
     val scope = rememberCoroutineScope()
     var holdingUnlockProgress by remember { mutableFloatStateOf(0f) }
-    val latestRequiresLongPress by rememberUpdatedState(requiresLongPressUnlock)
+    // v2.3.1：松手后保留已积累的解锁进度，下次长按从这里续上（复位：解锁成功）
+    var unlockedHoldingPct by remember { mutableFloatStateOf(0f) }
+    // 车端回显的灯效/解锁进度（-1 = 无进度层）：HUD 与灯效用同一个数
+    val carLightProgress = telemetry.lightProgress
     val latestIsDriving by rememberUpdatedState(isDriving)
     val latestWaitTelemetry by rememberUpdatedState(waitTelemetryForUnlock)
     val latestOnUnlock by rememberUpdatedState(onUnlock)
     val latestOnUserLock by rememberUpdatedState(onUserLock)
     val latestOnUnlockHint by rememberUpdatedState(onUnlockHint)
+    val latestOnUnlockProgress by rememberUpdatedState(onUnlockProgress)
 
     val toggleColor = when {
         waitTelemetryForUnlock -> palette.textMuted
-        requiresLongPressUnlock -> palette.warn
         isDriving -> palette.accent
+        holdingUnlockProgress > 0f -> palette.warn
         else -> palette.ok
+    }
+    // 进度以车端回显（lp）为准，本地计时只负责「按下瞬间」的即时反馈
+    val shownProgress = when {
+        holdingUnlockProgress > 0f && carLightProgress >= 0 ->
+            maxOf(holdingUnlockProgress * 100f, carLightProgress.toFloat())
+        holdingUnlockProgress > 0f -> holdingUnlockProgress * 100f
+        carLightProgress > 0 -> carLightProgress.toFloat()
+        else -> unlockedHoldingPct * 100f
     }
     val toggleLabel = when {
         waitTelemetryForUnlock -> "等遥测"
-        requiresLongPressUnlock && holdingUnlockProgress > 0f ->
-            "长按 ${(holdingUnlockProgress * 100).toInt()}%"
-        requiresLongPressUnlock -> "长按解锁"
         isDriving -> "锁车"
-        else -> "解锁"
+        shownProgress > 1f -> "长按 ${shownProgress.toInt().coerceIn(1, 100)}%"
+        else -> "长按解锁"
     }
 
     Row(
@@ -613,34 +629,47 @@ private fun TopHudBar(
                                     latestOnUnlockHint("等待实时遥测：暂不解锁，请确认车端在线后重试")
                                 }
 
-                                latestRequiresLongPress -> {
-                                    // 故障/ESTOP 后：纯 UI 1.5s 长按确认，计时期间绝不发包、不清 ESTOP 锁存
+                                // 行驶中：点一下即安静锁车（锁车不是解锁，保持短按）
+                                latestIsDriving -> {
+                                    val up = waitForUpOrCancellation()
+                                    if (up != null) latestOnUserLock()
+                                }
+
+                                // v2.3.1：所有解锁统一 1.5s 长按，并把进度实时下发给车灯
+                                else -> {
                                     var completed = false
+                                    // 续接：上次松手时已积累的比例作为起点
+                                    val resumeMs =
+                                        (unlockedHoldingPct * UNLOCK_LONG_PRESS_MS.toFloat()).toLong()
                                     val holdJob = scope.launch {
-                                        val totalMs = 1500L
+                                        val totalMs = UNLOCK_LONG_PRESS_MS
                                         val stepMs = 50L
-                                        var elapsed = 0L
+                                        var elapsed = resumeMs
                                         while (elapsed < totalMs) {
-                                            holdingUnlockProgress = (elapsed.toFloat() / totalMs).coerceIn(0.02f, 1f)
+                                            holdingUnlockProgress =
+                                                (elapsed.toFloat() / totalMs).coerceIn(0.02f, 1f)
+                                            latestOnUnlockProgress(
+                                                (holdingUnlockProgress * 100).toInt().coerceIn(1, 99)
+                                            )
                                             delay(stepMs)
                                             elapsed += stepMs
                                         }
                                         holdingUnlockProgress = 1f
+                                        latestOnUnlockProgress(100)
                                         completed = true
+                                        unlockedHoldingPct = 0f
                                         latestOnUnlock()
                                     }
                                     waitForUpOrCancellation()
                                     holdJob.cancel()
+                                    // 未完成则保留进度供下次续接（已完成就清零）
+                                    if (!completed) unlockedHoldingPct = holdingUnlockProgress
                                     holdingUnlockProgress = 0f
+                                    // 松手一律清层：达成后若 requestUnlock 失败（未回中/无租约/车端拒绝），
+                                    // 进度层也不该停满格等 2s 超时。固件的 -1 只关灯效层，不影响解锁脉冲。
+                                    latestOnUnlockProgress(-1)
                                     if (!completed) {
-                                        latestOnUnlockHint("故障/ESTOP 后请长按右侧「长按解锁」1.5s 解锁")
-                                    }
-                                }
-
-                                else -> {
-                                    val up = waitForUpOrCancellation()
-                                    if (up != null) {
-                                        if (latestIsDriving) latestOnUserLock() else latestOnUnlock()
+                                        latestOnUnlockHint("解锁需长按 1.5s：松手已取消")
                                     }
                                 }
                             }

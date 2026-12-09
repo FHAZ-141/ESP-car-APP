@@ -248,6 +248,11 @@ private:
   uint32_t stictionRampMs_[4] = {0, 0, 0, 0};
   uint32_t encZeroMs_[4] = {0, 0, 0, 0};
   bool encFaultLatched_[4] = {false, false, false, false};
+  // v2.3.1：失步锁存后的自动重试窗口（PWM 归零时编码器永远不可能恢复，
+  // 只靠摇杆回中复位会让轮子一直死着，见 motion_control.cpp 的 latch 分支）。
+  bool     encHardLatch_[4] = {false, false, false, false}; // 重试预算耗尽，等摇杆回中才解除
+  uint32_t encRetryCooldownMs_[4] = {0, 0, 0, 0};
+  uint8_t encRetryCount_[4] = {0, 0, 0, 0};
   float prevYawErr_ = 0.0f;
   float slipEstDeg_ = 0.0f;
 
