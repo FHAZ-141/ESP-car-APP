@@ -373,6 +373,8 @@ check('共 ${notes.size} 音' in drawer_kt and '车端单首上限' in drawer_kt
       'drawer tells the user how many notes were sent vs how many they imported')
 check('isFeedbackError' in drawer_kt,
       'drawer renders save/parse failures in the error colour, not green')
+check('pendingSongTotal' in drawer_kt and '车端只存前' in drawer_kt,
+      'ack overwrite keeps the imported-vs-stored note count comparison')
 
 if failures:
     print('\nFAILED (%d checks):' % len(failures))
