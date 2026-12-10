@@ -1357,7 +1357,9 @@ private fun TouchControlStick(
                 .background(palette.panelBg)
                 .border(2.dp, palette.panelBorderStrong, shape)
                 .semantics {
-                    role = Role.Adjustable
+                    // Role 枚举里没有 Adjustable（只有 Button/Checkbox/Switch/...），
+                    // 摇杆用 Button 语义 + 描述即可，避免编译期 Unresolved reference。
+                    role = Role.Button
                     contentDescription = contentDesc
                 }
                 .pointerInput(size) {
