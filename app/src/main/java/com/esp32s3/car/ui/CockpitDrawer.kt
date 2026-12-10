@@ -819,7 +819,10 @@ private fun MaintenanceDrawerTab(
     var newPin by remember { mutableStateOf("") }
     var newApPass by remember { mutableStateOf("") }
     var credConfirm by remember { mutableStateOf(false) }
-    var otaConfirm by remember { mutableStateOf(false) }
+    // [R1] 两个 OTA 入口（缓存固件 / 本地文件）各自独立的二次确认态。
+    // 共用同一状态时，在 A 上点一下进入确认态、再点 B，会被当成「第二次确认」直接刷写。
+    var cachedOtaConfirm by remember { mutableStateOf(false) }
+    var localOtaConfirm by remember { mutableStateOf(false) }
     var credHint by remember { mutableStateOf("PIN ≥ 6 位，AP 密码 ≥ 8 位（仅锁车态生效）") }
     var showSourceEditor by remember { mutableStateOf(false) }
 
@@ -1005,25 +1008,25 @@ private fun MaintenanceDrawerTab(
                 !unlocked -> "当前 ARMED 行驶态，请先锁车再刷写"
                 !telemetry.otaKeyReady -> "固件未配置 OTA 公钥，无法刷写"
                 cachedUpToDate -> "缓存固件不高于车端，无需刷写"
-                otaConfirm -> "⚠ 再点一次确认刷写（写入后不可回退）"
+                cachedOtaConfirm -> "⚠ 再点一次确认刷写（写入后不可回退）"
                 else -> "刷写已缓存固件（优先）"
             },
-            active = otaConfirm,
+            active = cachedOtaConfirm,
             palette = palette,
             enabled = cachedOtaReady,
             onClick = {
-                if (!otaConfirm) {
-                    otaConfirm = true
+                if (!cachedOtaConfirm) {
+                    cachedOtaConfirm = true
                 } else {
-                    otaConfirm = false
+                    cachedOtaConfirm = false
                     onStartCachedFirmwareOta()
                 }
             }
         )
-        LaunchedEffect(otaConfirm) {
-            if (otaConfirm) {
+        LaunchedEffect(cachedOtaConfirm) {
+            if (cachedOtaConfirm) {
                 delay(5000)
-                if (otaConfirm) otaConfirm = false
+                if (cachedOtaConfirm) cachedOtaConfirm = false
             }
         }
     } else {
@@ -1050,21 +1053,28 @@ private fun MaintenanceDrawerTab(
             !telFresh -> "开始刷写本地固件（请先连回 SoftAP）"
             !unlocked -> "当前 ARMED 行驶态，请先锁车再刷写"
             !telemetry.otaKeyReady -> "固件未配置 OTA 公钥，无法刷写"
-            otaConfirm -> "⚠ 再点一次确认刷写本地固件（不可回退）"
+            localOtaConfirm -> "⚠ 再点一次确认刷写本地固件（不可回退）"
             else -> "开始刷写本地固件"
         },
-        active = otaConfirm,
+        active = localOtaConfirm,
         palette = palette,
         enabled = otaReady,
         onClick = {
-            if (!otaConfirm) {
-                otaConfirm = true
+            if (!localOtaConfirm) {
+                localOtaConfirm = true
             } else {
-                otaConfirm = false
+                localOtaConfirm = false
                 onStartFirmwareOta()
             }
         }
     )
+    // [R2] 这个超时必须在 if (cachedFirmware != null) 之外，否则本地文件路径的确认态不会自动失效。
+    LaunchedEffect(localOtaConfirm) {
+        if (localOtaConfirm) {
+            delay(5000)
+            if (localOtaConfirm) localOtaConfirm = false
+        }
+    }
     if (otaProgressPct > 0) {
         LinearProgressIndicator(progress = { otaProgressPct / 100f }, modifier = Modifier.fillMaxWidth())
     }
@@ -1146,8 +1156,13 @@ private fun ThrottledSlider(
 ) {
     var local by remember { mutableFloatStateOf(value) }
     var lastSentAt by remember { mutableLongStateOf(0L) }
+    // [R4] 拖动中标记。节流丢弃的中间值不会写回父 state，一旦父回流就会把滑块拉回旧位置（回弹）。
+    // 因此拖动期间忽略外部值，只在松手后允许同步。
+    var dragging by remember { mutableStateOf(false) }
     // 车端回读/切 tab 时同步外部值；拖动中的本地值优先，否则会被回读打断
-    LaunchedEffect(value) { local = value }
+    LaunchedEffect(value, dragging) {
+        if (!dragging) local = value
+    }
 
     Slider(
         value = local,
@@ -1155,6 +1170,7 @@ private fun ThrottledSlider(
         steps = steps,
         valueRange = valueRange,
         onValueChange = { v ->
+            dragging = true
             local = v
             val now = System.currentTimeMillis()
             if (now - lastSentAt >= 60L) {
@@ -1162,7 +1178,10 @@ private fun ThrottledSlider(
                 onChange(v)
             }
         },
-        onValueChangeFinished = { onChange(local) }
+        onValueChangeFinished = {
+            dragging = false
+            onChange(local)
+        }
     )
 }
 

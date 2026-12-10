@@ -455,7 +455,12 @@ fun CockpitRootScreen(
                 // 现在改为 BottomEnd + 顶部让出 TopHudBar 的高度，保证急停始终可见可点。
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .fillMaxHeight(0.88f)
+                    .fillMaxHeight()
+                    // [C1] 原来用 0.88f 按屏幕高比例让位，小屏/分屏（heightDp < 600）时
+                    // 让出的 12% 不足 TopHudBar 高度，抽屉仍会压住 ESTOP。改成固定顶部内距，
+                    // 与屏幕高度无关。TopHudBar 内最高子项是 56dp 的 ESTOP，加外层 8dp
+                    // 纵向内距约 64dp，这里给 72dp 保留余量。
+                    .padding(top = 72.dp)
                     .width(drawerWidth),
                 palette = palette,
                 telemetry = telemetry,

@@ -456,7 +456,11 @@ class MainActivity : ComponentActivity() {
                     uiCustomColorState.value = color
                     uiCustomPatternState.intValue = pat
                     uiCustomSpeedState.intValue = spd
-                    network.sendLight(m, b, uiTurnState.intValue, color, pat, spd)
+                    // [C2] 手动拖滑块/换色/换图案只改会话效果，不写 NVS。
+                    // 这里改成 60ms 节流后仍会一次拖动发 ~16 次命令，若不显式传
+                    // persist=false，固件会按默认 true 逐次 markUiCfgDirty() 落 NVS。
+                    // 写默认只留给「应用推荐灯效」/「保存为默认灯效」两个显式按钮。
+                    network.sendLight(m, b, uiTurnState.intValue, color, pat, spd, persist = false)
                 },
                 onMatrixPreset = { sign ->
                     val entry = MatrixPresets.PRESETS[sign]
@@ -814,6 +818,22 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /**
+     * [R3] 将 OTA 失败码映射成中文可读提示，不把内部字段名直接泄给用户。
+     * 未知码统一降级为「车端拒绝」，避免把内部标识印到控制台上。
+     */
+    private fun otaErrCn(raw: String): String = when (raw) {
+        "NOT_CONNECTED" -> "未连接车端，请先连回 SoftAP"
+        "OTA_PUBKEY_NOT_CONFIGURED" -> "车端未配置 OTA 公钥"
+        "SESSION_BUSY" -> "会话被占用，请稍后重试"
+        "LOCKED_REQUIRED" -> "需先锁车才能刷写"
+        "TOKEN_EXPIRED" -> "令牌已过期，请重试"
+        "TOKEN_REJECTED" -> "令牌校验未通过"
+        "SIGNATURE_INVALID" -> "固件签名校验未通过"
+        "VERSION_TOO_LOW" -> "固件版本低于车端允许的下限"
+        else -> "车端拒绝（可查看运行日志）"
+    }
+
     private fun executeCarOtaUpload(
         bytes: ByteArray,
         fwVersionCode: Int,
@@ -832,7 +852,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (!tel.otaKeyReady) {
-            otaStatusState.value = "车端未配置 OTA 公钥 (OTA_PUBKEY_NOT_CONFIGURED)，拒绝刷写"
+            // [R3] 不把内部字段名泄到界面上。
+                    otaStatusState.value = "车端未配置 OTA 公钥，拒绝刷写"
             return
         }
         lifecycleScope.launch(Dispatchers.IO) {
@@ -852,7 +873,7 @@ class MainActivity : ComponentActivity() {
                 val reason = network.telemetry.value.lastOtaError ?: "未收到 ota_token（请确认已锁车且连接车端）"
                 withContext(Dispatchers.Main) {
                     otaProgressState.intValue = 0
-                    otaStatusState.value = "申请 OTA 令牌失败: $reason"
+                    otaStatusState.value = "申请 OTA 令牌失败：${otaErrCn(reason)}"
                 }
                 return@launch
             }
