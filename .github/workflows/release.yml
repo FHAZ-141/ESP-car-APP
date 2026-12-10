@@ -113,6 +113,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: App/Firmware Contract Gate (fail fast before any build)
+        run: python3 scripts/test_app_fw_contract.py
+
       - name: Resolve Firmware Version Code Floor (fail if <= published latest)
         id: fwver
         if: steps.layout.outputs.has_fw == 'true'
