@@ -685,8 +685,10 @@ private fun PeripheralsDrawerTab(
     if (buzzerStream.active || buzzerStream.played > 0) {
         val creditText = if (buzzerStream.credit > 0) "，还可再收 ${buzzerStream.credit} 个" else ""
         val endedText = if (buzzerStream.ended) "，已收完" else ""
+        // lastDup 是车端「这批 off 已接受过」的幂等回执——说明刚才发生过一次重发且车端没有重复入环
+        val dupText = if (buzzerStream.lastDup) "，已重发同批（车端确认幂等）" else ""
         Text(
-            "车端进度：已播 ${buzzerStream.played} 个音" + creditText + endedText,
+            "车端进度：已播 ${buzzerStream.played} 个音" + creditText + endedText + dupText,
             color = palette.ok,
             fontSize = 9.sp
         )

@@ -362,15 +362,19 @@ int main() {
   // 5b. Encoder stall guard: the old 6..25 RPM blind band must be closed, and
   //     drive targets below the engage floor must never raise a stall fault.
   // =========================================================================
-  section("Encoder stall guard: 15 RPM trips, ~4 / ~5.7 RPM below engage never trip");
+  section("Encoder stall guard: mid-band target trips, below-engage target never trips");
   {
     const float zeroRpm4[4] = {0, 0, 0, 0};
-    // Mecanum straight drive: tgt[i] = throttle/1000 * MOTOR_MAX_RPM_NOM (407 RPM).
-    // thr = 37 -> 15.06 RPM (inside the old 6..25 RPM hole), thr = 10 -> 4.07 RPM
-    // (below MOTOR_COAST_RPM_THRESH), thr = 14 -> 5.70 RPM (above coast, below engage).
-    constexpr int16_t THR_15RPM = 37;
-    constexpr int16_t THR_4RPM = 10;
-    constexpr int16_t THR_57RPM = 14;
+    // Mecanum straight drive: tgt[i] = shapeStick(throttle/1000) * MOTOR_MAX_RPM_NOM (407 RPM).
+    // v2.3.1 起 shapeStick() 会先扣 STICK_DEADBAND(1.2%) 再取 |x|^STICK_SHAPING_EXP(0.75)，
+    // 油门到转速不再是线性的，所以这三个油门值按"落在哪个区间"选取，
+    // 断言也改判区间而不是钉死具体数值（钉死的数字每次改整形参数都会过期）。
+    //   thr = 24 -> 14.89 RPM（旧的 6..25 RPM 盲区，必须武装失步检测）
+    //   thr = 14 ->  3.88 RPM（低于 MOTOR_COAST_RPM_THRESH 5 RPM）
+    //   thr = 15 ->  5.26 RPM（高于 coast、低于 ENCODER_FAULT_TGT_RPM 6 RPM）
+    constexpr int16_t THR_15RPM = 24;
+    constexpr int16_t THR_4RPM = 14;
+    constexpr int16_t THR_57RPM = 15;
 
     // ---- (a) |tgt| ~= 15 RPM with zero feedback must latch the stall guard ----
     {
@@ -381,7 +385,9 @@ int main() {
       e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
                                  THR_15RPM, 0, 0, 0), t);
       auto c0 = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
-      CHECK_NEAR(c0.targetRpm[0], 15.06f, 0.6f); // really inside the old blind band
+      // 真的落在旧的 6..25 RPM 盲区里（下界是武装门限，上界是旧 ENCODER_FAULT_TGT_RPM=25）
+      CHECK(c0.targetRpm[0] >= ENCODER_FAULT_TGT_RPM);
+      CHECK(c0.targetRpm[0] < 25.0f);
       CHECK((e.getFaultMask() & FAULT_ENCODER_STALL) == 0);
 
       bool stalled = false;
@@ -422,7 +428,9 @@ int main() {
         }
         auto c = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
         if (first) {
-          CHECK_NEAR(c.targetRpm[0], 4.07f, 0.4f);
+          // 严格低于 COAST 门限：该轮直接进 COAST，不参与闭环也不该计时
+          CHECK(c.targetRpm[0] > 0.0f);
+          CHECK(c.targetRpm[0] < MOTOR_COAST_RPM_THRESH);
           first = false;
         }
       }
@@ -444,7 +452,9 @@ int main() {
         }
         auto c = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
         if (first) {
-          CHECK_NEAR(c.targetRpm[0], 5.70f, 0.4f);
+          // 高于 COAST（不直接切断）但低于武装门限：计时必须被清零，不得报失步
+          CHECK(c.targetRpm[0] >= MOTOR_COAST_RPM_THRESH);
+          CHECK(c.targetRpm[0] < ENCODER_FAULT_TGT_RPM);
           first = false;
         }
       }
