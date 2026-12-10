@@ -20,9 +20,8 @@ import kotlin.math.roundToInt
  * 3. JSON：`{"notes":[{"f":440,"ms":366}]}` 或裸数组，兼容 `freq/freq_hz/note`、`dur/duration`。
  *
  * 所有解析结果最后都会 clamp 到固件可接受范围：`freqHz ∈ 0..8000`、`durationMs ∈ 10..5000`。
- * 单首上限 [MAX_SONG_NOTES] 与歌单容量（`CarNetworkClient.MAX_SONG_NOTES = 240`）无关，取 5000
- * 是方案文档 §5.5 的 App 侧上限；**不再沿用 128**：128 只是旧命令 `buzzer_seq` 的单条容量，
- * 由 `CarNetworkClient.sendBuzzerSequence` 在降级路径上自己截断，不该让解析阶段就拒绝。
+ * 单首上限 [MAX_SONG_NOTES]（5000，方案文档 §5.5），简谱 / CSV / JSON 三种格式统一适用，
+ * 超出即抛 [IllegalArgumentException] 并给出音数，**不静默截断**。三个上限的区别见常量注释。
  */
 object BuzzerTextParser {
 
@@ -35,10 +34,15 @@ object BuzzerTextParser {
     private const val MS_MAX = 5000
 
     /**
-     * 单首解析上限（方案文档 §5.5）。旧命令 `buzzer_seq` 的 128 音容量由降级路径自己截断，
-     * 流式路径（`buzzer_stream_*`，credit 流控）不受此值约束。
+     * 单首解析上限（方案文档 §5.5）。三种输入格式（简谱 / CSV / JSON）统一用这一个值，
+     * 超出即拒绝并给出可展示的原因，**不静默截断**。
+     *
+     * 注意区分三个上限，不要混用：
+     * - 本值 5000：App 侧「一首歌最多能解析多少音」，超出直接报错；
+     * - `CarNetworkClient.MAX_SONG_NOTES = 240`：车端 NVS 单首存量，存盘时截断并提示；
+     * - `BUZZER_MAX_SEQ = 128`：旧命令 `buzzer_seq` 单条容量，只在降级路径生效。
      */
-    private const val MAX_JIANPU_NOTES = 5000
+    const val MAX_SONG_NOTES = 5000
 
     /** 默认每拍 500ms，即 ♩=120。 */
     private const val DEFAULT_BEAT_MS = 500.0
@@ -72,13 +76,13 @@ object BuzzerTextParser {
 
         // 1) JSON：对象或裸数组
         if (src.startsWith('{') || src.startsWith('[')) {
-            fromJson(src)?.let { return it }
+            fromJson(src)?.let { return checkLimit(it, "JSON") }
         }
 
         // 2) CSV：整段只能由「数字:数字」和分隔符组成
         if (extractCsvPairs(src) != null) {
             return try {
-                parseCsvInternal(src)
+                checkLimit(parseCsvInternal(src), "频率:时长")
             } catch (e: CsvFormatException) {
                 // 结构对但数值越界时给出具体原因，比笼统的「无法识别」更好用
                 throw IllegalArgumentException(e.message ?: MSG_UNRECOGNIZED)
@@ -86,7 +90,7 @@ object BuzzerTextParser {
         }
 
         // 3) 简谱兜底
-        parseJianpu(src)?.let { return it }
+        parseJianpu(src)?.let { return checkLimit(it, "简谱") }
 
         throw IllegalArgumentException(MSG_UNRECOGNIZED)
     }
@@ -102,9 +106,24 @@ object BuzzerTextParser {
      * 输出会把时长下限抬到 10 ms（固件最小值），其余原样保留。
      */
     fun parseCsv(text: String): List<BuzzerNote>? = try {
-        parseCsvInternal(text)
+        checkLimit(parseCsvInternal(text), "频率:时长")
     } catch (e: CsvFormatException) {
         null
+    }
+
+    /**
+     * 三种输入格式共用的单首上限检查：超出 [MAX_SONG_NOTES] 直接拒绝并说明音数。
+     *
+     * 这里刻意抛异常而不是 `take(n)`——静默截断会让用户以为整首已导入，
+     * 而车端存盘上限（240）另有明确的截断提示，两者不能混为一谈。
+     */
+    private fun checkLimit(notes: List<BuzzerNote>, format: String): List<BuzzerNote> {
+        if (notes.size > MAX_SONG_NOTES) {
+            throw IllegalArgumentException(
+                "$format 太多：解析出 ${notes.size} 个音，单首上限 $MAX_SONG_NOTES 个"
+            )
+        }
+        return notes
     }
 
     /** CSV 结构/数值错误；[parse] 会把它转成用户可读的 [IllegalArgumentException]。 */
@@ -179,6 +198,9 @@ object BuzzerTextParser {
      * 顶层兼容 `{"notes":[...]}` 与裸数组 `[...]`；单条音符兼容键名
      * `f/freq/freq_hz/note` 与 `ms/dur/duration`。频率不在 0..8000、时长不在
      * 0..5000 的条目视为失败；解析成功时把时长下限抬到 10 ms。
+     *
+     * 本函数不校验单首音数上限（供 [parse] 内部按需检查），直接调用它拿到的列表
+     * 可能超过 [MAX_SONG_NOTES]。
      */
     fun fromJson(json: String): List<BuzzerNote>? {
         val src = json.trim()
@@ -226,7 +248,7 @@ object BuzzerTextParser {
     /**
      * 解析简谱；没有任何有效音符（例如整篇都是歌词）时返回 null。
      *
-     * 超过 [MAX_JIANPU_NOTES] 时抛 [IllegalArgumentException]，消息可直接展示给用户。
+     * 超过 [MAX_SONG_NOTES] 时抛 [IllegalArgumentException]，消息可直接展示给用户。
      */
     fun parseJianpu(text: String): List<BuzzerNote>? {
         val raw = parseJianpuRaw(text) ?: return null
@@ -520,12 +542,7 @@ object BuzzerTextParser {
                 out.add(BuzzerNote(freq, ms))
             }
         }
-        if (out.size > MAX_JIANPU_NOTES) {
-            throw IllegalArgumentException(
-                "简谱太长（解析出 ${out.size} 个音，单首上限 $MAX_JIANPU_NOTES 个）"
-            )
-        }
-        return out
+        return checkLimit(out, "简谱")
     }
 
     // ------------------------------------------------------------------

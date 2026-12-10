@@ -34,6 +34,7 @@ import com.esp32s3.car.protocol.AppUpdateManager
 import com.esp32s3.car.protocol.BuzzerImportState
 import com.esp32s3.car.protocol.SongListState
 import com.esp32s3.car.protocol.BuzzerStreamState
+import com.esp32s3.car.protocol.CarNetworkClient
 import com.esp32s3.car.protocol.CachedFirmwareMeta
 import com.esp32s3.car.protocol.CarProtocolConfig
 import com.esp32s3.car.protocol.DriveModePreset
@@ -552,6 +553,29 @@ private fun PeripheralsDrawerTab(
 ) {
     var customSeqText by remember { mutableStateOf("523:160,659:160,784:200,0:40,1047:300") }
     var seqFeedback by remember { mutableStateOf<String?>(null) }
+    // 点了「存到槽位」后置 true，等车端 ack 回来用它覆盖 seqFeedback
+    var pendingSongAck by remember { mutableStateOf(false) }
+
+    // 车端 ack 到达后，用真实的落盘音数覆盖「已提交」那句（车端才是唯一事实来源）
+    LaunchedEffect(songList.revision) {
+        val s = songList.status
+        // 只消费「存盘」相关的结果：列表/播放/删除的 ack 不该覆盖刚提交的保存提示
+        if (pendingSongAck && s != null && (s.startsWith("已保存到槽位") || s.startsWith("车端歌单操作失败"))) {
+            seqFeedback = s
+            pendingSongAck = false
+        }
+    }
+
+    /**
+     * 反馈文案是否为错误态。
+     *
+     * 2026-12-10 评审：原先靠 `startsWith("解析失败")` 单点判断，保存/播放/删除失败
+     * 都会被渲染成绿色「成功」。这里覆盖解析、提交、保存、失败、错误、超限几类前缀。
+     */
+    fun isFeedbackError(text: String): Boolean {
+        val heads = arrayOf("解析失败", "失败", "错误", "超出", "槽位必须", "车端歌单操作失败")
+        return heads.any { text.startsWith(it) }
+    }
 
     // 三种格式统一入口：解析成功回调音符列表，失败把中文原因写进 seqFeedback
     fun parseText(text: String, onOk: (List<BuzzerNote>) -> Unit) {
@@ -587,7 +611,8 @@ private fun PeripheralsDrawerTab(
     Text("喇叭与音乐（内置《春日影》+ 自定义音符）", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     Text(
         "文本支持三种格式：①频率:时长（523:160,659:160）②简谱（1 2 3 5 | 6 5 3 -，' 升八度 , 降八度 _ 半拍 - 延长，1=C5）③JSON。" +
-            "超过 32 个音自动走流式下发（车端边播边收，整首不限长；旧固件降级时才截到 128 音）。",
+            "超过 32 个音自动走流式下发（车端边播边收，单首最多 ${BuzzerTextParser.MAX_SONG_NOTES} 音；" +
+            "旧固件降级到一次性下发时只发前 128 音，存到车端槽位最多 240 音）。",
         color = palette.textMuted,
         fontSize = 9.sp
     )
@@ -696,7 +721,8 @@ private fun PeripheralsDrawerTab(
     if (!seqFeedback.isNullOrBlank()) {
         Text(
             seqFeedback!!,
-            color = if (seqFeedback!!.startsWith("解析失败")) palette.danger else palette.ok,
+            // 2026-12-10 评审：原来只认「解析失败」前缀，导致保存失败也会显示成绿色。
+            color = if (isFeedbackError(seqFeedback!!)) palette.danger else palette.ok,
             fontSize = 10.sp
         )
     }
@@ -728,8 +754,16 @@ private fun PeripheralsDrawerTab(
                 seqFeedback = "槽位必须是 1..6"
             } else {
                 parseText(customSeqText) { notes ->
+                    val cap = CarNetworkClient.MAX_SONG_NOTES
+                    pendingSongAck = true
                     onSongSave(slot, songNameText.trim(), notes)
-                    seqFeedback = "已提交保存：槽位 $slot（${notes.size} 个音）"
+                    // 2026-12-10 评审：ack 回来之前保存还没确认，不能写「已提交保存」；
+                    // 也不能用完整音数冒充落盘数——车端单首只存前 cap 个。
+                    seqFeedback = if (notes.size > cap) {
+                        "已提交：槽位 $slot（发出 $cap / 共 ${notes.size} 音，车端单首上限 $cap）"
+                    } else {
+                        "已提交：槽位 $slot（${notes.size} 音，等待车端确认）"
+                    }
                 }
             }
         }
@@ -753,7 +787,12 @@ private fun PeripheralsDrawerTab(
         }
     }
     if (!songList.status.isNullOrBlank()) {
-        Text(songList.status!!, color = palette.ok, fontSize = 9.sp)
+        // 2026-12-10 评审：这一行原来固定绿色，保存/播放失败会显示成绿色成功。
+        Text(
+            songList.status!!,
+            color = if (isFeedbackError(songList.status!!)) palette.danger else palette.ok,
+            fontSize = 9.sp
+        )
     }
 
     Text("散热风扇手动 PWM: $fanDuty%", color = palette.textPrimary, fontSize = 11.sp)
