@@ -587,7 +587,7 @@ private fun PeripheralsDrawerTab(
     Text("喇叭与音乐（内置《春日影》+ 自定义音符）", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     Text(
         "文本支持三种格式：①频率:时长（523:160,659:160）②简谱（1 2 3 5 | 6 5 3 -，' 升八度 , 降八度 _ 半拍 - 延长，1=C5）③JSON。" +
-            "超过 32 个音自动走流式下发（车端边播边收，最多 128 音）。",
+            "超过 32 个音自动走流式下发（车端边播边收，整首不限长；旧固件降级时才截到 128 音）。",
         color = palette.textMuted,
         fontSize = 9.sp
     )

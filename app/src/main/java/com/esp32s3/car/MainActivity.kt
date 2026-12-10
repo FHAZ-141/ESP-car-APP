@@ -594,7 +594,10 @@ class MainActivity : ComponentActivity() {
      */
     private fun handleSendBuzzerStream(notes: List<BuzzerNote>) {
         if (notes.isEmpty()) return
-        val capped = notes.take(128)
+        // 2026-12-10 评审修正（三轮）：128 是旧命令 buzzer_seq 的单条上限（BUZZER_MAX_SEQ），
+        // 只应约束「固件不认识 buzzer_stream_* 」时的降级路径。原先在 begin 之前就 take(128)
+        // 把整首截断，导致流式路径也被卡在 128 音，与方案文档 §「新固件一律走 buzzer_stream，
+        // 不受此限」矛盾。降级截断交给 CarNetworkClient.sendBuzzerSequence（那里才是 bufzer_seq 的落点）。
         buzzerStreamJob?.cancel()
         network.resetBuzzerStreamState()
         // 无条件 abort（固件忽略 sid，非活跃流只是回个 ack）：
@@ -604,7 +607,7 @@ class MainActivity : ComponentActivity() {
         activeBuzzerSid = sid
         buzzerStreamJob = lifecycleScope.launch {
             val seq0 = network.buzzerStream.value.ackSeq
-            network.buzzerStreamBegin(sid, capped.size)
+            network.buzzerStreamBegin(sid, notes.size)
             var begin = awaitBuzzerStream(3000L) {
                 it.lastErrCmd != null ||
                     (it.lastAckCmd == "buzzer_stream_begin" && it.ackSeq > seq0 && it.credit > 0)
@@ -617,7 +620,7 @@ class MainActivity : ComponentActivity() {
                 // 2026-12-10 评审修正：abort 的 ack 可能丢/迟到，此时 lastErrCode 仍挂着 5，
                 // 第二次 begin 即使成功也会在 :623 被判成失败而错误降级（降级目标在车端流式态下必被 err 6 拒）。
                 network.clearBuzzerStreamError()
-                network.buzzerStreamBegin(sid, capped.size)
+                network.buzzerStreamBegin(sid, notes.size)
                 begin = awaitBuzzerStream(3000L) {
                     it.lastErrCmd != null ||
                         (it.lastAckCmd == "buzzer_stream_begin" && it.credit > 0)
@@ -627,11 +630,11 @@ class MainActivity : ComponentActivity() {
                 // 只有「固件不认识这条命令」（code 8）或真超时才值得降级；
                 // 其余错误说明固件在跑流式协议，降级到 buzzer_seq 只会被 err 6 打回。
                 network.buzzerStreamAbort(0L)
-                network.sendBuzzerSequence(capped.map { it.freqHz to it.durationMs })
+                network.sendBuzzerSequence(notes.map { it.freqHz to it.durationMs })
                 return@launch
             }
             var nextOff = 0
-            var remaining = capped
+            var remaining = notes
             var jumpRetries = 0
             while (remaining.isNotEmpty()) {
                 val chunk = remaining.take(64)
@@ -665,7 +668,7 @@ class MainActivity : ComponentActivity() {
                     if (ack == null) continue
                     if (ack.lastErrCmd != null) {
                         // code 9 = 跳号（可自愈），车端同时回了 accepted，回退重发而不是中止整曲
-                        if (ack.lastErrCode == 9 && ack.accepted in 0 until capped.size &&
+                        if (ack.lastErrCode == 9 && ack.accepted in 0 until notes.size &&
                             jumpRetries < 4
                         ) {
                             jumpTo = ack.accepted
@@ -682,7 +685,7 @@ class MainActivity : ComponentActivity() {
                     jumpRetries++
                     network.clearBuzzerStreamError()
                     nextOff = jumpTo
-                    remaining = capped.drop(jumpTo)
+                    remaining = notes.drop(jumpTo)
                     continue
                 }
                 if (!ackOk) {
