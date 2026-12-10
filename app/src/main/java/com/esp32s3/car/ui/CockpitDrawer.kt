@@ -850,7 +850,7 @@ private fun MaintenanceDrawerTab(
     )
 
     if (unlocked) {
-        DrawerChip("IMU 水平零偏校准 (gyro_cal)", false, palette, onGyroCal)
+        DrawerChip("IMU 水平零偏校准 (gyro_cal)", false, palette, onClick = onGyroCal)
 
         Text("修改配对 PIN / AP 密码 (set_cred)", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         OutlinedTextField(
@@ -926,7 +926,7 @@ private fun MaintenanceDrawerTab(
         fontSize = 10.sp
     )
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        DrawerChip("检查更新 (App+固件)", true, palette, onCheckAppUpdate)
+        DrawerChip("检查更新 (App+固件)", true, palette, onClick = onCheckAppUpdate)
         DrawerChip(if (useUpdateMirror) "镜像加速:开" else "镜像加速:关", useUpdateMirror, palette) {
             onToggleUpdateMirror(!useUpdateMirror)
         }
@@ -962,13 +962,13 @@ private fun MaintenanceDrawerTab(
         Text(fwLine, color = if (hasNewRemoteFw) palette.ok else palette.textMuted, fontSize = 10.sp)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        DrawerChip("下载并安装 APK", hasNewApp, palette, onInstallAppUpdate)
-        DrawerChip("缓存固件到本地", hasValidRemoteFw, palette, onCacheFirmware)
+        DrawerChip("下载并安装 APK", hasNewApp, palette, onClick = onInstallAppUpdate)
+        DrawerChip("缓存固件到本地", hasValidRemoteFw, palette, onClick = onCacheFirmware)
     }
     // 3.4b 车热点无外网时的两条可执行出路（v2.3.0）
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         DrawerChip("打开网络设置", false, palette, onClick = onOpenNetworkSettings)
-        DrawerChip("使用已缓存固件", cachedFirmware != null, palette, onUseCachedFirmware)
+        DrawerChip("使用已缓存固件", cachedFirmware != null, palette, onClick = onUseCachedFirmware)
     }
     if (appUpdateProgressPct > 0) {
         LinearProgressIndicator(progress = { appUpdateProgressPct / 100f }, modifier = Modifier.fillMaxWidth())
@@ -1039,8 +1039,8 @@ private fun MaintenanceDrawerTab(
         fontWeight = FontWeight.SemiBold
     )
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        DrawerChip("选择固件 (.bin)", false, palette, onSelectFirmwareBin)
-        DrawerChip("选择签名 (.json)", false, palette, onSelectFirmwareMeta)
+        DrawerChip("选择固件 (.bin)", false, palette, onClick = onSelectFirmwareBin)
+        DrawerChip("选择签名 (.json)", false, palette, onClick = onSelectFirmwareMeta)
     }
     // [P1-6] 三个"为什么不能刷"的分支原来只是换文案，chip 仍然可点（点了照样进刷写流程）。
     // 这里把同一份判定同时喂给 enabled，禁用时既没有点击回调也会播报禁用态。
