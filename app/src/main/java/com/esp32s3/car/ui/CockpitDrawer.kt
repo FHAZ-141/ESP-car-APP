@@ -24,6 +24,7 @@ import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.audio.BuzzerTextParser
 import com.esp32s3.car.protocol.AppUpdateManager
 import com.esp32s3.car.protocol.BuzzerImportState
+import com.esp32s3.car.protocol.SongListState
 import com.esp32s3.car.protocol.BuzzerStreamState
 import com.esp32s3.car.protocol.CachedFirmwareMeta
 import com.esp32s3.car.protocol.CarProtocolConfig
@@ -84,6 +85,12 @@ fun RightControlDrawer(
     onStopBuzzerPreview: () -> Unit = {},
     onSendBuzzerStream: (List<BuzzerNote>) -> Unit = {},
     onSendBuzzerAbort: () -> Unit = {},
+    /** v2.3.1 车端 NVS 歌单状态（1..6 槽位） */
+    songList: SongListState = SongListState(),
+    onSongSave: (Int, String, List<BuzzerNote>) -> Unit = { _, _, _ -> },
+    onSongPlay: (Int) -> Unit = {},
+    onSongDelete: (Int) -> Unit = {},
+    onSongRefresh: () -> Unit = {},
     onFanChange: (Int) -> Unit,
     onTsmChange: (Int) -> Unit,
     onTorqueChange: (Int) -> Unit,
@@ -181,6 +188,11 @@ fun RightControlDrawer(
             onStopBuzzerPreview = onStopBuzzerPreview,
             onSendBuzzerStream = onSendBuzzerStream,
             onSendBuzzerAbort = onSendBuzzerAbort,
+            songList = songList,
+            onSongSave = onSongSave,
+            onSongPlay = onSongPlay,
+            onSongDelete = onSongDelete,
+            onSongRefresh = onSongRefresh,
                 onFanChange = onFanChange,
                 onTsmChange = onTsmChange,
                 onTorqueChange = onTorqueChange,
@@ -497,6 +509,11 @@ private fun PeripheralsDrawerTab(
     onStopBuzzerPreview: () -> Unit,
     onSendBuzzerStream: (List<BuzzerNote>) -> Unit,
     onSendBuzzerAbort: () -> Unit,
+    songList: SongListState,
+    onSongSave: (Int, String, List<BuzzerNote>) -> Unit,
+    onSongPlay: (Int) -> Unit,
+    onSongDelete: (Int) -> Unit,
+    onSongRefresh: () -> Unit,
     onFanChange: (Int) -> Unit,
     onTsmChange: (Int) -> Unit,
     onTorqueChange: (Int) -> Unit,
@@ -649,6 +666,61 @@ private fun PeripheralsDrawerTab(
             color = if (seqFeedback!!.startsWith("解析失败")) palette.danger else palette.ok,
             fontSize = 10.sp
         )
+    }
+
+    // ---- v2.3.1 车端歌单（NVS 1..6 槽位，掉电不丢） ----
+    var songSlotText by remember { mutableStateOf("1") }
+    var songNameText by remember { mutableStateOf("") }
+    Text("车端歌单（存在小车 NVS，掉电不丢）", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedTextField(
+            value = songSlotText,
+            onValueChange = { songSlotText = it.filter(Char::isDigit).take(1) },
+            label = { Text("槽位") },
+            modifier = Modifier.width(72.dp).height(56.dp),
+            singleLine = true
+        )
+        OutlinedTextField(
+            value = songNameText,
+            onValueChange = { songNameText = it.take(16) },
+            label = { Text("歌名（可空）") },
+            modifier = Modifier.weight(1f).height(56.dp),
+            singleLine = true
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        DrawerChip("存到槽位", false, palette) {
+            val slot = songSlotText.toIntOrNull()
+            if (slot == null || slot < 1 || slot > 6) {
+                seqFeedback = "槽位必须是 1..6"
+            } else {
+                parseText(customSeqText) { notes ->
+                    onSongSave(slot, songNameText.trim(), notes)
+                    seqFeedback = "已提交保存：槽位 $slot（${notes.size} 个音）"
+                }
+            }
+        }
+        DrawerChip("播放", false, palette) {
+            val slot = songSlotText.toIntOrNull()
+            if (slot != null && slot in 1..6) onSongPlay(slot) else seqFeedback = "槽位必须是 1..6"
+        }
+        DrawerChip("删除", false, palette) {
+            val slot = songSlotText.toIntOrNull()
+            if (slot != null && slot in 1..6) onSongDelete(slot) else seqFeedback = "槽位必须是 1..6"
+        }
+        DrawerChip("刷新列表", false, palette) { onSongRefresh() }
+    }
+    if (songList.songs.isNotEmpty()) {
+        songList.songs.forEach { s ->
+            Text(
+                "槽位 ${s.id}：${if (s.name.isBlank()) "(未命名)" else s.name} · ${s.count} 个音",
+                color = palette.textMuted,
+                fontSize = 9.sp
+            )
+        }
+    }
+    if (!songList.status.isNullOrBlank()) {
+        Text(songList.status!!, color = palette.ok, fontSize = 9.sp)
     }
 
     Text("散热风扇手动 PWM: $fanDuty%", color = palette.textPrimary, fontSize = 11.sp)

@@ -206,8 +206,8 @@ check('lightSession' in fw_net,
       'firmware exposes read-only lightSession flag in cfg json')
 check(os.path.exists(os.path.join(ROOT_FW, r'include\light_persist.h')),
       'firmware keeps host-testable light_persist.h')
-check('FW_VERSION_CODE 230U' in fw_cfg,
-      'firmware version code bumped to 230 (persist support / v2.3.0)')
+check('FW_VERSION_CODE 231U' in fw_cfg,
+      'firmware version code bumped to 231 (song store / v2.3.1)')
 check('SESSION_LIGHT_THEME_MIN_FW_CODE' in main_kt,
       'app gates session theme on firmware version code')
 check('persist' in doc, 'Doc documents set_light.persist contract')
@@ -216,11 +216,11 @@ check('persist' in doc, 'Doc documents set_light.persist contract')
 app_gradle = strip_comments(read(os.path.join(ROOT, r'app\build.gradle.kts')))
 check('applicationId = "com.esp32s3.car"' in app_gradle,
       'app ships as the official package com.esp32s3.car (not the experimental com.esp32car.rc)')
-check('?: 230' in app_gradle and '"2.3.0"' in app_gradle,
-      'app versionCode/versionName fallbacks track firmware 230 / 2.3.0')
+check('?: 231' in app_gradle and '"2.3.1"' in app_gradle,
+      'app versionCode/versionName fallbacks track firmware 231 / 2.3.1')
 rel_yml = read(os.path.join(ROOT, r'.github\workflows\release.yml'))
-check('FW_MIN_CODE=230' in rel_yml,
-      'release workflow minimum firmware code raised to 230')
+check('FW_MIN_CODE=231' in rel_yml,
+      'release workflow minimum firmware code raised to 231')
 
 # 批次 11（v2.3.1）：全解锁长按 + 车灯进度 + 模式灯效双端绑定
 check('UNLOCK_LONG_PRESS_MS' in gate_kt and 'LONG_PRESS' in gate_kt,
@@ -277,6 +277,26 @@ check('AudioTrack' in preview_kt and 'isPlaying' in preview_kt,
       'local preview synthesises square wave via AudioTrack')
 check('data class BuzzerNote' in midi_kt and 'data class TrackInfo' in midi_kt,
       'audio package owns the single BuzzerNote model + MIDI track summary')
+
+# 批次 13（v2.3.1）：车端歌单 NVS（buzzer_song_*）
+song_h = read(os.path.join(ROOT_FW, 'include/song_store.h'))
+song_cpp = read(os.path.join(ROOT_FW, 'src/song_store.cpp'))
+check('SONG_STORE_MAX_SONGS = 6' in song_h and 'SONG_STORE_MAX_NOTES = 240' in song_h,
+      'song store exposes 6 slots x 240 notes (single NVS blob <= 1024 B)')
+check("'S'" in song_cpp and "'C'" in song_cpp and 'crc16(' in song_cpp,
+      'song blob carries SC magic + CRC16 over the note bytes')
+check('hwBuzzerStreamBegin' in song_cpp and 'hwBuzzerStreamAppend' in song_cpp
+      and 'hwBuzzerStreamEnd' in song_cpp,
+      'song playback reuses the streaming ring (non-blocking, ESTOP-safe)')
+for cmd in ('buzzer_song_save', 'buzzer_song_play', 'buzzer_song_list', 'buzzer_song_delete'):
+    check('"%s"' % cmd in net_cpp, 'firmware handles %s' % cmd)
+check('sendSongSave' in net_kt and 'sendSongPlay' in net_kt and 'sendSongList' in net_kt
+      and 'SongListState' in net_kt,
+      'app exposes buzzer_song_* senders and parses the song list ack')
+check('onSongSave' in drawer_kt and '车端歌单' in drawer_kt,
+      'drawer renders the car-side song list (save/play/delete/refresh)')
+check('songStoreSave' in net_cpp and 'songStorePlay' in net_cpp,
+      'net_ota wires the song store API')
 
 if failures:
     print('\nFAILED (%d checks):' % len(failures))
