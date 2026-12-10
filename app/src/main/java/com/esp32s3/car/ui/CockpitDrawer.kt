@@ -555,13 +555,22 @@ private fun PeripheralsDrawerTab(
     var seqFeedback by remember { mutableStateOf<String?>(null) }
     // 点了「存到槽位」后置 true，等车端 ack 回来用它覆盖 seqFeedback
     var pendingSongAck by remember { mutableStateOf(false) }
+    // 提交那一刻的原始音数。ack 只带落盘数，若不记这个数，「共 800 音」的对比会在
+    // ack 回来后丢掉（bot 2026-12-10 指出的瑕疵，本批顺手修掉）
+    var pendingSongTotal by remember { mutableStateOf(0) }
 
     // 车端 ack 到达后，用真实的落盘音数覆盖「已提交」那句（车端才是唯一事实来源）
     LaunchedEffect(songList.revision) {
         val s = songList.status
         // 只消费「存盘」相关的结果：列表/播放/删除的 ack 不该覆盖刚提交的保存提示
         if (pendingSongAck && s != null && (s.startsWith("已保存到槽位") || s.startsWith("车端歌单操作失败"))) {
-            seqFeedback = s
+            // 超出车端容量时保留「发出 N / 共 M」的对照，不整句覆盖掉（M 只能来自提交时的原始音数）
+            val cap = CarNetworkClient.MAX_SONG_NOTES
+            seqFeedback = if (pendingSongTotal > cap && s.startsWith("已保存到槽位")) {
+                "$s（提交 ${pendingSongTotal} 音，车端只存前 $cap 音）"
+            } else {
+                s
+            }
             pendingSongAck = false
         }
     }
@@ -756,6 +765,7 @@ private fun PeripheralsDrawerTab(
                 parseText(customSeqText) { notes ->
                     val cap = CarNetworkClient.MAX_SONG_NOTES
                     pendingSongAck = true
+                    pendingSongTotal = notes.size
                     onSongSave(slot, songNameText.trim(), notes)
                     // 2026-12-10 评审：ack 回来之前保存还没确认，不能写「已提交保存」；
                     // 也不能用完整音数冒充落盘数——车端单首只存前 cap 个。
