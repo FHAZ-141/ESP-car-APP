@@ -20,7 +20,9 @@ import kotlin.math.roundToInt
  * 3. JSON：`{"notes":[{"f":440,"ms":366}]}` 或裸数组，兼容 `freq/freq_hz/note`、`dur/duration`。
  *
  * 所有解析结果最后都会 clamp 到固件可接受范围：`freqHz ∈ 0..8000`、`durationMs ∈ 10..5000`。
- * 简谱沿用旧 `buzzer_seq` 的单次 128 音上限，超出抛 [IllegalArgumentException]（消息可直接展示）。
+ * 单首上限 [MAX_SONG_NOTES] 与歌单容量（`CarNetworkClient.MAX_SONG_NOTES = 240`）无关，取 5000
+ * 是方案文档 §5.5 的 App 侧上限；**不再沿用 128**：128 只是旧命令 `buzzer_seq` 的单条容量，
+ * 由 `CarNetworkClient.sendBuzzerSequence` 在降级路径上自己截断，不该让解析阶段就拒绝。
  */
 object BuzzerTextParser {
 
@@ -32,8 +34,11 @@ object BuzzerTextParser {
     private const val MS_MIN = 10
     private const val MS_MAX = 5000
 
-    /** 旧命令 `buzzer_seq` 的单条上限（BUZZER_MAX_SEQ = 128）。 */
-    private const val MAX_JIANPU_NOTES = 128
+    /**
+     * 单首解析上限（方案文档 §5.5）。旧命令 `buzzer_seq` 的 128 音容量由降级路径自己截断，
+     * 流式路径（`buzzer_stream_*`，credit 流控）不受此值约束。
+     */
+    private const val MAX_JIANPU_NOTES = 5000
 
     /** 默认每拍 500ms，即 ♩=120。 */
     private const val DEFAULT_BEAT_MS = 500.0
@@ -221,7 +226,7 @@ object BuzzerTextParser {
     /**
      * 解析简谱；没有任何有效音符（例如整篇都是歌词）时返回 null。
      *
-     * 超过 128 音上限时抛 [IllegalArgumentException]，消息可直接展示给用户。
+     * 超过 [MAX_JIANPU_NOTES] 时抛 [IllegalArgumentException]，消息可直接展示给用户。
      */
     fun parseJianpu(text: String): List<BuzzerNote>? {
         val raw = parseJianpuRaw(text) ?: return null
@@ -517,7 +522,7 @@ object BuzzerTextParser {
         }
         if (out.size > MAX_JIANPU_NOTES) {
             throw IllegalArgumentException(
-                "简谱太长，请分段（解析出 ${out.size} 个音，上限 $MAX_JIANPU_NOTES 个）"
+                "简谱太长（解析出 ${out.size} 个音，单首上限 $MAX_JIANPU_NOTES 个）"
             )
         }
         return out

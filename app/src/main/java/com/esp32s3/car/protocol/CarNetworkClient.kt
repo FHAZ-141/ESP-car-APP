@@ -645,14 +645,15 @@ class CarNetworkClient(private val context: Context) {
 
     /**
      * 开一个流。sid 由 App 生成（建议 System.currentTimeMillis() and 0xFFFFFFFF，非 0），
-     * total = 总音符数（≤128）。车端回 ack{buffered, played, credit, err}。
+     * total = 总音符数（只用于 UI 提示，固件不读；整首长度不限，受 credit 流控约束）。
+     * 车端回 ack{credit, played, sid}。
      */
     fun buzzerStreamBegin(sid: Long, total: Int) {
         ws?.send(
             JSONObject()
                 .put("cmd", "buzzer_stream_begin")
                 .put("sid", sid and 0xFFFFFFFFL)
-                .put("total", total.coerceIn(1, 128))
+                .put("total", total.coerceAtLeast(1))
                 .toString()
         )
     }
