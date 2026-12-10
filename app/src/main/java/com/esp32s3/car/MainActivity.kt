@@ -4,11 +4,18 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
 import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.audio.BuzzerPreview
@@ -154,6 +161,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestHighRefreshRate120Hz()
+        // [P0-4] 座舱是插着充电器常亮使用的遥控面板。原来没有任何常亮声明，
+        // 系统按默认 30s 息屏 → 行驶中屏幕黑掉，且息屏期间 onStop 会撤销控制租约。
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyImmersiveMode()
 
         network = CarNetworkClient(applicationContext)
         appUpdater = AppUpdateManager(applicationContext)
@@ -333,6 +344,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // [P1-2/P1-5] 整个 App 是深色 HUD，但从未提供过 MaterialTheme —— 
+            // 于是抽屉里的 OutlinedTextField / Slider / LinearProgressIndicator 全部走 M3 默认的
+            // 亮色 scheme：输入框文字是近黑的 #1D1B20（在 #0A0D12 面板上肉眼几乎不可见），
+            // Slider 的轨道与滑块是默认紫 #6750A4（与青/黄主题完全不搭）。
+            // 这里就地给一套深色 scheme，一次修掉所有 M3 组件的配色，不必逐个组件写 colors。
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFF00E1FF),
+                    onPrimary = Color(0xFF0A0D12),
+                    secondary = Color(0xFFFFD400),
+                    onSecondary = Color(0xFF0A0D12),
+                    background = Color(0xFF0A0D12),
+                    onBackground = Color(0xFFE8F6FF),
+                    surface = Color(0xFF11161F),
+                    onSurface = Color(0xFFE8F6FF),
+                    surfaceVariant = Color(0xFF1A2230),
+                    onSurfaceVariant = Color(0xFF9FB4C8),
+                    outline = Color(0xFF36506B),
+                    error = Color(0xFFFF4D4D),
+                    onError = Color(0xFF0A0D12)
+                )
+            ) {
             CockpitRootScreen(
                 telemetry = tel,
                 activeMode = uiModeState.value,
@@ -474,6 +507,7 @@ class MainActivity : ComponentActivity() {
                     touchHandbrake = hb
                 }
             )
+            }
         }
     }
 
@@ -954,6 +988,20 @@ class MainActivity : ComponentActivity() {
                     appUpdateStatusState.value = "缓存固件失败（下载阶段）：${err.message}"
                 }
             }
+        }
+    }
+
+    /**
+     * [P0-5] 全屏沉浸：座舱是固定安装的车机面板，状态栏/导航栏会吃掉上下各一条，
+     * 而顶栏（ESTOP / 解锁）恰好贴着上沿。enableEdgeToEdge() 只做了"内容画到栏下面"，
+     * 没有隐藏栏，所以栏本身仍然盖在顶栏上。
+     * 这里把 systemBars 隐掉并用 BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE 允许边缘下滑临时唤出。
+     */
+    private fun applyImmersiveMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
     }
 
