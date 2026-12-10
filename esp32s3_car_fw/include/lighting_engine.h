@@ -31,7 +31,7 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
 void lightingResetClock();
 
 // v2.3.1 解锁进度层：App 在长按解锁期间以 0..100 持续下发，固件用两条底灯从后向前
-// 填充显示进度；-1 = 关闭。超过 UNLOCK_PROGRESS_HOLD_MS 没有新值会自动关闭，
+// 填充显示进度；-1 = 关闭。2s 没有新值自动关闭（满格 100 时为 800ms），
 // 所以 App 崩溃/断连时不会把进度条留在车上。
 void lightingSetUnlockProgress(int pct);
 int  lightingGetUnlockProgress();

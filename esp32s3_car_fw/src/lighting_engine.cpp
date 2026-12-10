@@ -515,17 +515,27 @@ void renderCustomEffect(LightRgb leds[LED_TOTAL_COUNT], float dt, uint32_t rgb, 
 // ---- v2.3.1 解锁进度层（App 长按解锁期间 0..100 实时下发）----
 static int   gUnlockProgress        = -1;    // -1 = 关闭，0..100 = 进度
 static float gUnlockProgressHoldSec = 0.0f;  // 距离上次更新的时长，用于断连自动关闭
+// 0xFF = 尚未记录。用来区分"解锁中途突然进 FAULT"与"本来就在 FAULT 里长按解锁"。
+static uint8_t gUnlockProgressStartState = 0xFF;
+// 常规 2s：长按过程中 App 每 50..200ms 续一次，掉线 2s 收层足够宽松、不会误收。
 static constexpr float UNLOCK_PROGRESS_HOLD_SEC = 2.0f;
+// 满格单独用 800ms（v2.3.2 评审修正）：100 之后 App 会持续心跳续 100，真正的空档只剩
+// "发完 100 就崩/被杀"，这时没必要留 2s 白灯照路，800ms 足够确认后收掉。
+static constexpr float UNLOCK_PROGRESS_HOLD_DONE_SEC = 0.8f;
 
 // 公共设置入口在匿名命名空间之外定义（见文件末尾），这里只有内部状态与绘制。
 // 进度层：两条底灯从后(y=15)向前(y=0)逐段点亮，前灯环保持暗蓝底；
 // 100% 时整圈转白，提示「松手即解锁」。
-static void applyUnlockProgressUnderglow(LightRgb leds[LED_TOTAL_COUNT], int pct) {
-  // 仅覆盖两条底灯：y=15（车尾）先亮，向 y=0（车头）推进；不动前灯环与尾灯
+static void applyUnlockProgressUnderglow(LightRgb leds[LED_TOTAL_COUNT], int pct, bool faultClearing) {
+  // 仅覆盖两条底灯：y=15（车尾）先亮，向 y=0（车头）推进；不动前灯环与尾灯。
+  // faultClearing：车本来就在 FAULT_LATCHED 里做长按解锁，用琥珀色区分，
+  // 不要跟"正常从 LOCKED 解锁"的蓝条长得一样，否则用户分不清自己在解哪种锁。
+  const LightRgb onColor  = faultClearing ? rgbOf(255, 150, 0) : rgbOf(0, 160, 255);
+  const LightRgb offColor = faultClearing ? rgbOf(26, 15, 0) : rgbOf(0, 12, 26);
   for (uint8_t y = 0; y < 16; y++) {
     const int lit = (pct * 16) / 100;      // 0..16 段
     const int fromTail = 15 - static_cast<int>(y);
-    const LightRgb c = (fromTail < lit) ? rgbOf(0, 160, 255) : rgbOf(0, 12, 26);
+    const LightRgb c = (fromTail < lit) ? onColor : offColor;
     leds[idxUnderL(y)] = c;
     leds[idxUnderR(y)] = c;
   }
@@ -811,6 +821,7 @@ void applyLockedAmbient(LightRgb leds[LED_TOTAL_COUNT], float dt) {
 void lightingSetUnlockProgress(int pct) {
   if (pct < 0) {
     gUnlockProgress = -1;
+    gUnlockProgressStartState = 0xFF;
   } else {
     gUnlockProgress = (pct > 100) ? 100 : pct;
   }
@@ -849,10 +860,18 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
   // 只在 LOCKED 时整层绘制；FAULT_LATCHED 下 L7 红闪必须保持可见（那是车上唯一的
   // 本地故障指示），所以进度只画在两条底灯上、叠在红闪之上（见下面 L7 之后那段）。
   if (gUnlockProgress >= 0) {
+    if (gUnlockProgressStartState == 0xFF) gUnlockProgressStartState = tel.safetyState;
     gUnlockProgressHoldSec += dt;
-    if (gUnlockProgressHoldSec > UNLOCK_PROGRESS_HOLD_SEC ||
+    const float holdLimit = (gUnlockProgress >= 100) ? UNLOCK_PROGRESS_HOLD_DONE_SEC
+                                                     : UNLOCK_PROGRESS_HOLD_SEC;
+    // 长按途中新进 FAULT（刚按了 ESTOP / 翻车 / 丢租约）：直接收层。
+    // 否则底灯还在画一条"看起来很正常的进度条"，用户会以为解锁仍在推进。
+    const bool faultEntered = (tel.safetyState == STATE_FAULT_LATCHED &&
+                               gUnlockProgressStartState != STATE_FAULT_LATCHED);
+    if (gUnlockProgressHoldSec > holdLimit || faultEntered ||
         (tel.safetyState != STATE_LOCKED && tel.safetyState != STATE_FAULT_LATCHED)) {
-      gUnlockProgress = -1;  // 断连/崩溃/已解锁：立刻收层，避免行驶中残留白灯
+      gUnlockProgress = -1;  // 断连/崩溃/已解锁/转故障：立刻收层，避免行驶中残留白灯
+      gUnlockProgressStartState = 0xFF;
     } else if (tel.safetyState == STATE_LOCKED) {
       applyUnlockProgress(outLeds, gUnlockProgress);
       const uint8_t cap = mapPerceptualBrightness(brightness);
@@ -864,7 +883,8 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
   if (tel.safetyState == STATE_FAULT_LATCHED) {
     applyFaultStrobe(outLeds, dt);
     if (gUnlockProgress >= 0) {
-      applyUnlockProgressUnderglow(outLeds, gUnlockProgress);  // 只覆盖两条底灯
+      const bool faultClearing = (gUnlockProgressStartState == STATE_FAULT_LATCHED);
+      applyUnlockProgressUnderglow(outLeds, gUnlockProgress, faultClearing);  // 只覆盖两条底灯
       const uint8_t cap = mapPerceptualBrightness(brightness);
       return (cap > LOCK_AMBIENT_MAX_BRIGHT) ? LOCK_AMBIENT_MAX_BRIGHT : cap;
     }
