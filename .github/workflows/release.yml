@@ -21,8 +21,8 @@ env:
   # 已发布 latest 固件码的人工兜底值：每次发版成功后必须提升为本次 FW_CODE。
   # 运行时仍会向 GitHub API 真实读取 releases/latest 的 manifest.json firmware.versionCode，
   # 并与本值取 max；两者都拿不到时 CI 会失败（绝不靠猜）。
-  # 当前 latest = v2.3.0，manifest firmware.versionCode = 230（run #22 实测发布值）。
-  PUBLISHED_FW_CODE_FLOOR: '230'
+  # 当前 latest = v2.3.1，manifest firmware.versionCode = 231（v2.3.1 实测发布值）。
+  PUBLISHED_FW_CODE_FLOOR: '231'
 
 on:
   push:
@@ -87,7 +87,7 @@ jobs:
           VER_STR="${TAG_NAME#v}"
           APP_CODE=$((100 + RUN_NUMBER))
           # 固件码不在这里算：见后续 "Resolve Firmware Version Code Floor"（需要 Python 解析 GitHub API）
-          # v2.3.0 起最低允许码抬到 230（与 car_config.h 的 FW_VERSION_CODE 230U、BENCH_FLOOR 一致）。
+          # v2.3.1 起最低允许码抬到 231（与 car_config.h 的 FW_VERSION_CODE 231U 一致，BENCH_FLOOR 仍 230）。
           # 每次正式发版后，需同步把本文件顶部 env.PUBLISHED_FW_CODE_FLOOR 抬到刚发布的固件码，
           # 否则下一次构建会被 "FW_CODE <= PUBLISHED_FW_CODE_FLOOR" 闸门拦下。
           FW_MIN_CODE=231
