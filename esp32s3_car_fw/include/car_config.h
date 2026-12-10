@@ -108,10 +108,15 @@ constexpr float    STREET_TSM_GAIN_SCALE        = 0.0f;   // 普通模式保持�
 #define GEAR_SCALE_AS_CAP 1
 constexpr float    MOTOR_COAST_RPM_THRESH       = 5.0f;   // |tgt| < 5 RPM -> BRIDGE_COAST
 constexpr float    MOTOR_STICTION_RPM_ENGAGE    = 6.0f;   // [待实车标定] |tgt| >= 6 RPM 激活闭环与破静摩擦辅助（高于 COAST 门限无冲突）
-constexpr float    MOTOR_STICTION_MEAS_THRESH   = 8.0f;   // [待实车标定] |meas| < 8 RPM (~1.1 PCNT count/10ms) 判定尚未起转
+// v2.3.2 评审修正：8 RPM 高于单计数分辨率（828PPR、10ms 一拍，1 个计数 = 7.25 RPM），
+// 于是"轮子明明转了一下、但只转出 1 个计数"仍被判成没起转，kick 与 PWM_MIN 继续压着，
+// 表现出来就是"轻微碰一下就顶不动"。阈值降到 2.0 后，看到任意一个计数就交回 PID。
+constexpr float    MOTOR_STICTION_MEAS_THRESH   = 2.0f;   // [待实车标定] |meas| < 2 RPM 判定尚未起转（约等于 1 个计数/120ms）
 constexpr float    MOTOR_STICTION_PWM_MIN       = 58.0f;  // [待实车标定] 破静摩擦最小驱动 PWM (约 22.7%，v2.3.1 由 42 上调：42 时低油门仍顶不动)
-constexpr float    MOTOR_KICK_PWM               = 95.0f;  // [待实车标定] 斜坡前段 kick 脉冲占空（约 37%，先顶过静摩擦再回落 PWM_MIN）
-constexpr uint32_t MOTOR_KICK_MS                = 45;     // [待实车标定] kick 脉冲时长
+// v2.3.2 评审修正：kick 原为 95/45ms（37% 占空打 45ms），对静止起步是"窜一下"。
+// 降到 75/25ms（29% 占空打 25ms）——足够顶穿 AT8236 + 减速箱的静摩擦，又不至于轻推就弹。
+constexpr float    MOTOR_KICK_PWM               = 75.0f;  // [待实车标定] 斜坡前段 kick 脉冲占空（约 29%，先顶过静摩擦再回落 PWM_MIN）
+constexpr uint32_t MOTOR_KICK_MS                = 25;     // [待实车标定] kick 脉冲时长
 constexpr uint32_t MOTOR_STICTION_RAMP_MS       = 120;    // [待实车标定] 破静摩擦软斜坡时长 (v2.3.1 由 75 上调，配合更高 PWM_MIN 减少阶跃猛冲)
 // v2.3.1 摇杆油门整形：真机反馈「推少了不动、用力一点就窜」= 线性映射在低端落在
 // 电机死区之下。对 |x| 做指数 <1 的整形并给 3% 死区，低行程即可跨过破静摩擦、
@@ -132,8 +137,8 @@ constexpr uint32_t ENCODER_FAULT_TIMEOUT_MS     = 550;    // [待实车标定] 5
 // 轮子会一直死着（真机反馈「轻推卡死、加大油门也不动」）。改为冷却后自动重试，连续
 // 失败 N 次才保持锁存并把 FAULT_ENCODER_STALL 报给 App；摇杆回中立即清空计数。
 constexpr uint32_t ENCODER_RETRY_COOLDOWN_MS    = 600;    // 每次重试前的冷却时间
-constexpr uint8_t  ENCODER_RETRY_MAX            = 3;      // 连续重试上限（之后进入长退避，再开新一轮）
-constexpr uint32_t ENCODER_RETRY_RESTART_MS     = 2000;   // 用尽重试后的长退避时间，之后重新开始一轮
+constexpr uint8_t  ENCODER_RETRY_MAX            = 2;      // 连续重试上限（之后长退避一次，再不行就硬锁存等摇杆回中）
+constexpr uint32_t ENCODER_RETRY_RESTART_MS     = 2000;   // 用尽重试后的长退避时间，之后直接硬锁存（不再驱动）
 
 // Dev-only fallback defaults (blocked when -DPRODUCTION_BUILD is active; runtime NVS overrides)
 #ifndef DEFAULT_AP_SSID

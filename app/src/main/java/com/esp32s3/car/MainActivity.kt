@@ -1164,25 +1164,40 @@ class MainActivity : ComponentActivity() {
 
     private var gamepadUnlockElapsedMs: Long = 0L
 
+    /** v2.3.2：本轮长按是否已满 1.5s 并发出过 requestUnlock。
+     *  单独记一个标志，是因为达成后 job 必须继续活着发「满格心跳」，
+     *  不能再像旧代码那样把 gamepadLongPressJob 置 null——否则松手时
+     *  cancelGamepadLongPress 会认为"没在跑"，-1 发不出去，白灯只能等固件超时。 */
+    private var gamepadUnlockCompleted: Boolean = false
+
     private fun startGamepadFaultUnlockLongPress(keyLabel: String) {
         if (gamepadLongPressJob?.isActive == true) return
         uiUnlockFeedbackState.value = "解锁需长按手柄 $keyLabel 键 1.5s，小车灯会同步显示进度..."
+        gamepadUnlockCompleted = false
         gamepadLongPressJob = lifecycleScope.launch {
             val stepMs = 100L
             // v2.3.1：上次松开时已积累的进度作为起点（触屏与手柄共用同一语义）
             var elapsed = (gamepadUnlockPct * UNLOCK_LONG_PRESS_MS.toFloat()).toLong()
-            while (elapsed < UNLOCK_LONG_PRESS_MS) {
-                val pct = ((elapsed.toFloat() / UNLOCK_LONG_PRESS_MS) * 100f)
-                    .toInt().coerceIn(1, 99)
-                network.sendUnlockProgress(pct)
-                gamepadUnlockElapsedMs = elapsed
-                delay(stepMs)
-                elapsed += stepMs
+            // v2.3.2：达成后继续心跳（固件满格只留 800ms 超时），松手由 cancel 发 -1。
+            while (isActive) {
+                if (elapsed < UNLOCK_LONG_PRESS_MS) {
+                    val pct = ((elapsed.toFloat() / UNLOCK_LONG_PRESS_MS) * 100f)
+                        .toInt().coerceIn(1, 99)
+                    network.sendUnlockProgress(pct)
+                    gamepadUnlockElapsedMs = elapsed
+                    delay(stepMs)
+                    elapsed += stepMs
+                } else if (!gamepadUnlockCompleted) {
+                    network.sendUnlockProgress(100)
+                    gamepadUnlockCompleted = true
+                    gamepadUnlockPct = 0f
+                    requestUnlock(fromGamepad = true)
+                    delay(200)
+                } else {
+                    network.sendUnlockProgress(100)
+                    delay(200)
+                }
             }
-            network.sendUnlockProgress(100)
-            gamepadLongPressJob = null
-            gamepadUnlockPct = 0f
-            requestUnlock(fromGamepad = true)
         }
     }
 
@@ -1191,11 +1206,13 @@ class MainActivity : ComponentActivity() {
         gamepadLongPressJob?.cancel()
         gamepadLongPressJob = null
         if (wasRunning) {
-            // 松手保留已积累进度，下次长按续接
-            gamepadUnlockPct = (gamepadUnlockElapsedMs /
-                UNLOCK_LONG_PRESS_MS.toFloat()).coerceIn(0f, 1f)
+            // 未达成才保留进度供下次续接；已达成要清零，否则下次一按就从 100% 起步、
+            // 直接跳过 1.5s 长按（旧代码这里会把完成态的 elapsed 换算成约 1.0）。
+            gamepadUnlockPct = if (gamepadUnlockCompleted) 0f else
+                (gamepadUnlockElapsedMs / UNLOCK_LONG_PRESS_MS.toFloat()).coerceIn(0f, 1f)
             network.sendUnlockProgress(-1)
         }
+        gamepadUnlockCompleted = false
         // 注意：这里**不能**无条件清 suppressEstopTx。
         // 长按达成后 requestUnlock() 会把它置 true 并发 100ms 的解锁脉冲；用户松手
         // 必然发生在达成之后，若在此清掉，50Hz 循环会立刻恢复 FLAG_ESTOP，把刚刚

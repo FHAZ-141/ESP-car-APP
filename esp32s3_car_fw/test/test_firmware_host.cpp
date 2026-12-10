@@ -489,6 +489,92 @@ int main() {
       CHECK(cRev.targetRpm[0] < 0.0f);
       CHECK(cRev.pwmOut[0] < 0); // no residual wind-up holding the drive positive
     }
+
+    // ---- (e) v2.3.2 回归：重试预算耗尽后必须真的停下，且摇杆回中能解除硬锁存 ----
+    // 对应真机反馈的「轻推卡死、加大油门也不动」：
+    //   · 旧代码在预算耗尽时先置 encHardLatch_=true，随后**无条件**清掉锁存标志并继续往下
+    //     驱动，等于「首次 + N 次短重试 + 1 次额外满程脉冲」，之后每 ~600ms 再猛推一次：
+    //     轮子不转，驱动级持续发热；
+    //   · 唯一能清 encHardLatch_ 的代码被放在永远走不到的 else-if 分支里，
+    //     硬锁存一旦置位就只能靠锁车/复位解除。
+    {
+      MotionSafetyEngine e;
+      arm(e, 1000, PROFILE_MECANUM, MODE_MECANUM_STD, 1);
+      uint16_t seq = 2;
+      uint32_t t = 1010;
+      uint32_t lastDriveMs = 0; // 最后一次真正出力的时刻
+      bool sawDemand = false;    // 是否真的出现过闭合环驱动需求
+      MotorCommand last{};
+
+      // 阶段 1：|tgt| ~= 15 RPM、反馈恒为 0，一直推到预算耗尽 + 长退避结束。
+      // 预算时间线（ENCODER_RETRY_MAX=2）：550ms 首次锁存 → 600ms 重试 → 550ms 再锁存
+      // → 600ms 重试 → 550ms 再锁存 → 2000ms 长退避 → 约 5.8s 进入硬锁存并永久静默。
+      for (; t <= 9000; t += 10) {
+        if (((t - 1010) % 100) == 0) {
+          e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                     THR_15RPM, 0, 0, 0), t);
+        }
+        auto c = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
+        last = c;
+        if (c.targetRpm[0] >= ENCODER_FAULT_TGT_RPM) sawDemand = true;
+        if (c.pwmOut[0] != 0) lastDriveMs = t;
+      }
+      CHECK(sawDemand);
+      // 至少真的驱动过一次，但 5s 之后不许再有任何驱动脉冲。
+      // 旧代码 lastDriveMs 会一路跟到循环末尾（永远每 ~600ms 再推一次），这里必红。
+      CHECK(lastDriveMs > 0);
+      CHECK(lastDriveMs < 5000);
+      // 循环末尾必须停在「有需求、但输出为 0、桥臂 COAST」的硬锁存态。
+      CHECK(last.targetRpm[0] >= ENCODER_FAULT_TGT_RPM);
+      CHECK(last.pwmOut[0] == 0);
+      CHECK(last.bridgeMode[0] == BRIDGE_COAST);
+      // 故障位一直置位（App 能持续看到异常），但车没掉出 ARMED / Q1。
+      CHECK((e.getFaultMask() & FAULT_ENCODER_STALL) != 0);
+      CHECK(e.getQ1Cmd());
+      CHECK(e.getSafetyState() == STATE_ARMED);
+
+      // 阶段 2：摇杆回中（|tgt| < COAST 门限）——唯一的人工恢复入口。
+      // 旧代码在这条路径上不碰 encHardLatch_，于是后面再推也不动。
+      for (int k = 0; k < 5; k++, t += 10) {
+        if (((t - 1010) % 100) == 0) {
+          e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                     0, 0, 0, 0), t);
+        }
+        auto c = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
+        CHECK(c.targetRpm[0] < MOTOR_COAST_RPM_THRESH);
+        CHECK(c.pwmOut[0] == 0);
+        CHECK(c.bridgeMode[0] == BRIDGE_COAST);
+      }
+
+      // 阶段 3：再次推住 2.5s。
+      // 注意：回中那一拍已经把 encFaultLatched_ 清掉，所以「再推一拍」走的是正常 PID
+      // 路径，看不出 ①。必须推够 ENCODER_FAULT_TIMEOUT_MS(550ms) 让它**重新锁存**，
+      // 再看锁存之后还有没有预算再试一次：
+      //   · ① 修好  → 回中已清硬锁存、计数归零 → 550ms 锁存 → 600ms 冷却 → 约 1.15s 再次出力；
+      //   · ① 未修  → 硬锁存仍在 → retryAllowed=false → 那 550ms 之后就永远不出力。
+      const uint32_t pushStart = t;
+      uint32_t lastDriveAfterCoast = 0;
+      bool firstPulse = false;
+      int demandSteps = 0;
+      for (; t <= pushStart + 2500; t += 10) {
+        if (((t - 1010) % 100) == 0) {
+          e.onValidUdpPacket(makePkt(seq++, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
+                                     THR_15RPM, 0, 0, 0), t);
+        }
+        auto c = e.stepControl(t, 0.01f, zeroRpm4, 0, 0, 0, 11.8f, false);
+        if (c.targetRpm[0] >= ENCODER_FAULT_TGT_RPM) demandSteps++;
+        if (c.pwmOut[0] != 0) {
+          firstPulse = true;
+          lastDriveAfterCoast = t;
+        }
+      }
+      // 绝大多数拍都应处于闭合环驱动需求（末尾几拍可能刚好跨过租约边界）。
+      CHECK(demandSteps > 200);
+      // 第一段 550ms 内必须先出力一次（说明摇杆回中确实恢复了驱动）。
+      CHECK(firstPulse);
+      // 而且 800ms 之后还得再出一次力——这才证明「预算已随回中清零」。
+      CHECK(lastDriveAfterCoast >= pushStart + 800u);
+    }
   }
   endSection();
 

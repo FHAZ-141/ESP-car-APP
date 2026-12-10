@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.protocol.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -749,20 +750,32 @@ private fun TopHudBar(
                                         val totalMs = UNLOCK_LONG_PRESS_MS
                                         val stepMs = 50L
                                         var elapsed = resumeMs
-                                        while (elapsed < totalMs) {
-                                            holdingUnlockProgress =
-                                                (elapsed.toFloat() / totalMs).coerceIn(0.02f, 1f)
-                                            latestOnUnlockProgress(
-                                                (holdingUnlockProgress * 100).toInt().coerceIn(1, 99)
-                                            )
-                                            delay(stepMs)
-                                            elapsed += stepMs
+                                        // v2.3.2：达成之后不能停发——固件对「满格」只留 800ms 超时，
+                                        // 若按住不放却不再续值，白灯会在 0.8s 后自己灭掉。
+                                        // 所以达成后继续每 200ms 续一次 100，直到松手（松手发 -1）。
+                                        while (isActive) {
+                                            if (elapsed < totalMs) {
+                                                holdingUnlockProgress =
+                                                    (elapsed.toFloat() / totalMs)
+                                                        .coerceIn(0.02f, 1f)
+                                                latestOnUnlockProgress(
+                                                    (holdingUnlockProgress * 100).toInt()
+                                                        .coerceIn(1, 99)
+                                                )
+                                                delay(stepMs)
+                                                elapsed += stepMs
+                                            } else if (!completed) {
+                                                holdingUnlockProgress = 1f
+                                                latestOnUnlockProgress(100)
+                                                completed = true
+                                                unlockedHoldingPct = 0f
+                                                latestOnUnlock()
+                                                delay(200)
+                                            } else {
+                                                latestOnUnlockProgress(100)
+                                                delay(200)
+                                            }
                                         }
-                                        holdingUnlockProgress = 1f
-                                        latestOnUnlockProgress(100)
-                                        completed = true
-                                        unlockedHoldingPct = 0f
-                                        latestOnUnlock()
                                     }
                                     waitForUpOrCancellation()
                                     holdJob.cancel()

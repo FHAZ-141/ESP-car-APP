@@ -423,8 +423,11 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
     } else {
       float thr = shapeStick(clampf(lastPkt_.throttle / 1000.0f, -1.0f, 1.0f));
       const float brk = clampf(lastPkt_.brake / 1000.0f, 0.0f, 1.0f);
-      // 转向同样做整形：低速小打舵不再突变，手感与油门一致（+ = left, CCW）
-      const float str = shapeStick(clampf(lastPkt_.steer / 1000.0f, -1.0f, 1.0f));
+      // v2.3.2 评审修正：转向**不做**整形，只有油门做。
+      // shapeStick(0.05) ≈ 0.087，5% 打舵会被抬到 8.7%、8% 抬到 9.9%，等于悄悄改掉了
+      // 普通模式的自行车差速（v*tan(delta)/L）和 STREET_YAW_GAIN 的既有手感；
+      // 而"推少了不动"是纵向驱动的问题，跟横向无关。（+ = left, CCW）
+      const float str = clampf(lastPkt_.steer / 1000.0f, -1.0f, 1.0f);
       // Strafe is hard-disabled outside the mecanum profile.
       const float stf = (profile_ == PROFILE_MECANUM)
                             ? clampf(lastPkt_.strafe / 1000.0f, -1.0f, 1.0f)
@@ -645,6 +648,11 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       encFaultLatched_[i] = false;
       encRetryCount_[i] = 0;
       encRetryCooldownMs_[i] = 0;
+      // v2.3.2 评审修正：硬锁存的唯一人工恢复入口就在这条 COAST 分支里。
+      // 旧代码把清 encHardLatch_ 的代码放进了下面的 else-if 链（|tgt| < ENCODER_FAULT_TGT_RPM），
+      // 但 |tgt| < COAST_THRESH(5) 必然先命中这里并 continue，那段代码永远执行不到，
+      // 于是硬锁存一旦置位只能靠锁车/复位解除——真机"s 加大油门也不动"就是这么回来的。
+      encHardLatch_[i] = false;
       continue;
     }
 
@@ -690,13 +698,23 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
                                 fabsf(tgt[i]) <= MOTOR_MAX_RPM_NOM * 0.25f;
       if (retryAllowed && encRetryCooldownMs_[i] >= cooldownNeed) {
         if (encRetryCount_[i] >= ENCODER_RETRY_MAX) {
-          encRetryCount_[i]++;
-          if (encRetryCount_[i] >= ENCODER_RETRY_MAX + 1) {
-            encHardLatch_[i] = true; // 预算耗尽：保持锁存，等摇杆回中
-          }
-        } else {
-          encRetryCount_[i]++;
+          // v2.3.2 评审修正：预算耗尽后这里必须**停下**。
+          // 旧代码先置 encHardLatch_=true，随后无条件清掉锁存标志并继续往下驱动，
+          // 实际是"首次 + N 次短重试 + 1 次额外满程驱动"，最后那一下是最长 550ms 的
+          // 满占空脉冲：打不出转动，只让驱动级发热。
+          encHardLatch_[i] = true;
+          anyEncFault = true;
+          cmd.pwmOut[i] = 0;
+          cmd.bridgeMode[i] = BRIDGE_COAST;
+          pidInteg_[i] = 0.0f;
+          pidPrevErr_[i] = 0.0f;
+          stictionRampMs_[i] = 0;
+          // 保持 encFaultLatched_=true：否则下一周期会跳过本块、落回正常 PID 驱动，
+          // 相当于在「预算耗尽」之后又补打一次 550ms 满程脉冲（旧 bug 的残留形态）。
+          encFaultLatched_[i] = true;
+          continue;
         }
+        encRetryCount_[i]++;
         encRetryCooldownMs_[i] = 0;
         encFaultLatched_[i] = false;
         encZeroMs_[i] = 0;
