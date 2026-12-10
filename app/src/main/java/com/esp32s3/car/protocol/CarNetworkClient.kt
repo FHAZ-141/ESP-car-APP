@@ -78,7 +78,28 @@ data class BuzzerStreamState(
     val credit: Int = 0,
     val ended: Boolean = false,
     val lastErrCmd: String? = null,
-    val lastErrCode: Int = 0
+    val lastErrCode: Int = 0,
+    /** 每收到一条 buzzer_stream_* ack 自增；App 用它做「这一批到底回执了没」的精确判定 */
+    val ackSeq: Int = 0,
+    /** 车端回执标注本次 append 为重复批次（off 已被接受过），音不会重复入环 */
+    val lastDup: Boolean = false,
+    /**
+     * 最近一条 buzzer_stream_* 回执/错误的命令名。
+     * 2026-12-10 评审修正：ackSeq 对 begin/append/status/end/abort/flush 六种回执都会自增，
+     * 只判 ackSeq 变化会把迟到 300 ms 的 abort/status ack 误认成本批已接受，
+     * 于是 App 前移 off、车端 accepted 没动 -> 下一批被判跳号 -> 整曲 abort。
+     * 判定本批回执必须同时校验 lastAckCmd == "buzzer_stream_append"。
+     */
+    val lastAckCmd: String? = null,
+    /** 车端已接受的音符总数（append 的 ack/err 都带）；-1 表示尚未收到 */
+    val accepted: Int = -1,
+    /**
+     * 最近一条带 sid 的回执所属的流 id（begin/append/status/end ack 都带 sid，err 不带）。
+     * 2026-12-10 评审修正：上一首被 cancel 后迟到的 append ack 会落在新一轮的 before 基线之后，
+     * 只判 lastAckCmd + ackSeq 会把它误认成本批已接受 -> off 前移、车端 accepted 没动
+     * -> 下一批判跳号。带上 sid 比对即可挡掉跨曲迟到回执。
+     */
+    val sid: Long = 0L
 )
 
 /**
@@ -377,10 +398,17 @@ class CarNetworkClient(private val context: Context) {
                 val cmd = obj.optString("cmd", "")
                 val reason = obj.optString("reason", "ERR")
                 if (cmd.startsWith("buzzer_stream")) {
+                    val code = obj.optInt("code", 0)
                     _buzzerStream.value = _buzzerStream.value.copy(
-                        active = false,
+                        // code 5 = 车端还有一条活着的流（拒绝重复 begin），流本身仍在，
+                        // 此时把 active 标 false 会让抽屉进度条误判成「已停止」。
+                        active = if (code == 5) _buzzerStream.value.active else false,
                         lastErrCmd = cmd,
-                        lastErrCode = obj.optInt("code", 0)
+                        lastErrCode = code,
+                        lastAckCmd = cmd,
+                        accepted = obj.optInt("accepted", _buzzerStream.value.accepted),
+                        ackSeq = _buzzerStream.value.ackSeq + 1,
+                        lastDup = false
                     )
                 }
                 if (cmd.startsWith("buzzer_song")) {
@@ -407,7 +435,12 @@ class CarNetworkClient(private val context: Context) {
                         credit = obj.optInt("credit", cur.credit),
                         ended = obj.optBoolean("ended", ackCmd == "buzzer_stream_end" || cur.ended),
                         lastErrCmd = null,
-                        lastErrCode = 0
+                        lastErrCode = 0,
+                        lastAckCmd = ackCmd,
+                        accepted = obj.optInt("accepted", cur.accepted),
+                        sid = obj.optLong("sid", cur.sid),
+                        ackSeq = cur.ackSeq + 1,
+                        lastDup = obj.optInt("dup", 0) != 0
                     )
                 }
                 if (ackCmd == "buzzer_song_list") {
@@ -687,6 +720,20 @@ class CarNetworkClient(private val context: Context) {
 
     fun resetBuzzerStreamState() {
         _buzzerStream.value = BuzzerStreamState()
+    }
+
+    /**
+     * 清掉挂着的错误标记（lastErrCmd/lastErrCode）。
+     * 2026-12-10 评审修正：err 之后没有任何后续 ack 之前，lastErrCmd 会一直挂着；
+     * 而 credit 闸门条件是「lastErrCmd != null || credit >= n」，于是跳号（code 9）回退后
+     * 的下一轮闸门首轮即真、紧接着判 lastErrCmd != null 直接 abort 整曲 —— 回退重发逻辑
+     * 变成了死代码。凡是「已经消化掉这个错误」的地方（跳号回退、err 5 后重试 begin）都必须先清。
+     */
+    fun clearBuzzerStreamError() {
+        val cur = _buzzerStream.value
+        if (cur.lastErrCmd != null || cur.lastErrCode != 0) {
+            _buzzerStream.value = cur.copy(lastErrCmd = null, lastErrCode = 0)
+        }
     }
 
     // ---------------- v2.3.1 车端歌单（NVS，buzzer_song_*） ----------------

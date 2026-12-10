@@ -44,9 +44,14 @@ String activePairPin = DEFAULT_PAIR_PIN;
 
 bool     apStarted = false;
 bool     sessionActive = false;
-uint8_t  sessionClientNum = 0;
+// 2026-12-10 评审修正（二轮）：用 0xFF 作「无属主」哨兵。原来的初值 0 会让「属主从未认证过」
+// 与「属主是 0 号连接」无法区分：属主断开后槽号被新连接复用、新连接未认证就断开时，
+// 断开回调会拿 num == sessionClientNum 成立而误清 otaTokenValid（打断 60 s 内的 OTA 令牌）。
+static constexpr uint8_t SESSION_CLIENT_NONE = 0xFF;
+uint8_t  sessionClientNum = SESSION_CLIENT_NONE;
 uint32_t sessionId = 0;
 uint32_t streamSid = 0;  // v2.3.1 buzzer_stream session id (bound on begin)
+uint32_t streamAccepted = 0;  // notes already enqueued for streamSid (idempotent append)
 uint8_t  sessionKey[SESSION_KEY_LEN] = {0};
 bool     hasPrevSeq = false;
 uint16_t lastUdpSeq = 0;
@@ -308,12 +313,31 @@ size_t hexToBytes(const String& hex, uint8_t* out, size_t maxLen) {
   return n;
 }
 
+// 2026-12-10 评审修正：把「中止蜂鸣器流」收敛成唯一入口。凡是让会话失效的路径
+// （WS 断开 / 会话被抢占 / MAC 洪水）都必须走这里，否则蜂鸣器会卡在流式态：
+// streamActive 保持 true -> buzzer_seq 被 err 6 拒绝 -> begin 被 err 5 拒绝 -> 彻底静音。
+void abortBuzzerStreamInternal() {
+  if (hwBuzzerStreamActive()) {
+    hwBuzzerStreamAbort();
+  }
+  streamSid = 0;
+  streamAccepted = 0;
+}
+
 void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
   if (type == WStype_DISCONNECTED) {
-    if (sessionActive && num == sessionClientNum) {
+    // 2026-12-10 评审修正：不再以 sessionActive 为前提。MAC 洪水（本文件 udp 收包路径）
+    // 会先把 sessionActive 置 false 再返回，若这里仍要求 sessionActive，断开回调就被跳过，
+    // 蜂鸣器会永久卡在流式态且没有任何自动恢复路径。属主校验用 num 单独成立。
+    if (num == sessionClientNum && num != SESSION_CLIENT_NONE) {
       sessionActive = false;
+      // 2026-12-10 评审修正（二轮）：属主断开后必须清掉哨兵，否则槽号被复用、新连接未认证断开时
+      // 仍会命中 num == sessionClientNum 而误清 otaTokenValid。
+      sessionClientNum = SESSION_CLIENT_NONE;
       hasPrevSeq = false;
       otaTokenValid = false;
+      // 流会话绑当前连接，断开必须强制 abort（否则蜂鸣器卡在等数据的流式态）。
+      abortBuzzerStreamInternal();
     }
     return;
   }
@@ -335,6 +359,7 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     }
     // Prevent concurrent session hijacking unless explicit force=true while car is LOCKED
     bool forceTakeover = doc["force"] | false;
+    bool takeoverPending = false;
     if (sessionActive && num != sessionClientNum) {
       bool carLocked = (gEngine->getSafetyState() == STATE_LOCKED ||
                         gEngine->getSafetyState() == STATE_FAULT_LATCHED);
@@ -342,7 +367,11 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
         ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"SESSION_BUSY\"}");
         return;
       }
-      ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"SESSION_TAKEN_OVER\"}");
+      // 2026-12-10 评审修正（二轮）：这里不能 notify/abort。本分支位于 PIN 校验之前，
+      // 任何客户端只要 force=true 且车处于 LOCKED，即使 PIN 是错的也能掐掉正在播放的流，
+      // 并向属主发 TAKEN_OVER（属主 App 收到后还会抑制自动重连）——等于未认证即可打断合法会话。
+      // 改为只记下意图，等下面 PIN 校验通过后（:380 附近）再真正交接。
+      takeoverPending = true;
     }
 
     const char* pin = doc["pin"] | "";
@@ -356,6 +385,12 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
         ws.sendTXT(num, "{\"type\":\"auth_err\",\"reason\":\"BAD_PIN\"}");
       }
       return;
+    }
+    if (takeoverPending) {
+      // PIN 已校验通过：这时才通知旧属主并被就地中止。被抢占的旧连接不会再收到它自己的
+      // 断开事件（它没断），若它正持有流式会话，新客户端 begin 会直接撞 err 5，必须在此中止。
+      ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"SESSION_TAKEN_OVER\"}");
+      abortBuzzerStreamInternal();
     }
     pinFailCount = 0;
     badMacCount = 0;
@@ -543,7 +578,14 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     hwBuzzerPlaySequence(notes, cnt);
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"buzzer_seq\"}");
   } else if (strcmp(cmd, "buzzer_stream_begin") == 0) {
+    // 2026-12-10 评审修正：已有流未 abort 时拒绝重复 begin（err 5），避免静默丢弃 App 在途批次。
+    // App 重播前会先发 abort，正常路径不会撞上这里。
+    if (hwBuzzerStreamActive()) {
+      ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"buzzer_stream_begin\",\"code\":5}");
+      return;
+    }
     streamSid = static_cast<uint32_t>(doc["sid"] | 0u);
+    streamAccepted = 0;
     hwBuzzerStreamBegin();
     char buf[128];
     snprintf(buf, sizeof(buf),
@@ -555,34 +597,52 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     const uint32_t sid = static_cast<uint32_t>(doc["sid"] | 0u);
     const uint32_t off = static_cast<uint32_t>(doc["off"] | 0u);
     int rc = 0;
+    bool dup = false;
     if (!hwBuzzerStreamActive()) {
       rc = -1;
     } else if (sid != streamSid) {
       rc = -3;
+    } else if (off < streamAccepted) {
+      // 2026-12-10 评审修正：App 超时用相同 off 重发时幂等回执，不再重复入环（避免重音/溢出）。
+      dup = true;
+    } else if (off > streamAccepted) {
+      // 2026-12-10 评审修正：跳号必须与「参数越界」区分开。原先同用 err 4，
+      // 而 App 对任何 err 都直接 abort 整曲，导致「丢一个 ack 就整首静音」。
+      // 跳号是唯一可自愈（按已接受位置重发）的失败，单独给 code 9。
+      rc = -5;  // 跳号：中间有批次从未被接受，让 App 回退到 streamAccepted 重发
     } else {
-      BuzzerNote batch[BUZZER_STREAM_APPEND];
-      size_t cnt = 0;
-      if (doc["notes"].is<JsonArray>()) {
-        for (JsonVariant v : doc["notes"].as<JsonArray>()) {
-          if (cnt >= BUZZER_STREAM_APPEND) break;
-          const int f = constrain(static_cast<int>(v["f"] | 0), 0, 8000);
-          const int m = constrain(static_cast<int>(v["ms"] | 0), 0, 5000);
+      JsonArray arr = doc["notes"].as<JsonArray>();
+      // 2026-12-10 评审修正：超过单批上限时整批拒绝（err 4），不再“截断 64 音后报成功”。
+      if (arr.isNull() || arr.size() == 0 || arr.size() > BUZZER_STREAM_APPEND) {
+        rc = -4;
+      } else {
+        BuzzerNote batch[BUZZER_STREAM_APPEND];
+        size_t cnt = 0;
+        for (JsonVariant v : arr) {
+          const int f = static_cast<int>(v["f"] | 0);
+          const int m = static_cast<int>(v["ms"] | 0);
+          if (f < 0 || f > 8000 || m < 1 || m > 5000) { cnt = 0; break; }  // 越界整批拒收
           batch[cnt++] = BuzzerNote{static_cast<uint16_t>(f), static_cast<uint16_t>(m)};
         }
+        rc = (cnt == 0) ? -4 : hwBuzzerStreamAppend(batch, cnt);
+        if (rc == 0) streamAccepted = off + static_cast<uint32_t>(cnt);
       }
-      rc = (cnt == 0) ? -4 : hwBuzzerStreamAppend(batch, cnt);
     }
     char buf[168];
     if (rc == 0) {
       snprintf(buf, sizeof(buf),
-               "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_append\",\"sid\":%lu,\"off\":%lu,\"played\":%lu,\"credit\":%u}",
+               "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_append\",\"sid\":%lu,\"off\":%lu,\"played\":%lu,\"credit\":%u,\"dup\":%d,\"accepted\":%lu}",
                static_cast<unsigned long>(streamSid), static_cast<unsigned long>(off),
                static_cast<unsigned long>(hwBuzzerStreamPlayed()),
-               static_cast<unsigned>(hwBuzzerStreamCredit()));
+               static_cast<unsigned>(hwBuzzerStreamCredit()), dup ? 1 : 0,
+               static_cast<unsigned long>(streamAccepted));
     } else {
-      const int code = (rc == -1) ? 1 : (rc == -2) ? 2 : (rc == -3) ? 3 : 4;
+      // 1=流未激活 2=环形缓冲满 3=sid 不匹配 4=参数越界/整批拒收 9=跳号(可自愈)
+      const int code = (rc == -1) ? 1 : (rc == -2) ? 2 : (rc == -3) ? 3 : (rc == -5) ? 9 : 4;
+      // 带上 accepted，App 收到 code 9 时可精确回退到车端已接受的位置重发，无需猜。
       snprintf(buf, sizeof(buf),
-               "{\"type\":\"err\",\"cmd\":\"buzzer_stream_append\",\"code\":%d}", code);
+               "{\"type\":\"err\",\"cmd\":\"buzzer_stream_append\",\"code\":%d,\"accepted\":%lu}",
+               code, static_cast<unsigned long>(streamAccepted));
     }
     ws.sendTXT(num, buf);
   } else if (strcmp(cmd, "buzzer_stream_status") == 0) {
@@ -603,10 +663,13 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
              static_cast<unsigned long>(streamSid), hwBuzzerStreamActive() ? 0 : 1);
     ws.sendTXT(num, buf);
   } else if (strcmp(cmd, "buzzer_stream_abort") == 0) {
-    hwBuzzerStreamAbort();
+    abortBuzzerStreamInternal();
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_abort\"}");
   } else if (strcmp(cmd, "buzzer_stream_flush") == 0) {
-    hwBuzzerStreamFlush();
+    // 2026-12-10 评审修正：begin 现在会对「已有流」回 err 5，而 hwBuzzerStreamFlush()
+    // 只清缓冲、不置 streamActive=false，导致文档里「重连后先 flush 再 begin」的流程必然失败。
+    // 统一收到 abortBuzzerStreamInternal()：既清空未播音符，也结束流会话，begin 才能重新开始。
+    abortBuzzerStreamInternal();
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"buzzer_stream_flush\"}");
   } else if (strcmp(cmd, "unlock_progress") == 0) {
     // v2.3.1：App 长按解锁期间持续下发 0..100，固件用底灯显示进度；
@@ -652,6 +715,10 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     const int id = doc["id"] | 0;
     uint16_t  cnt = 0;
     uint32_t  totalMs = 0;
+    // 2026-12-10 评审修正（二轮）：songStorePlay 内部直接 hwBuzzerStreamBegin() 抢同一个环形缓冲，
+    // 既不走 abortBuzzerStreamInternal()、也不校验 sid。若不先收尾，App 的 streamSid/streamAccepted
+    // 会与硬件状态失配（歌单占满环后 App append 吃 -2，或两边音符混在一起）。这里先就地中止。
+    abortBuzzerStreamInternal();
     const int rc = (id < 1 || id > SONG_STORE_MAX_SONGS)
                        ? -1
                        : songStorePlay(static_cast<uint8_t>(id), &cnt, &totalMs);
@@ -1116,7 +1183,14 @@ void netOtaLoop() {
           if (++badMacCount > 20) {
             sessionActive = false;
             hasPrevSeq = false;
-            ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"MAC_FLOOD_SESSION_RESET\"}");
+            // 2026-12-10 评审修正：这条路径不会触发 WStype_DISCONNECTED（连接没断），
+            // 必须就地中止流式会话，否则蜂鸣器永久卡死。
+            abortBuzzerStreamInternal();
+            // sessionClientNum 现在可能是 SESSION_CLIENT_NONE(0xFF)，那不是合法连接号；
+            // sendTXT 对不存在的客户端只是静默丢弃，但仍先判一下更清楚。
+            if (sessionClientNum != SESSION_CLIENT_NONE) {
+              ws.sendTXT(sessionClientNum, "{\"type\":\"auth_err\",\"reason\":\"MAC_FLOOD_SESSION_RESET\"}");
+            }
           }
         }
       }
@@ -1127,6 +1201,15 @@ void netOtaLoop() {
   }
 
   uint32_t now = millis();
+  // 2026-12-10 评审修正（二轮）：ESTOP 在 hw tick 里直接调 hwBuzzerStreamAbort()，net_ota 不知情，
+  // streamSid/streamAccepted 会残留。虽不卡死（下次 append 走 !active -> err 1），但会让 App 的
+  // sid 比对错位；这里检测到「硬件已不在流式态但软件还记着」就补一次收尾。
+  // 条件只看 streamAccepted（只在成功 append 后变非 0）：begin 分支里 streamSid 先赋值、
+  // hwBuzzerStreamBegin() 后调用，两者之间有窗口，用 streamSid 会把刚开始的流误清掉。
+  if (!hwBuzzerStreamActive() && streamAccepted != 0) {
+    streamSid = 0;
+    streamAccepted = 0;
+  }
   if (uiCfgDirty && (now - uiCfgDirtyAtMs >= UI_CFG_SAVE_DEBOUNCE_MS)) {
     uiCfgDirty = false;
     saveUiCfgToNvs();

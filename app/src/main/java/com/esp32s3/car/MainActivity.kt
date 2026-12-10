@@ -583,33 +583,114 @@ class MainActivity : ComponentActivity() {
 
     /**
      * v2.3.1 流式下发：begin → 按 credit 逐批 append(≤64) → end。
-     * 固件不认识 buzzer_stream_*（err code 8）或 3s 内无回执时，退回一次性 buzzer_seq（≤128 音）。
+     * 固件不认识 buzzer_stream_*（err code 8）或 3 s 内无回执时，退回一次性 buzzer_seq（≤128 音）。
+     * 2026-12-10 评审修正：
+     *  1) begin 失败按 err code 分流——code 5（车端已有活流）先 abort 再重试 begin，
+     *     只有 code 8（命令未知）才降级到 buzzer_seq。原先把所有失败都降级，
+     *     而降级目标 buzzer_seq 在车端流式态下必被 err 6 拒绝，结果是整首静默。
+     *  2) 无条件先 abort：activeBuzzerSid 为 0 不代表车端已退出流式态（abort 包可能丢了）。
+     *  3) append 回执必须来自 buzzer_stream_append 本身，不能只看 ackSeq 自增。
+     *  4) 跳号（code 9）回退到车端 accepted 重发，不再中止整曲。
      */
     private fun handleSendBuzzerStream(notes: List<BuzzerNote>) {
         if (notes.isEmpty()) return
         val capped = notes.take(128)
         buzzerStreamJob?.cancel()
         network.resetBuzzerStreamState()
+        // 无条件 abort（固件忽略 sid，非活跃流只是回个 ack）：
+        // 车端可能仍处于流式态而 App 侧 sid 已被清零，此时不 abort 就会撞 begin 的 err 5。
+        network.buzzerStreamAbort(activeBuzzerSid)
         val sid = (System.currentTimeMillis() and 0xFFFFFFFFL).let { if (it == 0L) 1L else it }
         activeBuzzerSid = sid
         buzzerStreamJob = lifecycleScope.launch {
+            val seq0 = network.buzzerStream.value.ackSeq
             network.buzzerStreamBegin(sid, capped.size)
-            val begin = awaitBuzzerStream(3000L) { it.credit > 0 || it.lastErrCmd != null }
+            var begin = awaitBuzzerStream(3000L) {
+                it.lastErrCmd != null ||
+                    (it.lastAckCmd == "buzzer_stream_begin" && it.ackSeq > seq0 && it.credit > 0)
+            }
+            if (begin?.lastErrCode == 5) {
+                // 车端还有一条活流：abort（忽略 sid）后重试一次 begin
+                network.buzzerStreamAbort(0L)
+                val s = network.buzzerStream.value.ackSeq
+                awaitBuzzerStream(1000L) { it.ackSeq > s }
+                // 2026-12-10 评审修正：abort 的 ack 可能丢/迟到，此时 lastErrCode 仍挂着 5，
+                // 第二次 begin 即使成功也会在 :623 被判成失败而错误降级（降级目标在车端流式态下必被 err 6 拒）。
+                network.clearBuzzerStreamError()
+                network.buzzerStreamBegin(sid, capped.size)
+                begin = awaitBuzzerStream(3000L) {
+                    it.lastErrCmd != null ||
+                        (it.lastAckCmd == "buzzer_stream_begin" && it.credit > 0)
+                }
+            }
             if (begin == null || begin.lastErrCmd != null) {
+                // 只有「固件不认识这条命令」（code 8）或真超时才值得降级；
+                // 其余错误说明固件在跑流式协议，降级到 buzzer_seq 只会被 err 6 打回。
+                network.buzzerStreamAbort(0L)
                 network.sendBuzzerSequence(capped.map { it.freqHz to it.durationMs })
                 return@launch
             }
             var nextOff = 0
-            for (chunk in capped.chunked(64)) {
-                val ready = awaitBuzzerStream(3000L) { it.credit >= chunk.size || it.lastErrCmd != null }
+            var remaining = capped
+            var jumpRetries = 0
+            while (remaining.isNotEmpty()) {
+                val chunk = remaining.take(64)
+                var ready = awaitBuzzerStream(3000L) {
+                    it.lastErrCmd != null || it.credit >= chunk.size
+                }
+                if (ready == null) {
+                    // credit 只在 ack 里到达，而车端播完一个音不会主动回任何东西；
+                    // 主动查一次 status 把 credit 刷回来，避免超时后误 abort。
+                    network.buzzerStreamStatus(sid)
+                    ready = awaitBuzzerStream(2500L) {
+                        it.lastErrCmd != null || it.credit >= chunk.size
+                    }
+                }
                 if (ready == null || ready.lastErrCmd != null) {
                     network.buzzerStreamAbort(sid)
                     return@launch
                 }
                 val off = nextOff
-                network.buzzerStreamAppend(sid, off, chunk)
+                var ackOk = false
+                var jumpTo = -1
+                // 首轮 + 一次同 off 重发（固件侧幂等：重复 off 回 ack 但不重复入环）
+                for (attempt in 0 until 2) {
+                    val before = network.buzzerStream.value.ackSeq
+                    network.buzzerStreamAppend(sid, off, chunk)
+                    val ack = awaitBuzzerStream(300L) {
+                        it.lastErrCmd != null ||
+                            (it.lastAckCmd == "buzzer_stream_append" && it.sid == sid &&
+                                it.ackSeq > before)
+                    }
+                    if (ack == null) continue
+                    if (ack.lastErrCmd != null) {
+                        // code 9 = 跳号（可自愈），车端同时回了 accepted，回退重发而不是中止整曲
+                        if (ack.lastErrCode == 9 && ack.accepted in 0 until capped.size &&
+                            jumpRetries < 4
+                        ) {
+                            jumpTo = ack.accepted
+                        }
+                        break
+                    }
+                    ackOk = true
+                    break
+                }
+                if (jumpTo >= 0) {
+                    // 从车端已接受的位置重新取音符，不能按 64 取整重排（accepted 未必是 64 的倍数）
+                    // 2026-12-10 评审修正：必须在这里清掉 lastErrCmd，否则下一轮 credit 闸门的
+                    // 「lastErrCmd != null」首轮即真、随后 :646 直接 abort 整曲，回退逻辑成死代码。
+                    jumpRetries++
+                    network.clearBuzzerStreamError()
+                    nextOff = jumpTo
+                    remaining = capped.drop(jumpTo)
+                    continue
+                }
+                if (!ackOk) {
+                    network.buzzerStreamAbort(sid)
+                    return@launch
+                }
                 nextOff += chunk.size
-                awaitBuzzerStream(3000L) { it.off >= off || it.lastErrCmd != null }
+                remaining = remaining.drop(chunk.size)
             }
             network.buzzerStreamEnd(sid)
         }
@@ -618,10 +699,10 @@ class MainActivity : ComponentActivity() {
     private fun handleAbortBuzzerStream() {
         buzzerStreamJob?.cancel()
         BuzzerPreview.stop()
-        if (activeBuzzerSid != 0L) {
-            network.buzzerStreamAbort(activeBuzzerSid)
-            activeBuzzerSid = 0L
-        }
+        // 2026-12-10 评审修正：无条件发送。sid 未知也安全（固件 abort 分支不校验 sid），
+        // 而「sid 已清 0 但车端仍在流式态」正是之前整首静默的起点。
+        network.buzzerStreamAbort(activeBuzzerSid)
+        activeBuzzerSid = 0L
     }
 
     /** 轮询流式回执：条件满足返回最新状态，超时返回 null */

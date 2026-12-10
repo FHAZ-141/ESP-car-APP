@@ -285,6 +285,47 @@ check('hwBuzzerEmergencySilence' in fw_hw_h and 'hwBuzzerEmergencySilence' in fw
       'firmware silences the buzzer immediately on ESTOP')
 check('\\"code\\":8' in net_cpp,
       'firmware answers unknown WS commands with err code 8 (app feature detection)')
+# 2026-12-10 评审修正（antigravity bot 4 条「必须改」）
+check('streamAccepted' in net_cpp,
+      'firmware tracks accepted note count so replayed append(off) is idempotent')
+check('buzzer_stream_begin\\",\\"code\\":5' in net_cpp,
+      'firmware rejects a second begin while a stream is live (err 5)')
+check('arr.size() > BUZZER_STREAM_APPEND' in net_cpp,
+      'firmware rejects an oversized append batch instead of silently truncating it')
+# 2026-12-10 第二轮评审修正：三条会话失效路径都必须收敛到 abortBuzzerStreamInternal()
+check('void abortBuzzerStreamInternal()' in net_cpp,
+      'firmware funnels every session-invalidating path through abortBuzzerStreamInternal()')
+check(net_cpp.count('abortBuzzerStreamInternal();') >= 4,
+      'firmware aborts the buzzer stream on WS disconnect, takeover and MAC flood')
+check('if (num == sessionClientNum && num != SESSION_CLIENT_NONE) {' in net_cpp,
+      'firmware abort on disconnect no longer requires sessionActive (MAC flood clears it first)')
+check('SESSION_CLIENT_NONE' in net_cpp and 'sessionClientNum = SESSION_CLIENT_NONE;' in net_cpp,
+      'firmware uses a sentinel owner id so a reused slot cannot look like the old owner')
+check('takeoverPending' in net_cpp,
+      'firmware only aborts a live stream for a takeover after the PIN has been verified')
+check('clearBuzzerStreamError' in net_kt and 'network.clearBuzzerStreamError()' in main_kt,
+      'app clears the sticky err flag so the code-9 resume path is reachable')
+check('it.sid == sid' in main_kt and 'val sid: Long = 0L' in net_kt,
+      'app matches an append ack to its own stream id, not a late ack from the previous song')
+check('(rc == -5) ? 9 : 4' in net_cpp,
+      'firmware maps an out-of-order append to err code 9 so the app can resend instead of aborting')
+check('\\"accepted\\":%lu' in net_cpp,
+      'firmware returns accepted count so the app can resume exactly where the car stopped')
+check('lastAckCmd' in net_kt and 'lastAckCmd = ackCmd' in net_kt,
+      'app tags every stream ack with its source command')
+check('it.lastAckCmd == "buzzer_stream_append"' in main_kt,
+      'app only accepts an append ack from buzzer_stream_append itself')
+check('lastErrCode == 5' in main_kt,
+      'app retries begin after a code 5 instead of downgrading to buzzer_seq')
+check('ack.lastErrCode == 9' in main_kt,
+      'app resends from the car-side accepted offset on code 9')
+check('ackSeq' in net_kt and 'lastDup' in net_kt,
+      'app counts stream acks so a replay is detected without off-based guessing')
+check('for (attempt in 0 until 2)' in main_kt,
+      'app replays the same append(off) once before aborting')
+check('每批 `≤64` 音' in open(os.path.join(ROOT, 'docs', '蜂鸣器-歌曲导入方案-v2.md'),
+                            encoding='utf-8').read(),
+      'doc states the per-batch cap as 64 notes (no <=128 contradiction)')
 check('buzzerStreamBegin' in net_kt and 'buzzerStreamAppend' in net_kt
       and 'BuzzerStreamState' in net_kt,
       'app sends buzzer_stream_* and tracks credit/played acks')
