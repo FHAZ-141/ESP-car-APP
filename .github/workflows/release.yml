@@ -40,6 +40,18 @@ on:
         required: false
         type: boolean
         default: false
+      # ── 预发布（验证通道）──────────────────────────────────────────────────
+      # 为什么需要：只改 App 逻辑时，既要拿到「release 签名的、可直接覆盖安装的 APK」，
+      # 又不能让 `releases/latest` 指向它——否则车端 / 已发布 OTA 默认通道会立刻看到新固件码。
+      # GitHub 的 `releases/latest` 接口按定义**排除 prerelease**，因此用 prerelease 发布
+      # 既能保住默认通道不动，又能通过该 release 自己的 manifest.json 直链让 App 的
+      # 「检查更新」走预发布通道（在 App 抽屉「维护/OTA」→「源地址」里填这条直链即可）。
+      # tag 名含 -rc / -beta / -alpha 时自动判定为预发布，也可用本开关强制。
+      prerelease:
+        description: '发布为预发布（不进 releases/latest，不污染 OTA 默认通道；tag 含 -rc/-beta/-alpha 时自动为 true）'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   release-build:
@@ -73,6 +85,7 @@ jobs:
         id: ver
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -91,11 +104,25 @@ jobs:
           # 每次正式发版后，需同步把本文件顶部 env.PUBLISHED_FW_CODE_FLOOR 抬到刚发布的固件码，
           # 否则下一次构建会被 "FW_CODE <= PUBLISHED_FW_CODE_FLOOR" 闸门拦下。
           FW_MIN_CODE=231
+          # ── 预发布判定 ────────────────────────────────────────────────────
+          # 优先级：manual 开关 prerelease=true  -> 强制预发布
+          #         tag 名含 -rc / -beta / -alpha -> 自动预发布
+          #         其余                          -> 正式发布（进 releases/latest）
+          PRE_INPUT="${INPUT_PRERELEASE:-false}"
+          IS_PRE=false
+          if [ "$PRE_INPUT" = "true" ]; then
+            IS_PRE=true
+            echo "预发布：由 workflow_dispatch 的 prerelease=true 显式指定"
+          elif printf '%s' "$TAG_NAME" | grep -Eqi -- '-(rc|beta|alpha)[0-9.]*$|-(rc|beta|alpha)[.-]'; then
+            IS_PRE=true
+            echo "预发布：tag 名 ${TAG_NAME} 含 -rc/-beta/-alpha，自动判定为预发布"
+          fi
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "ver_str=${VER_STR}" >> "$GITHUB_OUTPUT"
           echo "app_code=${APP_CODE}" >> "$GITHUB_OUTPUT"
           echo "fw_min_code=${FW_MIN_CODE}" >> "$GITHUB_OUTPUT"
-          echo "统一发布 tag = ${TAG_NAME}；APP_CODE=${APP_CODE}（minAllowed=${FW_MIN_CODE}）"
+          echo "统一发布 tag = ${TAG_NAME}；APP_CODE=${APP_CODE}（minAllowed=${FW_MIN_CODE}）；预发布=${IS_PRE}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -453,6 +480,23 @@ jobs:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
           PY
 
+      # ── 构建产物上传（关键：dry_run 也要能下载到签名包）──────────────────────
+      # 为什么必须在这一步：`dry_run=true` 会跳过下面的 Publish，包就只留在 runner 的
+      # 临时磁盘上，构建一结束即销毁，谁也没法装上真机。上传 artifact 后，即使不发布
+      # Release，也能通过 Actions run 页 / GitHub API 下载到「release 签名」的 APK，
+      # 用于覆盖安装已装 release 版的真机（debug 签名做不到这点）。
+      - name: Upload Build Artifacts (always, incl. dry_run)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32s3-car-release-${{ steps.ver.outputs.ver_str }}-${{ github.run_number }}
+          path: |
+            dist/esp32s3_car_app.apk
+            dist/manifest.json
+            dist/esp32s3_car_fw.bin
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Publish GitHub Release
         # dry_run（仅 workflow_dispatch 可传）时跳过发布，避免污染 Release 列表；
         # push tag 事件里 inputs.dry_run 为空，表达式为假，行为不变。
@@ -462,7 +506,53 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag_name }}
           name: ${{ steps.ver.outputs.tag_name }}
           generate_release_notes: true
+          # 预发布标记：GitHub 的 `releases/latest` 接口按定义排除 prerelease，
+          # 因此这一步决定了本次发布是否会顶掉 OTA 默认通道的 latest。
+          prerelease: ${{ steps.ver.outputs.is_prerelease == 'true' }}
           files: |
             dist/esp32s3_car_app.apk
             dist/manifest.json
             ${{ steps.layout.outputs.has_fw == 'true' && 'dist/esp32s3_car_fw.bin' || '' }}
+
+      # ── 通道归属回执 ──────────────────────────────────────────────────────
+      # 发完立刻核实「本次到底进没进 latest」，而不是凭开关的直觉。
+      - name: Assert Release Channel (latest must stay untouched on prerelease)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        env:
+          REPO: ${{ github.repository }}
+          IS_PRE: ${{ steps.ver.outputs.is_prerelease }}
+          TAG_NAME: ${{ steps.ver.outputs.tag_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.request
+
+          repo = os.environ["REPO"]
+          is_pre = os.environ["IS_PRE"] == "true"
+          tag = os.environ["TAG_NAME"]
+          headers = {"Accept": "application/vnd.github+json", "User-Agent": "esp-car-release-ci"}
+          tok = os.environ.get("GH_TOKEN", "")
+          if tok:
+              headers["Authorization"] = "Bearer " + tok
+
+          def get(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.load(r)
+
+          latest = get(f"https://api.github.com/repos/{repo}/releases/latest")
+          latest_tag = latest.get("tag_name", "")
+          print(f"[latest] 当前 releases/latest = {latest_tag} (prerelease={latest.get('prerelease')})")
+
+          if is_pre:
+              if latest_tag == tag:
+                  print("::error::本次声明为预发布，但它变成了 releases/latest——OTA 默认通道已被污染")
+                  sys.exit(1)
+              print(f"✅ 预发布校验通过：latest 仍为 {latest_tag}，{tag} 未进入默认通道")
+              print(f"[预发布通道直链] https://github.com/{repo}/releases/download/{tag}/manifest.json")
+          else:
+              if latest_tag != tag:
+                  print(f"::error::本次为正式发布，但 releases/latest 是 {latest_tag}，不是 {tag}")
+                  sys.exit(1)
+              print(f"✅ 正式发布校验通过：latest = {tag}")
+          PY
