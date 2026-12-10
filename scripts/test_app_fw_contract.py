@@ -358,6 +358,22 @@ check('onSongSave' in drawer_kt and '车端歌单' in drawer_kt,
 check('songStoreSave' in net_cpp and 'songStorePlay' in net_cpp,
       'net_ota wires the song store API')
 
+# v2.3.2：三个音数上限各管一段，且解析侧不静默截断
+parser_kt = read(os.path.join(APP_MAIN, r'java\com\esp32s3\car\audio\BuzzerTextParser.kt'))
+check('const val MAX_SONG_NOTES = 5000' in parser_kt,
+      'parser exposes a single 5000-note App-side cap for all three input formats')
+check('private fun checkLimit(' in parser_kt
+      and parser_kt.count('checkLimit(') >= 4,
+      'jianpu / csv / json all share one checkLimit instead of per-format truncation')
+check('.take(' not in parser_kt,
+      'parser never silently take(n)-truncates; over-cap input is rejected instead')
+check('MAX_SONG_NOTES = 240' in net_kt,
+      'app keeps the 240-note car-side song cap separate from the parser cap')
+check('共 ${notes.size} 音' in drawer_kt and '车端单首上限' in drawer_kt,
+      'drawer tells the user how many notes were sent vs how many they imported')
+check('isFeedbackError' in drawer_kt,
+      'drawer renders save/parse failures in the error colour, not green')
+
 if failures:
     print('\nFAILED (%d checks):' % len(failures))
     for f in failures:

@@ -123,7 +123,15 @@ data class SongSlot(
 /** 车端歌单面板状态（由 buzzer_song_* 的 ack/err 更新） */
 data class SongListState(
     val songs: List<SongSlot> = emptyList(),
-    val status: String? = null
+    val status: String? = null,
+    /**
+     * 每次 ack/err 落库自增。
+     *
+     * 2026-12-10 评审：抽屉需要把 ack 里的真实音数回填到用户先看到的那句提示上，
+     * 但「同一首歌连存两次」的 status 文案完全相同，只靠 status 变化做 key 收不到
+     * 第二次 ack。用单调自增的 revision 做 Compose 的 LaunchedEffect key。
+     */
+    val revision: Long = 0L
 )
 
 /** 车端持久化的用户设定回读快照（来自 auth_ok.cfg 或 type=cfg），作为 App UI 的 Source of Truth */
@@ -414,7 +422,8 @@ class CarNetworkClient(private val context: Context) {
                 if (cmd.startsWith("buzzer_song")) {
                     val code = obj.optInt("code", 0)
                     _songList.value = _songList.value.copy(
-                        status = "车端歌单操作失败：$cmd(code $code)"
+                        status = "车端歌单操作失败：$cmd(code $code)",
+                        revision = _songList.value.revision + 1
                     )
                 }
                 _telemetry.value = _telemetry.value.copy(
@@ -458,25 +467,29 @@ class CarNetworkClient(private val context: Context) {
                     }
                     _songList.value = SongListState(
                         songs = list,
-                        status = if (list.isEmpty()) "车端歌单为空" else "车端歌单：${list.size} 首"
+                        status = if (list.isEmpty()) "车端歌单为空" else "车端歌单：${list.size} 首",
+                        revision = _songList.value.revision + 1
                     )
                 } else if (ackCmd == "buzzer_song_save") {
                     val id = obj.optInt("id", 0)
                     val cnt = obj.optInt("count", 0)
                     val ms = obj.optInt("ms", 0)
                     _songList.value = _songList.value.copy(
-                        status = "已保存到槽位 $id：$cnt 个音 / $ms ms"
+                        status = "已保存到槽位 $id：$cnt 个音 / $ms ms",
+                        revision = _songList.value.revision + 1
                     )
                 } else if (ackCmd == "buzzer_song_play") {
                     val id = obj.optInt("id", 0)
                     val cnt = obj.optInt("count", 0)
                     val ms = obj.optInt("ms", 0)
                     _songList.value = _songList.value.copy(
-                        status = "槽位 $id 正在播放：$cnt 个音 / $ms ms"
+                        status = "槽位 $id 正在播放：$cnt 个音 / $ms ms",
+                        revision = _songList.value.revision + 1
                     )
                 } else if (ackCmd == "buzzer_song_delete") {
                     _songList.value = _songList.value.copy(
-                        status = "已删除槽位 ${obj.optInt("id", 0)}"
+                        status = "已删除槽位 ${obj.optInt("id", 0)}",
+                        revision = _songList.value.revision + 1
                     )
                 }
                 _telemetry.value = _telemetry.value.copy(
