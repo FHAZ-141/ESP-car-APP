@@ -3,6 +3,7 @@
 #include "hw_drivers.h"
 #include "light_persist.h"
 #include "lighting_engine.h"
+#include "song_store.h"
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -618,6 +619,83 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
       lightingSetUnlockProgress(-1);   // 已解锁/行驶中不接受进度层
     }
     // 高频命令不逐条回 ack（每 50ms 一条会淹没 WS 发送队列）
+  } else if (strcmp(cmd, "buzzer_song_save") == 0) {
+    // v2.3.1 车端歌单（NVS）：把一首已解析好的音符序列存进 1..6 号槽位。
+    const int   id = doc["id"] | 0;
+    const char* nm = doc["name"] | "";
+    JsonArray   arr = doc["notes"].as<JsonArray>();
+    BuzzerNote  notes[SONG_STORE_MAX_NOTES];
+    uint16_t    cnt = 0;
+    if (!arr.isNull()) {
+      for (JsonVariant v : arr) {
+        if (cnt >= SONG_STORE_MAX_NOTES) break;
+        notes[cnt].freq = static_cast<uint16_t>(constrain(v["f"] | 0, 0, 8000));
+        notes[cnt].durMs = static_cast<uint16_t>(constrain(v["ms"] | 0, 1, 5000));
+        ++cnt;
+      }
+    }
+    const int rc = (id < 1 || id > SONG_STORE_MAX_SONGS)
+                       ? -1
+                       : songStoreSave(static_cast<uint8_t>(id), nm, notes, cnt);
+    char buf[128];
+    if (rc == 0) {
+      uint32_t totalMs = 0;
+      for (uint16_t i = 0; i < cnt; ++i) totalMs += notes[i].durMs;
+      snprintf(buf, sizeof(buf),
+               "{\"type\":\"ack\",\"cmd\":\"buzzer_song_save\",\"id\":%d,\"count\":%u,\"ms\":%lu}",
+               id, static_cast<unsigned>(cnt), static_cast<unsigned long>(totalMs));
+    } else {
+      snprintf(buf, sizeof(buf), "{\"type\":\"err\",\"cmd\":\"buzzer_song_save\",\"code\":%d}", rc == -1 ? 4 : 7);
+    }
+    ws.sendTXT(num, buf);
+  } else if (strcmp(cmd, "buzzer_song_play") == 0) {
+    const int id = doc["id"] | 0;
+    uint16_t  cnt = 0;
+    uint32_t  totalMs = 0;
+    const int rc = (id < 1 || id > SONG_STORE_MAX_SONGS)
+                       ? -1
+                       : songStorePlay(static_cast<uint8_t>(id), &cnt, &totalMs);
+    char buf[128];
+    if (rc == 0) {
+      snprintf(buf, sizeof(buf),
+               "{\"type\":\"ack\",\"cmd\":\"buzzer_song_play\",\"id\":%d,\"count\":%u,\"ms\":%lu}",
+               id, static_cast<unsigned>(cnt), static_cast<unsigned long>(totalMs));
+    } else {
+      snprintf(buf, sizeof(buf), "{\"type\":\"err\",\"cmd\":\"buzzer_song_play\",\"code\":%d}", rc == -1 ? 5 : 7);
+    }
+    ws.sendTXT(num, buf);
+  } else if (strcmp(cmd, "buzzer_song_list") == 0) {
+    SongMeta      metas[SONG_STORE_MAX_SONGS];
+    const uint8_t n = songStoreList(metas, SONG_STORE_MAX_SONGS);
+    char   buf[512];
+    size_t pos = 0;
+    pos += snprintf(buf + pos, sizeof(buf) - pos, "{\"type\":\"ack\",\"cmd\":\"buzzer_song_list\",\"songs\":[");
+    for (uint8_t i = 0; i < n && pos < sizeof(buf) - 96; ++i) {
+      char   safe[SONG_STORE_MAX_NAME * 2 + 1];
+      size_t sp = 0;
+      for (const char* c = metas[i].name; *c && sp + 2 < sizeof(safe); ++c) {
+        if (*c == '"' || *c == '\\') safe[sp++] = '\\';
+        safe[sp++] = *c;
+      }
+      safe[sp] = 0;
+      pos += snprintf(buf + pos, sizeof(buf) - pos, "%s{\"id\":%u,\"count\":%u,\"name\":\"%s\"}",
+                      i ? "," : "", static_cast<unsigned>(metas[i].id),
+                      static_cast<unsigned>(metas[i].count), safe);
+    }
+    snprintf(buf + pos, sizeof(buf) - pos, "]}");
+    ws.sendTXT(num, buf);
+  } else if (strcmp(cmd, "buzzer_song_delete") == 0) {
+    const int id = doc["id"] | 0;
+    const int rc = (id < 1 || id > SONG_STORE_MAX_SONGS)
+                       ? -1
+                       : songStoreRemove(static_cast<uint8_t>(id));
+    char buf[96];
+    if (rc == 0) {
+      snprintf(buf, sizeof(buf), "{\"type\":\"ack\",\"cmd\":\"buzzer_song_delete\",\"id\":%d}", id);
+    } else {
+      snprintf(buf, sizeof(buf), "{\"type\":\"err\",\"cmd\":\"buzzer_song_delete\",\"code\":5}");
+    }
+    ws.sendTXT(num, buf);
   } else if (strcmp(cmd, "set_fan") == 0) {
     int d = doc["duty"] | 0;
     portENTER_CRITICAL(&gUiCfgMux);

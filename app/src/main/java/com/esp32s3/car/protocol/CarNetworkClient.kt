@@ -92,6 +92,19 @@ data class BuzzerImportState(
     val csv: String? = null
 )
 
+/** v2.3.1 车端歌单（NVS）槽位：id 1..6，最多 240 音/首 */
+data class SongSlot(
+    val id: Int = 0,
+    val count: Int = 0,
+    val name: String = ""
+)
+
+/** 车端歌单面板状态（由 buzzer_song_* 的 ack/err 更新） */
+data class SongListState(
+    val songs: List<SongSlot> = emptyList(),
+    val status: String? = null
+)
+
 /** 车端持久化的用户设定回读快照（来自 auth_ok.cfg 或 type=cfg），作为 App UI 的 Source of Truth */
 data class CarRuntimeConfig(
     val lightMode: Int = 0,
@@ -118,6 +131,9 @@ class CarNetworkClient(private val context: Context) {
     private val _buzzerStream = MutableStateFlow(BuzzerStreamState())
     /** v2.3.1：流式蜂鸣器的 credit/played 回执（导入面板据此节流与显示进度） */
     val buzzerStream: StateFlow<BuzzerStreamState> = _buzzerStream
+    private val _songList = MutableStateFlow(SongListState())
+    /** v2.3.1：车端 NVS 歌单（1..6 槽位）的回读与操作结果 */
+    val songList: StateFlow<SongListState> = _songList
     private val _carConfig = MutableStateFlow<CarRuntimeConfig?>(null)
     val carConfig: StateFlow<CarRuntimeConfig?> = _carConfig
     private var cfgSyncCounter = 0
@@ -153,6 +169,8 @@ class CarNetworkClient(private val context: Context) {
     companion object {
         private const val RECONNECT_BASE_MS = 1000L
         private const val RECONNECT_MAX_MS = 10000L
+        /** 车端单首歌单容量（NVS blob 决定，见 firmware song_store.h） */
+        const val MAX_SONG_NOTES = 240
     }
 
     fun bindSoftApWifi() {
@@ -323,6 +341,8 @@ class CarNetworkClient(private val context: Context) {
                         // 兼容不带 auth_ok.cfg 的固件：主动请求一次 get_cfg
                         requestConfig()
                     }
+                    // v2.3.1：连上就回读一次车端歌单，避免抽屉沿用上次连接的旧槽位
+                    sendSongList()
                 }
             }
             "cfg" -> {
@@ -363,6 +383,12 @@ class CarNetworkClient(private val context: Context) {
                         lastErrCode = obj.optInt("code", 0)
                     )
                 }
+                if (cmd.startsWith("buzzer_song")) {
+                    val code = obj.optInt("code", 0)
+                    _songList.value = _songList.value.copy(
+                        status = "车端歌单操作失败：$cmd(code $code)"
+                    )
+                }
                 _telemetry.value = _telemetry.value.copy(
                     lastCmdError = if (cmd.isNotEmpty()) "$cmd:$reason" else reason
                 )
@@ -382,6 +408,42 @@ class CarNetworkClient(private val context: Context) {
                         ended = obj.optBoolean("ended", ackCmd == "buzzer_stream_end" || cur.ended),
                         lastErrCmd = null,
                         lastErrCode = 0
+                    )
+                }
+                if (ackCmd == "buzzer_song_list") {
+                    val arr = obj.optJSONArray("songs")
+                    val list = ArrayList<SongSlot>()
+                    for (i in 0 until (arr?.length() ?: 0)) {
+                        val o = arr?.optJSONObject(i) ?: continue
+                        list.add(
+                            SongSlot(
+                                id = o.optInt("id", 0),
+                                count = o.optInt("count", 0),
+                                name = o.optString("name", "")
+                            )
+                        )
+                    }
+                    _songList.value = SongListState(
+                        songs = list,
+                        status = if (list.isEmpty()) "车端歌单为空" else "车端歌单：${list.size} 首"
+                    )
+                } else if (ackCmd == "buzzer_song_save") {
+                    val id = obj.optInt("id", 0)
+                    val cnt = obj.optInt("count", 0)
+                    val ms = obj.optInt("ms", 0)
+                    _songList.value = _songList.value.copy(
+                        status = "已保存到槽位 $id：$cnt 个音 / $ms ms"
+                    )
+                } else if (ackCmd == "buzzer_song_play") {
+                    val id = obj.optInt("id", 0)
+                    val cnt = obj.optInt("count", 0)
+                    val ms = obj.optInt("ms", 0)
+                    _songList.value = _songList.value.copy(
+                        status = "槽位 $id 正在播放：$cnt 个音 / $ms ms"
+                    )
+                } else if (ackCmd == "buzzer_song_delete") {
+                    _songList.value = _songList.value.copy(
+                        status = "已删除槽位 ${obj.optInt("id", 0)}"
                     )
                 }
                 _telemetry.value = _telemetry.value.copy(
@@ -625,6 +687,36 @@ class CarNetworkClient(private val context: Context) {
 
     fun resetBuzzerStreamState() {
         _buzzerStream.value = BuzzerStreamState()
+    }
+
+    // ---------------- v2.3.1 车端歌单（NVS，buzzer_song_*） ----------------
+
+    /** 把已解析好的音符序列存进车端 1..6 号槽位 */
+    fun sendSongSave(id: Int, name: String, notes: List<BuzzerNote>) {
+        val arr = JSONArray()
+        notes.take(MAX_SONG_NOTES).forEach { n ->
+            arr.put(JSONObject().put("f", n.freqHz.coerceIn(0, 8000)).put("ms", n.durationMs.coerceIn(1, 5000)))
+        }
+        ws?.send(
+            JSONObject()
+                .put("cmd", "buzzer_song_save")
+                .put("id", id.coerceIn(1, 6))
+                .put("name", name.take(31))
+                .put("notes", arr)
+                .toString()
+        )
+    }
+
+    fun sendSongPlay(id: Int) {
+        ws?.send(JSONObject().put("cmd", "buzzer_song_play").put("id", id.coerceIn(1, 6)).toString())
+    }
+
+    fun sendSongDelete(id: Int) {
+        ws?.send(JSONObject().put("cmd", "buzzer_song_delete").put("id", id.coerceIn(1, 6)).toString())
+    }
+
+    fun sendSongList() {
+        ws?.send(JSONObject().put("cmd", "buzzer_song_list").toString())
     }
 
     fun sendTorqueBias(frontPct: Int) {

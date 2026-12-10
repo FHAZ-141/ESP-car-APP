@@ -90,7 +90,7 @@ jobs:
           # v2.3.0 起最低允许码抬到 230（与 car_config.h 的 FW_VERSION_CODE 230U、BENCH_FLOOR 一致）。
           # 每次正式发版后，需同步把本文件顶部 env.PUBLISHED_FW_CODE_FLOOR 抬到刚发布的固件码，
           # 否则下一次构建会被 "FW_CODE <= PUBLISHED_FW_CODE_FLOOR" 闸门拦下。
-          FW_MIN_CODE=230
+          FW_MIN_CODE=231
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "ver_str=${VER_STR}" >> "$GITHUB_OUTPUT"
           echo "app_code=${APP_CODE}" >> "$GITHUB_OUTPUT"

@@ -411,6 +411,11 @@ class MainActivity : ComponentActivity() {
                 onStopBuzzerPreview = { handleStopBuzzerPreview() },
                 onSendBuzzerStream = { notes -> handleSendBuzzerStream(notes) },
                 onSendBuzzerAbort = { handleAbortBuzzerStream() },
+                songList = network.songList.collectAsState().value,
+                onSongSave = { slot, name, notes -> network.sendSongSave(slot, name, notes) },
+                onSongPlay = { slot -> network.sendSongPlay(slot) },
+                onSongDelete = { slot -> network.sendSongDelete(slot) },
+                onSongRefresh = { network.sendSongList() },
                 onMacroTrigger = { m -> macroId = m.macroId; macroSeq = (macroSeq + 1) and 0x0F },
                 onLightChange = { m, b, color, pat, spd ->
                     uiLightModeState.intValue = m
