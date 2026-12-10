@@ -19,7 +19,20 @@ import os
 import re
 import sys
 
-ROOT = r'E:\esp32s3_car_fw_v1.6'
+# 仓库根 = 本脚本所在 scripts/ 的上一级（Windows 本地与 GitHub Actions 的 Linux runner 通用）
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+
+# 脚本内大量使用 r'app\src\main' 这类 Windows 风格相对路径；在 Linux runner 上
+# 反斜杠不是分隔符，会导致文件找不到。统一在 join 结果上做斜杠归一。
+_join_raw = os.path.join
+
+
+def _join(*parts):
+    return _join_raw(*parts).replace('\\', '/')
+
+
+os.path.join = _join
+
 ROOT_FW = os.path.join(ROOT, 'esp32s3_car_fw')
 APP_MAIN = os.path.join(ROOT, r'app\src\main')
 KT = os.path.join(APP_MAIN, r'java\com\esp32s3\car')
