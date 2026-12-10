@@ -219,10 +219,10 @@ check('lightSession' in fw_net,
       'firmware exposes read-only lightSession flag in cfg json')
 check(os.path.exists(os.path.join(ROOT_FW, r'include\light_persist.h')),
       'firmware keeps host-testable light_persist.h')
-check('FW_VERSION_CODE 231U' in fw_cfg,
-      'firmware version code bumped to 231 (song store / v2.3.1)')
-check('FW_VERSION_STR "2.3.1"' in fw_cfg,
-      'firmware version string bumped to 2.3.1 alongside the code')
+check('FW_VERSION_CODE 232U' in fw_cfg,
+      'firmware version code bumped to 232 (v2.3.2-rc2 motion/light fixes)')
+check('FW_VERSION_STR "2.3.2-rc2"' in fw_cfg,
+      'firmware version string bumped to 2.3.2-rc2 alongside the code')
 check('SESSION_LIGHT_THEME_MIN_FW_CODE' in main_kt,
       'app gates session theme on firmware version code')
 check('persist' in doc, 'Doc documents set_light.persist contract')
@@ -231,8 +231,8 @@ check('persist' in doc, 'Doc documents set_light.persist contract')
 app_gradle = strip_comments(read(os.path.join(ROOT, r'app\build.gradle.kts')))
 check('applicationId = "com.esp32s3.car"' in app_gradle,
       'app ships as the official package com.esp32s3.car (not the experimental com.esp32car.rc)')
-check('?: 231' in app_gradle and '"2.3.1"' in app_gradle,
-      'app versionCode/versionName fallbacks track firmware 231 / 2.3.1')
+check('?: 232' in app_gradle and '"2.3.2-rc2"' in app_gradle,
+      'app versionCode/versionName fallbacks track firmware 232 / 2.3.2-rc2')
 rel_yml = read(os.path.join(ROOT, r'.github\workflows\release.yml'))
 check('FW_MIN_CODE=231' in rel_yml,
       'release workflow minimum firmware code raised to 231')
