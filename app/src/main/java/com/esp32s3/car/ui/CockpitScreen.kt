@@ -1,5 +1,6 @@
 package com.esp32s3.car.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,20 +27,38 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.protocol.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/**
+ * 虚拟摇杆的几何常量（单位：摇杆外框直径 D）。
+ * 行程 0.32D + 旋钮半径 0.18D = 0.50D = 外框半径，恰好贴到内沿，不会越界。
+ * 原来的 0.34D 行程 + 0.36D 直径旋钮 = 0.52D > 0.50D，几何上必然溢出被裁。
+ */
+private const val StickTravelRatio = 0.32f
+private const val KnobDiameterRatio = 0.36f
+
 
 @Composable
 fun CockpitRootScreen(
@@ -162,6 +181,19 @@ fun CockpitRootScreen(
         touchHandbrake = false
     }
 
+    // [P0-6] 返回键：原来完全没有拦截。抽屉打开时按返回会直接退出 Activity
+    // （onStop → 撤销控制租约），用户会以为"点一下就掉线了"。
+    // 现在按优先级逐层收：先关动作预设浮层，再关抽屉，都没有才放行给系统。
+    BackHandler(enabled = drawerOpen || macroOpen) {
+        if (macroOpen) {
+            onMacroOpenChange(false)
+        } else {
+            clearLocalTouch()
+            pushTouch()
+            drawerOpen = false
+        }
+    }
+
     // 手柄从已连接变为断开时，同步清零本地触控缓存，防止切回脏触控轴
     var prevGpConnected by remember { mutableStateOf(gamepadConnected) }
     LaunchedEffect(gamepadConnected) {
@@ -183,7 +215,21 @@ fun CockpitRootScreen(
             CockpitFormFactor.WIDE_TABLET -> 154.dp
             CockpitFormFactor.SQUARE_FOLDABLE -> 142.dp
         }
+        // [P1-1] 全站字号原本是绝对 sp，平板上与手机一样小。这里按形态抬高 fontScale，
+        // 一次性放大整棵树（各处 sp 字面量不动），并用 minOf 与系统字号封顶，避免撑破布局。
+        val baseDensity = LocalDensity.current
+        val scaledDensity = Density(
+            density = baseDensity.density,
+            fontScale = minOf(baseDensity.fontScale * fontScaleFor(form), 1.6f)
+        )
+        // 抽屉宽度：平板给更宽，避免 fontScale 抬高后三颗 tab chip 换行
+        val drawerWidth = when (form) {
+            CockpitFormFactor.WIDE_TABLET -> 384.dp
+            CockpitFormFactor.SQUARE_FOLDABLE -> 356.dp
+            CockpitFormFactor.ULTRA_WIDE_PHONE -> 336.dp
+        }
 
+        CompositionLocalProvider(LocalDensity provides scaledDensity) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -257,7 +303,12 @@ fun CockpitRootScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (!gamepadConnected) {
-                        TouchControlStick(stickSize, palette, if (activeMode.isMecanum) "左右平移" else "左右转向") { x, _ ->
+                        TouchControlStick(
+                            stickSize,
+                            palette,
+                            if (activeMode.isMecanum) "左右平移" else "左右打方向",
+                            if (activeMode.isMecanum) "左摇杆：控制左右平移" else "左摇杆：控制车轮左右打方向"
+                        ) { x, _ ->
                             if (activeMode.isMecanum) {
                                 touchStrafe = (x * 1000).toInt()
                             } else {
@@ -278,7 +329,8 @@ fun CockpitRootScreen(
                                 activeMode.isMecanum -> "油门/原地转向"
                                 activeMode == DriveModePreset.DRIFT_FORZA -> "油门/刹车"
                                 else -> "油门/倒车"
-                            }
+                            },
+                            "右摇杆：控制油门、刹车与倒车"
                         ) { x, y ->
                             if (activeMode.isMecanum) {
                                 touchThrottle = (y * 1000).toInt()
@@ -301,7 +353,12 @@ fun CockpitRootScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (!gamepadConnected) {
-                        TouchControlStick(stickSize, palette, if (activeMode.isMecanum) "左右平移" else "左右转向") { x, _ ->
+                        TouchControlStick(
+                            stickSize,
+                            palette,
+                            if (activeMode.isMecanum) "左右平移" else "左右打方向",
+                            if (activeMode.isMecanum) "左摇杆：控制左右平移" else "左摇杆：控制车轮左右打方向"
+                        ) { x, _ ->
                             if (activeMode.isMecanum) {
                                 touchStrafe = (x * 1000).toInt()
                             } else {
@@ -335,7 +392,8 @@ fun CockpitRootScreen(
                                     activeMode.isMecanum -> "油门/原地转向"
                                     activeMode == DriveModePreset.DRIFT_FORZA -> "油门/刹车"
                                     else -> "油门/倒车"
-                                }
+                                },
+                                "右摇杆：控制油门、刹车与倒车"
                             ) { x, y ->
                                 if (activeMode.isMecanum) {
                                     touchThrottle = (y * 1000).toInt()
@@ -392,7 +450,13 @@ fun CockpitRootScreen(
         // 全端可收起右侧三页抽屉（灯效/灯语 · 外设/调校 · 维护/OTA）
         if (drawerOpen) {
             RightControlDrawer(
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(336.dp),
+                // [P0-1] 原来用 CenterEnd + fillMaxHeight，抽屉整列覆盖到屏幕最上方，
+                // 把顶栏右段的「外设抽屉 / 锁车解锁 / ESTOP」整块压住——抽屉开着就按不到急停。
+                // 现在改为 BottomEnd + 顶部让出 TopHudBar 的高度，保证急停始终可见可点。
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .fillMaxHeight(0.88f)
+                    .width(drawerWidth),
                 palette = palette,
                 telemetry = telemetry,
                 activeTab = drawerTab,
@@ -465,6 +529,7 @@ fun CockpitRootScreen(
                 onStartCachedFirmwareOta = onStartCachedFirmwareOta,
                 onClose = { drawerOpen = false }
             )
+        }
         }
     }
 }
@@ -635,7 +700,11 @@ private fun TopHudBar(
         }
 
         // 3) 右段：外设抽屉 + 同一位置「锁车 / 解锁 / 长按解锁」切换按钮 + 独立红底「ESTOP」
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // [P0-2] 这三个控件原来只有约 26–28dp 高、彼此仅隔 6dp，解锁定/ESTOP 连在一起：
+        // 「长按解锁」滑偏 6dp 就会摸到 ESTOP，反过来急停时也可能扫到解锁块。
+        // 现在统一抬到 MinCriticalTouchTarget(56dp)、间距分两档（普通 10dp、ESTOP 前 16dp），
+        // 并把 ESTOP 单独加宽到 96dp 下限，让它在余光里就是一个明显更宽的红色块。
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             HudPill(
                 text = "外设抽屉",
                 borderColor = palette.panelBorder,
@@ -645,6 +714,7 @@ private fun TopHudBar(
             )
             Box(
                 modifier = Modifier
+                    .heightIn(min = MinCriticalTouchTarget)
                     .clip(RoundedCornerShape(palette.cornerRadius))
                     .background(toggleColor.copy(alpha = if (holdingUnlockProgress > 0f) 0.30f else 0.16f))
                     .border(1.5.dp, toggleColor, RoundedCornerShape(palette.cornerRadius))
@@ -704,18 +774,23 @@ private fun TopHudBar(
                             }
                         }
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text(toggleLabel, color = toggleColor, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text(toggleLabel, color = toggleColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
             }
+            Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
+                    .heightIn(min = MinCriticalTouchTarget)
+                    .widthIn(min = 96.dp)
                     .clip(RoundedCornerShape(palette.cornerRadius))
                     .background(palette.danger)
                     .clickable(onClick = onEstop)
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text("ESTOP", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text("ESTOP", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
     }
@@ -828,7 +903,8 @@ private fun CockpitStatusBanner(
                     .border(1.dp, bannerColor, shape)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // 10dp：两个相邻的 48dp 药丸之间留出可辨识的间隙（原来 8dp，配合 25dp 高度极易误触）
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -851,10 +927,12 @@ private fun CockpitStatusBanner(
                         palette = palette,
                         onClick = onReconnect
                     )
+                    // [P1-4] "强制接管"是危险动作（抢别人的控制权），原来和"立即重连"一样只是 warn 黄，
+                    // 且在 8dp 间距下两个 25dp 药丸容易误触。现在改 danger 红 + 加宽间距（见下方 Row 间距）。
                     HudPill(
                         text = "强制接管",
-                        borderColor = palette.warn,
-                        textColor = palette.warn,
+                        borderColor = palette.danger,
+                        textColor = palette.danger,
                         palette = palette,
                         onClick = onForceTakeover
                     )
@@ -873,7 +951,7 @@ private fun CockpitStatusBanner(
 
         if (showSecondaryDetails) {
             val metrics = if (telFresh) {
-                "${"%.1f".format(telemetry.curr)}A · ${"%.1f".format(telemetry.pwr)}W · ${telemetry.latUs}µs"
+                "${String.format(Locale.US, "%.1f", telemetry.curr)}A · ${String.format(Locale.US, "%.1f", telemetry.pwr)}W · ${telemetry.latUs}µs"
             } else {
                 "--A · --W · 过期"
             }
@@ -933,7 +1011,7 @@ private fun BatteryHudPill(
             )
         }
         Text(
-            text = if (!inaOk) "--% · INA离线" else "$percent% · ${"%.1f".format(vbat)}V",
+            text = if (!inaOk) "--% · INA离线" else "$percent% · ${String.format(Locale.US, "%.1f", vbat)}V",
             color = color,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
@@ -982,13 +1060,17 @@ private fun HudPill(
     onClick: (() -> Unit)? = null
 ) {
     val shape = RoundedCornerShape(palette.cornerRadius)
+    // [P1-2] 原来 vertical padding 6dp + 11sp ≈ 25dp 高，远低于 48dp 触摸基线。
+    // 这里只兜底最小高度并用 contentAlignment 居中，视觉密度基本不变。
     Box(
         modifier = Modifier
+            .heightIn(min = MinTouchTarget)
             .clip(shape)
             .background(palette.panelBg)
             .border(1.5.dp, borderColor, shape)
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .let { if (onClick != null) it.clickable(role = Role.Button, onClick = onClick) else it }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(text, color = textColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
@@ -1077,7 +1159,7 @@ private fun Car3DViewport(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "YAW ${"%.1f".format(telemetry.yawRateDps)}°/s · 偏航误差 ${"%.1f".format(telemetry.slipEstDeg)}° · TILT ${"%.1f".format(telemetry.tiltDeg)}°",
+                "YAW ${String.format(Locale.US, "%.1f", telemetry.yawRateDps)}°/s · 偏航误差 ${String.format(Locale.US, "%.1f", telemetry.slipEstDeg)}° · TILT ${String.format(Locale.US, "%.1f", telemetry.tiltDeg)}°",
                 color = if (tiltWarn) palette.danger else palette.textMuted,
                 fontSize = 10.sp
             )
@@ -1243,10 +1325,13 @@ private fun Car3DViewport(
             }
         }
 
-        Text("FL ${telemetry.wheelRpm[0]}", color = palette.accent, fontSize = 11.sp, modifier = Modifier.align(Alignment.TopStart).padding(top = 18.dp))
-        Text("FR ${telemetry.wheelRpm[1]}", color = palette.accent, fontSize = 11.sp, modifier = Modifier.align(Alignment.TopEnd).padding(top = 18.dp))
-        Text("RL ${telemetry.wheelRpm[2]}", color = palette.accent, fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomStart))
-        Text("RR ${telemetry.wheelRpm[3]}", color = palette.accent, fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomEnd))
+        // [P2-9] 原来直接下标取 wheelRpm[0..3]：当 telemetry 是首次默认构造或异常帧
+        // （数组未填充/长度不足）时会 IndexOutOfBounds 崩在绘制里。同文件 :1109 已用 getOrElse，
+        // 这四处漏了，统一兜住。
+        Text("FL ${telemetry.wheelRpm.getOrElse(0) { 0 }}", color = palette.accent, fontSize = 13.sp, modifier = Modifier.align(Alignment.TopStart).padding(top = 24.dp))
+        Text("FR ${telemetry.wheelRpm.getOrElse(1) { 0 }}", color = palette.accent, fontSize = 13.sp, modifier = Modifier.align(Alignment.TopEnd).padding(top = 24.dp))
+        Text("RL ${telemetry.wheelRpm.getOrElse(2) { 0 }}", color = palette.accent, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart))
+        Text("RR ${telemetry.wheelRpm.getOrElse(3) { 0 }}", color = palette.accent, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomEnd))
     }
 }
 
@@ -1255,37 +1340,67 @@ private fun TouchControlStick(
     size: Dp,
     palette: CockpitPalette,
     label: String,
+    contentDesc: String,
     onMove: (Float, Float) -> Unit
 ) {
     var knob by remember { mutableStateOf(Offset.Zero) }
     val shape = if (palette.isArcade) RoundedCornerShape(10.dp) else CircleShape
+    // [P0-3] pointerInput(Unit) 会把创建时的 onMove lambda 永久捕获，切驾驶模式后
+    // （MECANUM 的横移轴 vs DRIFT 的转向轴语义不同）这里仍在调旧回调。
+    // rememberUpdatedState 让 pointerInput 内部永远读最新值，key 也不需要再挂 Unit。
+    val latestOnMove by rememberUpdatedState(onMove)
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(shape)
                 .background(palette.panelBg)
-                .border(2.dp, palette.panelBorder, shape)
-                .pointerInput(Unit) {
-                    val maxR = size.toPx() * 0.34f
+                .border(2.dp, palette.panelBorderStrong, shape)
+                .semantics {
+                    role = Role.Adjustable
+                    contentDescription = contentDesc
+                }
+                .pointerInput(size) {
+                    // [P1-6] 原来 maxR 是 px、旋钮 offset 却把 px 当 dp 用（/2.5f 后再 .dp），
+                    // density=3.0 的平板上旋钮早就越界贴边，density=1.0 上几乎推不动。
+                    // 且 0.34 行程 + 0.18 半径 = 0.52 > 0.5，几何上必然溢出。
+                    // 现在统一在 px 空间算：行程 0.32R、旋钮半径 0.18R，最大外沿恰好 0.50R。
+                    val maxR = size.toPx() * StickTravelRatio
                     detectDragGestures(
-                        onDragEnd = { knob = Offset.Zero; onMove(0f, 0f) },
-                        onDragCancel = { knob = Offset.Zero; onMove(0f, 0f) }
+                        // [P1-7] 原来只累加 dragAmount、初值恒为 Offset.Zero，且首帧要吃掉
+                        // touch slop —— 按在摇杆边缘 70% 处推，车却要等手指移动一段才开始动。
+                        // onDragStart 用按下点直接锚定旋钮，松手位置即输出量，符合实体摇杆手感。
+                        onDragStart = { start ->
+                            val cx = size.toPx() / 2f
+                            val raw = Offset(start.x - cx, start.y - cx)
+                            val d = hypot(raw.x, raw.y)
+                            knob = if (d > maxR && d > 0f) Offset(raw.x / d * maxR, raw.y / d * maxR) else raw
+                            latestOnMove(
+                                (knob.x / maxR).coerceIn(-1f, 1f),
+                                (-knob.y / maxR).coerceIn(-1f, 1f)
+                            )
+                        },
+                        onDragEnd = { knob = Offset.Zero; latestOnMove(0f, 0f) },
+                        onDragCancel = { knob = Offset.Zero; latestOnMove(0f, 0f) }
                     ) { change, dragAmount ->
                         change.consume()
                         val nx = knob.x + dragAmount.x
                         val ny = knob.y + dragAmount.y
                         val dist = hypot(nx, ny)
                         knob = if (dist > maxR) Offset(nx / dist * maxR, ny / dist * maxR) else Offset(nx, ny)
-                        onMove((knob.x / maxR).coerceIn(-1f, 1f), (-knob.y / maxR).coerceIn(-1f, 1f))
+                        latestOnMove(
+                            (knob.x / maxR).coerceIn(-1f, 1f),
+                            (-knob.y / maxR).coerceIn(-1f, 1f)
+                        )
                     }
                 },
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .offset(x = (knob.x / 2.5f).dp, y = (knob.y / 2.5f).dp)
-                    .size(size * 0.36f)
+                    // px 直接用 IntOffset，不再经 dp 中转（原写法把 px 当 dp，density≠2.5 时比例失真）
+                    .offset { IntOffset(knob.x.roundToInt(), knob.y.roundToInt()) }
+                    .size(size * KnobDiameterRatio)
                     .clip(shape)
                     .background(palette.accent)
             )
@@ -1337,18 +1452,33 @@ private fun BottomQuickBar(
             .background(palette.panelBg)
             .border(1.5.dp, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
             .padding(horizontal = 8.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        // [P1-8 / P2-15] 原来 SpaceBetween 把三组均匀散布到 1432dp 全宽，
+        // 挡位组被推到屏幕正中，手指要走很远才能换挡；fontScale 抬高后第三组还会被裁。
+        // 现在按内容量分配权重（模式组更长），并给第三组兜住不被裁。
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             DriveModePreset.VISIBLE_MODES.forEach { preset ->
                 QuickChip(preset.displayName, activeMode == preset, palette) { onSelectMode(preset) }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             (1..4).forEach { g -> QuickChip("${g}挡", gear == g, palette) { onSelectGear(g) } }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.weight(1.6f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             QuickChip("左转", turnMode == 1, palette) { onSelectTurn(if (turnMode == 1) 0 else 1) }
             QuickChip("右转", turnMode == 2, palette) { onSelectTurn(if (turnMode == 2) 0 else 2) }
             QuickChip("双闪", turnMode == 3, palette) { onSelectTurn(if (turnMode == 3) 0 else 3) }
@@ -1363,10 +1493,13 @@ private fun QuickChip(text: String, active: Boolean, palette: CockpitPalette, on
     val shape = RoundedCornerShape(palette.cornerRadius)
     Box(
         modifier = Modifier
+            .heightIn(min = MinTouchTarget)
             .clip(shape)
             .background(if (active) palette.accent else Color(0x14FFFFFF))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        // [P1-3] 原来只有 heightIn 没有居中，加上最小高度后文字会顶在上边
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
@@ -1395,17 +1528,30 @@ private fun MacroPresetOverlay(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (isMecanum) "麦轮动作预设" else "漂移动作预设",
                 color = palette.accent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
-            Text("×", color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.clickable(onClick = onClose))
+            // [P1-9] 原来是裸露的 14sp "×" 无 padding，实际可点区约 16dp。
+            // 现在装进 48dp 的 Box 并居中，视觉仍是小叉，手指有得按。
+            Box(
+                modifier = Modifier
+                    .size(MinTouchTarget)
+                    .clip(RoundedCornerShape(palette.cornerRadius))
+                    .clickable(role = Role.Button, onClick = onClose)
+                    .semantics { contentDescription = "关闭动作预设" },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("×", color = palette.textPrimary, fontSize = 20.sp)
+            }
         }
         items.forEach { macro ->
-            QuickChip("${macro.title} (macroId=${macro.macroId})", false, palette) { onTrigger(macro) }
+            // [P1-10] 原来直接显示 "macroId=3" 这种内部协议字段，属于调试信息泄漏给用户。
+            // 改成用户能理解的动作说明。
+            QuickChip(macro.title, false, palette) { onTrigger(macro) }
         }
     }
 }

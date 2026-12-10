@@ -11,15 +11,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.audio.BuzzerTextParser
 import com.esp32s3.car.protocol.AppUpdateManager
@@ -118,13 +126,15 @@ fun RightControlDrawer(
     onUseCachedFirmware: () -> Unit,
     onClose: () -> Unit
 ) {
+    // [P1-8] 表头原来和内容一起滚动：往下翻到 OTA 段落时，三颗 tab 和关闭键全都滚出屏幕，
+    // 想切页或关抽屉只能先把内容滚回顶部 —— 在一个密集抽屉里非常难受。
+    // 拆成外层 Column（不滚）＝固定表头 + 弹性内容区（自己滚）。
     Column(
         modifier = modifier
             .background(palette.panelBg)
-            .border(1.5.dp, palette.panelBorder)
+            // [P1-9] 边框原来是直角，而子面板都是 RoundedCornerShape —— 只能在"面板"上补圆角
+            .border(1.5.dp, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
             .padding(12.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -136,13 +146,32 @@ fun RightControlDrawer(
                     DrawerChip(title, activeTab == i, palette) { onTabSelect(i) }
                 }
             }
-            Text(
-                "×",
-                color = palette.textPrimary,
-                fontSize = 18.sp,
-                modifier = Modifier.clickable(onClick = onClose).padding(4.dp)
-            )
+            // 关闭键从 18sp 裸 Text（可点区约 26dp）换成 48dp 命中区，语义上明确是「关闭」
+            Box(
+                modifier = Modifier
+                    .size(MinTouchTarget)
+                    .clip(RoundedCornerShape(palette.cornerRadius))
+                    .clickable(role = Role.Button, onClick = onClose)
+                    .semantics { contentDescription = "关闭控制抽屉" },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("×", color = palette.textPrimary, fontSize = 20.sp)
+            }
         }
+
+        Spacer(Modifier.height(10.dp))
+
+        // [P1-8] 切 tab 时把内容滚回顶部：三个 tab 高度差很大（维护页最长），
+        // 在维护页翻到底再切到灯效页，会停在一个诡异的中间位置、甚至看起来"空白"。
+        val contentScroll = rememberScrollState()
+        LaunchedEffect(activeTab) { contentScroll.scrollTo(0) }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(contentScroll),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
 
         when (activeTab) {
             0 -> LightingDrawerTab(
@@ -223,6 +252,7 @@ fun RightControlDrawer(
                 onOpenNetworkSettings = onOpenNetworkSettings,
                 onUseCachedFirmware = onUseCachedFirmware
             )
+        }
         }
     }
 }
@@ -347,10 +377,11 @@ private fun LightingDrawerTab(
     }
 
     Text("亮度: $lightBright / 255", color = palette.textPrimary, fontSize = 11.sp)
-    Slider(
+    // [P1-7] 原来 onValueChange 每一帧（120Hz）都发一次 cfg 到车端，拖一次亮度≈上百个 UDP 包。
+    ThrottledSlider(
         value = lightBright.toFloat(),
-        onValueChange = { onLightChange(lightMode, it.toInt(), customColorHex, customPattern, customSpeed) },
-        valueRange = 0f..255f
+        valueRange = 0f..255f,
+        onChange = { onLightChange(lightMode, it.toInt(), customColorHex, customPattern, customSpeed) }
     )
 
     if (lightMode == 4) {
@@ -370,11 +401,11 @@ private fun LightingDrawerTab(
                 }
             }
         }
-        Slider(
+        ThrottledSlider(
             value = customSpeed.toFloat(),
-            onValueChange = { onLightChange(4, lightBright, customColorHex, customPattern, it.toInt()) },
             valueRange = 1f..10f,
-            steps = 8
+            steps = 8,
+            onChange = { onLightChange(4, lightBright, customColorHex, customPattern, it.toInt()) }
         )
     }
 
@@ -389,9 +420,9 @@ private fun LightingDrawerTab(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(palette.cornerRadius))
             .background(Color(0xFF090C12))
-            .border(1.dp, palette.panelBorder, RoundedCornerShape(6.dp))
+            .border(1.dp, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
             .padding(6.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -447,9 +478,9 @@ private fun TriZoneLedPreview(
         modifier = Modifier
             .fillMaxWidth()
             .height(74.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(palette.cornerRadius))
             .background(Color(0xFF0A0D14))
-            .border(1.dp, palette.panelBorder, RoundedCornerShape(6.dp))
+            .border(1.dp, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
             .padding(6.dp)
     ) {
         // 1×16 前灯条
@@ -561,10 +592,10 @@ private fun PeripheralsDrawerTab(
         fontSize = 9.sp
     )
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        DrawerChip("短鸣", false, palette, onHornShort)
-        DrawerChip("长鸣", false, palette, onHornLong)
-        DrawerChip("双鸣", false, palette, onHornWarn)
-        DrawerChip("《春日影》", true, palette, onPlaySong)
+        DrawerChip("短鸣", false, palette, onClick = onHornShort)
+        DrawerChip("长鸣", false, palette, onClick = onHornLong)
+        DrawerChip("双鸣", false, palette, onClick = onHornWarn)
+        DrawerChip("《春日影》", true, palette, onClick = onPlaySong)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip(if (buzzerImport.busy) "解析中…" else "导入 .mid", false, palette) {
@@ -724,22 +755,30 @@ private fun PeripheralsDrawerTab(
     }
 
     Text("散热风扇手动 PWM: $fanDuty%", color = palette.textPrimary, fontSize = 11.sp)
-    Slider(value = fanDuty.toFloat(), onValueChange = { onFanChange(it.toInt()) }, valueRange = 0f..100f)
+    ThrottledSlider(
+        value = fanDuty.toFloat(),
+        valueRange = 0f..100f,
+        onChange = { onFanChange(it.toInt()) }
+    )
 
     Text(
         if (telemetry.imuOk) "TSM 陀螺仪稳向: $tsmGain%（普通模式默认关闭）" else "TSM 陀螺仪稳向: IMU 离线已自动禁用",
         color = if (telemetry.imuOk) palette.textPrimary else palette.warn,
         fontSize = 11.sp
     )
-    Slider(
+    ThrottledSlider(
         value = tsmGain.toFloat(),
-        onValueChange = { onTsmChange(it.toInt()) },
         valueRange = 0f..100f,
-        enabled = telemetry.imuOk
+        enabled = telemetry.imuOk,
+        onChange = { onTsmChange(it.toInt()) }
     )
 
     Text("前后扭矩分配: 前 $torqueFrontPct% : 后 ${100 - torqueFrontPct}%", color = palette.textPrimary, fontSize = 11.sp)
-    Slider(value = torqueFrontPct.toFloat(), onValueChange = { onTorqueChange(it.toInt()) }, valueRange = 0f..100f)
+    ThrottledSlider(
+        value = torqueFrontPct.toFloat(),
+        valueRange = 0f..100f,
+        onChange = { onTorqueChange(it.toInt()) }
+    )
     // 麦轮旋转中心 (onSelectPivot) 与无头航向回正 (onHeadlessZero) 在漂移胎常规 UI 中隐藏，回调与协议实现保留
     @Suppress("UNUSED_EXPRESSION")
     pivotCenter
@@ -779,6 +818,8 @@ private fun MaintenanceDrawerTab(
     val unlocked = telFresh && (telemetry.safetyState == SafetyState.LOCKED || telemetry.safetyState == SafetyState.FAULT_LATCHED)
     var newPin by remember { mutableStateOf("") }
     var newApPass by remember { mutableStateOf("") }
+    var credConfirm by remember { mutableStateOf(false) }
+    var otaConfirm by remember { mutableStateOf(false) }
     var credHint by remember { mutableStateOf("PIN ≥ 6 位，AP 密码 ≥ 8 位（仅锁车态生效）") }
     var showSourceEditor by remember { mutableStateOf(false) }
 
@@ -826,13 +867,36 @@ private fun MaintenanceDrawerTab(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        DrawerChip("提交新凭据", false, palette) {
-            when {
-                newPin.length < 6 -> credHint = "错误：配对 PIN 至少 6 位"
-                newApPass.length < 8 -> credHint = "错误：AP 密码至少 8 位"
-                else -> {
-                    onUpdateCredentials(newPin, newApPass)
-                    credHint = "已发送 set_cred，请等待车端 ACK"
+        // [P1-6] 改密是不可逆的：提交后车端立即换 PIN/AP 密码，若输错就连不回车。
+        // 原来点一下直接发，没有任何确认。改成两段式：第一次点变成"确认写入"红色按钮 + 提示文案，
+        // 3 秒内不确认自动回退，避免误触把车锁死。
+        DrawerChip(
+            if (credConfirm) "⚠ 再点一次确认写入（PIN/AP 将立即变更）" else "提交新凭据",
+            active = credConfirm,
+            palette = palette,
+            enabled = credConfirm || (newPin.length >= 6 && newApPass.length >= 8),
+            onClick = {
+                when {
+                    newPin.length < 6 -> credHint = "错误：配对 PIN 至少 6 位"
+                    newApPass.length < 8 -> credHint = "错误：AP 密码至少 8 位"
+                    !credConfirm -> {
+                        credConfirm = true
+                        credHint = "确认后车端立即改用新 PIN / AP 密码，旧值作废。3 秒内再点一次提交。"
+                    }
+                    else -> {
+                        credConfirm = false
+                        onUpdateCredentials(newPin, newApPass)
+                        credHint = "已发送 set_cred，请等待车端 ACK（随后请用新密码重连）"
+                    }
+                }
+            }
+        )
+        LaunchedEffect(credConfirm) {
+            if (credConfirm) {
+                delay(3000)
+                if (credConfirm) {
+                    credConfirm = false
+                    credHint = "已取消（超时未确认）。凭据未变更。"
                 }
             }
         }
@@ -903,7 +967,7 @@ private fun MaintenanceDrawerTab(
     }
     // 3.4b 车热点无外网时的两条可执行出路（v2.3.0）
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        DrawerChip("打开网络设置", false, palette, onOpenNetworkSettings)
+        DrawerChip("打开网络设置", false, palette, onClick = onOpenNetworkSettings)
         DrawerChip("使用已缓存固件", cachedFirmware != null, palette, onUseCachedFirmware)
     }
     if (appUpdateProgressPct > 0) {
@@ -932,24 +996,44 @@ private fun MaintenanceDrawerTab(
                 fontSize = 10.sp
             )
         }
+        // [P1-6] 刷固件同样不可逆（刷错版本、刷到一半断电都可能变砖），原来带条件的灰色按钮
+        // 仍然可以点。这里 (a) 让"不可刷"的分支真正禁用，(b) 真正可刷时也要求二次确认。
+        val cachedOtaReady = telFresh && unlocked && telemetry.otaKeyReady && !cachedUpToDate
         DrawerChip(
             when {
                 !telFresh -> "刷写已缓存固件（请先连回 SoftAP）"
                 !unlocked -> "当前 ARMED 行驶态，请先锁车再刷写"
-                !telemetry.otaKeyReady -> "OTA_PUBKEY_NOT_CONFIGURED"
-                cachedUpToDate -> "仍要刷写已缓存固件（非必需）"
+                !telemetry.otaKeyReady -> "固件未配置 OTA 公钥，无法刷写"
+                cachedUpToDate -> "缓存固件不高于车端，无需刷写"
+                otaConfirm -> "⚠ 再点一次确认刷写（写入后不可回退）"
                 else -> "刷写已缓存固件（优先）"
             },
-            unlocked && telemetry.otaKeyReady && !cachedUpToDate,
-            palette
-        ) { onStartCachedFirmwareOta() }
+            active = otaConfirm,
+            palette = palette,
+            enabled = cachedOtaReady,
+            onClick = {
+                if (!otaConfirm) {
+                    otaConfirm = true
+                } else {
+                    otaConfirm = false
+                    onStartCachedFirmwareOta()
+                }
+            }
+        )
+        LaunchedEffect(otaConfirm) {
+            if (otaConfirm) {
+                delay(5000)
+                if (otaConfirm) otaConfirm = false
+            }
+        }
     } else {
         Text("本地缓存：暂无已缓存固件（可在外网点击「缓存固件到本地」）", color = palette.textMuted, fontSize = 10.sp)
     }
 
     // 4. 本地文件离线兜底 OTA（SoftAP 锁车门禁）
+    // [P1-10] 原来把 "otaKey=true/false" 这种内部字段直接印在标题上，用户看不懂。
     Text(
-        "本地文件离线兜底 OTA · otaKey=${telemetry.otaKeyReady}",
+        if (telemetry.otaKeyReady) "本地文件离线兜底 OTA" else "本地文件离线兜底 OTA · 固件未配置公钥",
         color = palette.textPrimary,
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold
@@ -958,39 +1042,128 @@ private fun MaintenanceDrawerTab(
         DrawerChip("选择固件 (.bin)", false, palette, onSelectFirmwareBin)
         DrawerChip("选择签名 (.json)", false, palette, onSelectFirmwareMeta)
     }
+    // [P1-6] 三个"为什么不能刷"的分支原来只是换文案，chip 仍然可点（点了照样进刷写流程）。
+    // 这里把同一份判定同时喂给 enabled，禁用时既没有点击回调也会播报禁用态。
+    val otaReady = telFresh && unlocked && telemetry.otaKeyReady
     DrawerChip(
         when {
             !telFresh -> "开始刷写本地固件（请先连回 SoftAP）"
             !unlocked -> "当前 ARMED 行驶态，请先锁车再刷写"
-            !telemetry.otaKeyReady -> "OTA_PUBKEY_NOT_CONFIGURED"
+            !telemetry.otaKeyReady -> "固件未配置 OTA 公钥，无法刷写"
+            otaConfirm -> "⚠ 再点一次确认刷写本地固件（不可回退）"
             else -> "开始刷写本地固件"
         },
-        unlocked && telemetry.otaKeyReady,
-        palette
-    ) { onStartFirmwareOta() }
+        active = otaConfirm,
+        palette = palette,
+        enabled = otaReady,
+        onClick = {
+            if (!otaConfirm) {
+                otaConfirm = true
+            } else {
+                otaConfirm = false
+                onStartFirmwareOta()
+            }
+        }
+    )
     if (otaProgressPct > 0) {
         LinearProgressIndicator(progress = { otaProgressPct / 100f }, modifier = Modifier.fillMaxWidth())
     }
     Text(otaStatusText, color = palette.textMuted, fontSize = 10.sp)
 }
 
+/**
+ * 抽屉里唯一的按钮实现（全自绘，不依赖 M3 Button）。
+ *
+ * [P1-1] 触摸区：原 padding(8,5)+11sp ≈ 24dp 高、单字 chip 宽约 27dp，
+ * 远低于 48dp 基线；抽屉是密集操作区，误触代价高（改密码、刷固件都在这里）。
+ * 现统一抬到 MinTouchTarget，文字居中。
+ *
+ * [P1-6] 语义分离：原来 `active` 一个参数同时承担"选中"和"不可用"两种含义，
+ * 且 clickable 永远生效 —— 于是"当前 ARMED 行驶态，请先锁车再刷写"这种看着是灰色的
+ * 提示，点下去照样会执行。现在新增独立的 enabled，禁用时既不可点、也给出无障碍禁用态。
+ */
 @Composable
-private fun DrawerChip(text: String, active: Boolean, palette: CockpitPalette, onClick: () -> Unit) {
+private fun DrawerChip(
+    text: String,
+    active: Boolean,
+    palette: CockpitPalette,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     val shape = RoundedCornerShape(palette.cornerRadius)
+    val bg = when {
+        !enabled -> palette.panelBorder.copy(alpha = 0.18f)
+        active -> palette.accent
+        else -> Color(0x14FFFFFF)
+    }
+    val fg = when {
+        !enabled -> palette.textMuted.copy(alpha = 0.55f)
+        active -> Color(0xFF0A0D12)
+        else -> palette.textMuted
+    }
     Box(
         modifier = Modifier
+            .heightIn(min = MinTouchTarget)
             .clip(shape)
-            .background(if (active) palette.accent else Color(0x14FFFFFF))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp)
+            .background(bg)
+            .then(
+                if (enabled) Modifier
+                    .clickable(role = Role.Button, onClick = onClick)
+                    .semantics { role = Role.Button }
+                else Modifier.semantics {
+                    disabled()
+                    role = Role.Button
+                }
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            color = if (active) Color(0xFF0A0D12) else palette.textMuted,
+            color = fg,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )
     }
+}
+
+/**
+ * [P1-7] 带本地回显 + 发送节流的 Slider。
+ *
+ * 原来的写法是 `Slider(value = x, onValueChange = { onSend(it.toInt()) })`：
+ *  1) onValueChange 每一帧都触发，在 120Hz 面板上拖一次亮度会打出去上百个 cfg 包；
+ *  2) 拖动过程中完全依赖父组件 state 回流刷新，网络一卡把手就"粘住"。
+ * 这里拆成两条通道：拖动只更新本地的 local（保证跟手），真正下发按 60ms 节流，
+ * 抬手（onValueChangeFinished）时再补发一次终值，确保最终态一定送到车上。
+ */
+@Composable
+private fun ThrottledSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    enabled: Boolean = true,
+    steps: Int = 0,
+    onChange: (Float) -> Unit
+) {
+    var local by remember { mutableFloatStateOf(value) }
+    var lastSentAt by remember { mutableLongStateOf(0L) }
+    // 车端回读/切 tab 时同步外部值；拖动中的本地值优先，否则会被回读打断
+    LaunchedEffect(value) { local = value }
+
+    Slider(
+        value = local,
+        enabled = enabled,
+        steps = steps,
+        valueRange = valueRange,
+        onValueChange = { v ->
+            local = v
+            val now = System.currentTimeMillis()
+            if (now - lastSentAt >= 60L) {
+                lastSentAt = now
+                onChange(v)
+            }
+        },
+        onValueChangeFinished = { onChange(local) }
+    )
 }
 
 private fun parseHexColor(hex: String, fallback: Color): Color = runCatching {

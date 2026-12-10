@@ -14,6 +14,10 @@ data class CockpitPalette(
     val bgBottom: Color,
     val panelBg: Color,
     val panelBorder: Color,
+    // 强调边框：只给需要"视觉锚点"的少量元素（摇杆环、视口外框）。
+    // 与 panelBorder 分开的原因：漂移主题曾用纯白 panelBorder，导致每一处普通边框
+    // 都是 21:1 对比度，边框抢主体；现在 panelBorder 降到约 40% 白，强调元素才用本字段。
+    val panelBorderStrong: Color,
     val accent: Color,
     val textPrimary: Color,
     val textMuted: Color,
@@ -30,6 +34,7 @@ object CockpitThemes {
         bgBottom = Color(0xFF0F1218),
         panelBg = Color(0xFF1D222B),
         panelBorder = Color(0x5700E1FF),
+        panelBorderStrong = Color(0xCC00E1FF),
         accent = Color(0xFF00E1FF),
         textPrimary = Color(0xFFEEF9FF),
         textMuted = Color(0xFF8FA9BC),
@@ -44,7 +49,8 @@ object CockpitThemes {
         bgTop = Color(0xFF0C0D10),
         bgBottom = Color(0xFF14161C),
         panelBg = Color(0xFF15171C),
-        panelBorder = Color(0xFFFFFFFF),
+        panelBorder = Color(0x66FFFFFF),
+        panelBorderStrong = Color(0xFFFFFFFF),
         accent = Color(0xFFFFD600),
         textPrimary = Color(0xFFFFFFFF),
         textMuted = Color(0xFFCBD5E1),
@@ -70,3 +76,30 @@ fun classifyFormFactor(widthDp: Float, heightDp: Float): CockpitFormFactor {
         else -> CockpitFormFactor.SQUARE_FOLDABLE
     }
 }
+
+/**
+ * 最小可点触尺寸（Android 无障碍基线 48dp）。
+ * 座舱里大量元素是自绘 Box 而不是 Button，Compose 不会替它们兜底触摸区，
+ * 所以统一收口到这里，避免各处再写 40/44/48 三种数字。
+ */
+val MinTouchTarget = 48.dp
+
+/**
+ * 车载场景下的"关键操作"最小尺寸：解锁 / ESTOP / 重连这类按下就会改变车辆状态的按钮，
+ * 需要明显大于 48dp，才能在颠簸、戴手套、余光操作时按准。
+ */
+val MinCriticalTouchTarget = 56.dp
+
+/**
+ * 按形态给出字号放大系数。
+ *
+ * 原来全站字号是绝对 sp（9–14sp），在 1456dp 宽的平板上与手机一模一样小。
+ * 这里不改各处的 sp 字面量（改动面太大且容易漏），而是在根布局约束 LocalDensity 的 fontScale，
+ * 一次性把整棵树放大；用户系统字号也会叠加，但用 minOf 封顶 1.6 防止撑破布局。
+ */
+fun fontScaleFor(form: CockpitFormFactor): Float = when (form) {
+    CockpitFormFactor.ULTRA_WIDE_PHONE -> 1f
+    CockpitFormFactor.WIDE_TABLET -> 1.25f
+    CockpitFormFactor.SQUARE_FOLDABLE -> 1.1f
+}
+
