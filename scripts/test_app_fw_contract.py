@@ -208,6 +208,8 @@ check(os.path.exists(os.path.join(ROOT_FW, r'include\light_persist.h')),
       'firmware keeps host-testable light_persist.h')
 check('FW_VERSION_CODE 231U' in fw_cfg,
       'firmware version code bumped to 231 (song store / v2.3.1)')
+check('FW_VERSION_STR "2.3.1"' in fw_cfg,
+      'firmware version string bumped to 2.3.1 alongside the code')
 check('SESSION_LIGHT_THEME_MIN_FW_CODE' in main_kt,
       'app gates session theme on firmware version code')
 check('persist' in doc, 'Doc documents set_light.persist contract')
@@ -221,6 +223,10 @@ check('?: 231' in app_gradle and '"2.3.1"' in app_gradle,
 rel_yml = read(os.path.join(ROOT, r'.github\workflows\release.yml'))
 check('FW_MIN_CODE=231' in rel_yml,
       'release workflow minimum firmware code raised to 231')
+check("PUBLISHED_FW_CODE_FLOOR: '231'" in rel_yml,
+      'release floor raised to 231 after v2.3.1 published (defensive gate)')
+check('test_app_fw_contract.py' in rel_yml,
+      'release workflow runs this contract gate before building')
 
 # 批次 11（v2.3.1）：全解锁长按 + 车灯进度 + 模式灯效双端绑定
 check('UNLOCK_LONG_PRESS_MS' in gate_kt and 'LONG_PRESS' in gate_kt,
