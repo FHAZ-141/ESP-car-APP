@@ -128,7 +128,7 @@ fun CockpitRootScreen(
     onSongDelete: (Int) -> Unit = {},
     onSongRefresh: () -> Unit = {},
     onMacroTrigger: (MacroPreset) -> Unit,
-    onLightChange: (mode: Int, bright: Int, colorHex: String, pattern: Int, speed: Int) -> Unit,
+    onLightChange: (mode: Int?, bright: Int, colorHex: String, pattern: Int, speed: Int) -> Unit,
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (enable: Boolean, colorHex: String, rows: List<String>) -> Unit,
