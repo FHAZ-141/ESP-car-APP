@@ -493,15 +493,20 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     uiCfg.lightPattern = static_cast<uint8_t>(constrain(static_cast<int>(doc["pattern"] | uiCfg.lightPattern), 0, 3));
     uiCfg.lightSpeed = static_cast<uint8_t>(constrain(static_cast<int>(doc["speed"] | uiCfg.lightSpeed), 1, 10));
     // v2.3.2-rc6 诊断：任何把 lightMode 改掉的来源都要能在串口上看出来（B-003）
-    if (uiCfg.lightMode != prevMode) {
-      printf("[LIGHT] set_light mode %u -> %u (persist=%d turn=%u)\n",
-             static_cast<unsigned>(prevMode), static_cast<unsigned>(uiCfg.lightMode),
-             persist ? 1 : 0, static_cast<unsigned>(uiCfg.turnSignal));
-    }
+    // 注意：printf 会取 newlib 递归锁，全局中断关闭时取锁会直接 abort，
+    // 所以只在这里记录，真正打印放到 portEXIT_CRITICAL 之后。
+    const bool      logLightChange = (uiCfg.lightMode != prevMode);
+    const uint8_t   logNewMode     = uiCfg.lightMode;
+    const uint8_t   logTurn        = uiCfg.turnSignal;
     persistentChanged = (uiCfg.lightMode != prevMode) || (uiCfg.lightBrightness != prevBr) ||
                         (uiCfg.lightColor != prevCol) || (uiCfg.lightPattern != prevPat) ||
                         (uiCfg.lightSpeed != prevSpd);
     portEXIT_CRITICAL(&gUiCfgMux);
+    if (logLightChange) {
+      printf("[LIGHT] set_light mode %u -> %u (persist=%d turn=%u)\n",
+             static_cast<unsigned>(prevMode), static_cast<unsigned>(logNewMode),
+             persist ? 1 : 0, static_cast<unsigned>(logTurn));
+    }
     const light_persist::LightCfg liveLight{uiCfg.lightMode, uiCfg.lightBrightness, uiCfg.lightColor,
                                             uiCfg.lightPattern, uiCfg.lightSpeed};
     if (persist) {
@@ -937,14 +942,16 @@ void netOtaApplyModeLight(uint8_t driveMode) {
   modeLightApplied = driveMode;
   if (modeLightBind[driveMode] > 5) return;
   portENTER_CRITICAL(&gUiCfgMux);
-  if (uiCfg.lightMode != modeLightBind[driveMode]) {
-    printf("[LIGHT] mode-bind apply: driveMode=%u mode %u -> %u\n",
-           static_cast<unsigned>(driveMode), static_cast<unsigned>(uiCfg.lightMode),
-           static_cast<unsigned>(modeLightBind[driveMode]));
-  }
+  const uint8_t logPrevMode = uiCfg.lightMode;
+  const uint8_t logBindMode = modeLightBind[driveMode];
   uiCfg.lightMode = modeLightBind[driveMode];
   light_persist::lightOnSession(lightPersistState);
   portEXIT_CRITICAL(&gUiCfgMux);
+  if (logPrevMode != logBindMode) {
+    printf("[LIGHT] mode-bind apply: driveMode=%u mode %u -> %u\n",
+           static_cast<unsigned>(driveMode), static_cast<unsigned>(logPrevMode),
+           static_cast<unsigned>(logBindMode));
+  }
 }
 
 /** Core 1 灯效任务每帧调用：驾驶模式变了就套用该模式的绑定灯效 */

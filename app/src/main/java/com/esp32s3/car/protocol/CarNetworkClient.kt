@@ -1,6 +1,7 @@
 package com.esp32s3.car.protocol
 
 import android.content.Context
+import android.util.Log
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -615,6 +616,10 @@ class CarNetworkClient(private val context: Context) {
             put("speed", speed.coerceIn(1, 10))
             if (persist != null) put("persist", persist)
         }
+        // B-003 诊断：手机侧也能看到发了什么（adb logcat -s CarNet）
+        Log.i("CarNet", "sendLight mode=${mode.coerceIn(0, 7)} turn=${turn.coerceIn(0, 3)} " +
+            "bright=$bright persist=${persist ?: "default"} color=$colorHex " +
+            "pattern=$pattern speed=$speed")
         ws?.send(json.toString())
     }
 
