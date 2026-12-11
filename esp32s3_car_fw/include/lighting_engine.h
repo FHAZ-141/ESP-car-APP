@@ -9,6 +9,21 @@ struct LightRgb {
   uint8_t b;
 };
 
+// ---- v2.3.2-rc7: 每灯效可调三色（App「灯光」页按灯效配色） ----
+// 语义：bg = 底色/暗场，primary = 主色，secondary = 辅色/高光。
+// 未自定义的灯效仍走各渲染函数里的出厂常量，默认观感与 rc6 逐像素一致。
+struct LightModePalette {
+  uint32_t bg        = 0x000000u;
+  uint32_t primary   = 0x00D4FFu;
+  uint32_t secondary = 0x000000u;
+};
+
+LightModePalette lightingGetModePalette(uint8_t mode);
+void lightingSetModePalette(uint8_t mode, uint32_t bg, uint32_t primary, uint32_t secondary);
+bool lightingModePaletteCustomized(uint8_t mode);
+void lightingResetModePalette(uint8_t mode);
+void lightingResetModePalettes();
+
 struct LightMatrixOverlay {
   bool     enabled = false;
   uint32_t color   = 0xFFD600u;

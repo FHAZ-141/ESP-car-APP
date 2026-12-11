@@ -39,6 +39,16 @@ WebSocketsServer ws(WS_TEL_PORT);
 WebServer        http(HTTP_OTA_PORT);
 Preferences      nvs;
 
+// v2.3.2-rc7：每灯效三色的落盘格式（8 灯效 × bg/primary/secondary + 自定义标记）
+#pragma pack(push, 1)
+struct ModePalBlob {
+  uint32_t bg[8];
+  uint32_t primary[8];
+  uint32_t secondary[8];
+  uint8_t  custom[8];
+};
+#pragma pack(pop)
+
 String activeApPass  = DEFAULT_AP_PASS;
 String activePairPin = DEFAULT_PAIR_PIN;
 
@@ -184,6 +194,17 @@ void loadUiCfgFromNvs() {
   }
   savedTorqueBiasFrontPct = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("tq_front", 50)), 0, 100));
   modeLightBindFromCsv(nvs.getString("md_light", ""));
+  // v2.3.2-rc7：只在用户改过颜色的灯效上恢复自定义色，未改过的保持出厂常量
+  {
+    ModePalBlob pal{};
+    if (nvs.getBytes("lm_col", &pal, sizeof(pal)) == sizeof(pal)) {
+      for (uint8_t m = 0; m < 8; m++) {
+        if (pal.custom[m]) {
+          lightingSetModePalette(m, pal.bg[m], pal.primary[m], pal.secondary[m]);
+        }
+      }
+    }
+  }
   nvs.end();
 
   portENTER_CRITICAL(&gUiCfgMux);
@@ -229,6 +250,18 @@ void saveUiCfgToNvs() {
   }
   nvs.putUChar("tq_front", savedTorqueBiasFrontPct);
   nvs.putString("md_light", modeLightBindToCsv());
+  // v2.3.2-rc7：落盘每灯效三色
+  {
+    ModePalBlob pal{};
+    for (uint8_t m = 0; m < 8; m++) {
+      const LightModePalette p = lightingGetModePalette(m);
+      pal.bg[m]        = p.bg;
+      pal.primary[m]   = p.primary;
+      pal.secondary[m] = p.secondary;
+      pal.custom[m]    = lightingModePaletteCustomized(m) ? 1 : 0;
+    }
+    nvs.putBytes("lm_col", &pal, sizeof(pal));
+  }
   nvs.end();
 }
 
@@ -270,6 +303,23 @@ void populateCfgJson(JsonObject cfgObj) {
   cfgObj["torqueBias"]   = savedTorqueBiasFrontPct;
   cfgObj["matrixEn"]     = snap.matrix.enabled;
   cfgObj["matrixColor"]  = matHex;
+  // v2.3.2-rc7：每灯效三色（App「灯光」页首次连上即可显示出厂色）
+  {
+    JsonArray pals = cfgObj["lightPalettes"].to<JsonArray>();
+    for (uint8_t m = 0; m < 8; m++) {
+      const LightModePalette p = lightingGetModePalette(m);
+      JsonObject o = pals.add<JsonObject>();
+      char bgHex[8], priHex[8], secHex[8];
+      snprintf(bgHex,  sizeof(bgHex),  "#%06lX", static_cast<unsigned long>(p.bg & 0xFFFFFFu));
+      snprintf(priHex, sizeof(priHex), "#%06lX", static_cast<unsigned long>(p.primary & 0xFFFFFFu));
+      snprintf(secHex, sizeof(secHex), "#%06lX", static_cast<unsigned long>(p.secondary & 0xFFFFFFu));
+      o["mode"]      = m;
+      o["bg"]        = bgHex;
+      o["primary"]   = priHex;
+      o["secondary"] = secHex;
+      o["custom"]    = lightingModePaletteCustomized(m);
+    }
+  }
   JsonArray rows = cfgObj["matrixRows"].to<JsonArray>();
   for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
     rows.add(snap.matrix.rows[r]);
@@ -519,6 +569,41 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
       light_persist::lightOnSession(lightPersistState);
     }
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_light\"}");
+  } else if (strcmp(cmd, "set_light_pal") == 0) {
+    // v2.3.2-rc7：单个灯效的三色配色。
+    //   {"cmd":"set_light_pal","mode":1,"bg":"#00182C","primary":"#00D0E2","secondary":"#EC00B2"}
+    //   {"cmd":"set_light_pal","mode":1,"reset":true}   只恢复该灯效
+    //   {"cmd":"set_light_pal","reset":true}            全部恢复
+    // 缺省 persist = true；persist:false 只改 RAM（预览用，不落盘）。
+    const bool persist = light_persist::lightPersistRequested(
+        doc["persist"].is<bool>(), doc["persist"] | true);
+    const bool reset = doc["reset"] | false;
+    if (reset) {
+      if (doc["mode"].is<int>()) {
+        lightingResetModePalette(static_cast<uint8_t>(constrain(doc["mode"].as<int>(), 0, 7)));
+      } else {
+        lightingResetModePalettes();
+      }
+    } else if (doc["mode"].is<int>()) {
+      const uint8_t m = static_cast<uint8_t>(constrain(doc["mode"].as<int>(), 0, 7));
+      LightModePalette p = lightingGetModePalette(m);
+      auto readHex = [&](const char* key, uint32_t& out) {
+        if (!doc[key].is<const char*>()) return;
+        const char* hex = doc[key].as<const char*>();
+        if (!hex) return;
+        if (hex[0] == '#') hex++;
+        out = static_cast<uint32_t>(strtoul(hex, nullptr, 16)) & 0xFFFFFFu;
+      };
+      readHex("bg", p.bg);
+      readHex("primary", p.primary);
+      readHex("secondary", p.secondary);
+      lightingSetModePalette(m, p.bg, p.primary, p.secondary);
+    } else {
+      ws.sendTXT(num, "{\"type\":\"error\",\"cmd\":\"set_light_pal\",\"msg\":\"need mode or reset\"}");
+      return;
+    }
+    if (persist) markUiCfgDirty();
+    ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_light_pal\"}");
   } else if (strcmp(cmd, "set_mode_light") == 0) {
     // v2.3.1：App 下发「驾驶模式 → 预设灯效」绑定（binds[driveMode]，-1 = 不绑定）。
     // 车端存 car_ui/md_light，切模式时由 Core1 自动套用；App 侧另有 SharedPreferences 副本。

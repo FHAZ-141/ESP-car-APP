@@ -364,6 +364,13 @@ check('onSongSave' in drawer_kt and '车端歌单' in drawer_kt,
 check('songStoreSave' in net_cpp and 'songStorePlay' in net_cpp,
       'net_ota wires the song store API')
 
+# v2.3.2-rc7：每灯效三色（App 面板 <-> 固件 set_light_pal <-> NVS）
+check('"set_light_pal"' in net_cpp, 'firmware handles set_light_pal')
+check('lightingSetModePalette' in net_cpp and 'lm_col' in net_cpp,
+      'firmware persists per-mode palette (lm_col blob)')
+check('fun sendLightPalette(' in net_kt, 'app exposes sendLightPalette')
+check('onModePalette' in drawer_kt, 'drawer renders the per-effect palette panel')
+
 # v2.3.2：三个音数上限各管一段，且解析侧不静默截断
 parser_kt = read(os.path.join(APP_MAIN, r'java\com\esp32s3\car\audio\BuzzerTextParser.kt'))
 check('const val MAX_SONG_NOTES = 5000' in parser_kt,

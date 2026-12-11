@@ -149,6 +149,8 @@ data class CarRuntimeConfig(
     val matrixRows: List<String> = MatrixPresets.EMPTY,
     /** v2.3.1：驾驶模式 → 预设灯效绑定（下标 = drive mode，-1 = 未绑定） */
     val modeLight: List<Int> = List(8) { -1 },
+    /** v2.3.2-rc7：每灯效三色（mode -> [bg, primary, secondary]），来自车端 lightPalettes */
+    val lightPalettes: Map<Int, List<String>> = emptyMap(),
     val syncSeq: Int = 0
 )
 
@@ -569,6 +571,26 @@ class CarNetworkClient(private val context: Context) {
         } else {
             prev.modeLight
         }
+        val palArr = cfgObj.optJSONArray("lightPalettes")
+        val palMap: Map<Int, List<String>> = if (palArr != null && palArr.length() > 0) {
+            buildMap {
+                for (i in 0 until palArr.length()) {
+                    val o = palArr.optJSONObject(i) ?: continue
+                    val m = o.optInt("mode", -1)
+                    if (m !in 0..7) continue
+                    put(
+                        m,
+                        listOf(
+                            o.optString("bg", "#000000").ifBlank { "#000000" },
+                            o.optString("primary", "#00D4FF").ifBlank { "#00D4FF" },
+                            o.optString("secondary", "#000000").ifBlank { "#000000" }
+                        )
+                    )
+                }
+            }
+        } else {
+            prev.lightPalettes
+        }
         _carConfig.value = CarRuntimeConfig(
             lightMode = cfgObj.optInt("lightMode", prev.lightMode).coerceIn(0, 7),
             lightBright = cfgObj.optInt("lightBright", prev.lightBright).coerceIn(0, 255),
@@ -581,6 +603,7 @@ class CarNetworkClient(private val context: Context) {
             matrixColorHex = cfgObj.optString("matrixColor", prev.matrixColorHex).ifBlank { prev.matrixColorHex },
             matrixRows = rows,
             modeLight = modeLight,
+            lightPalettes = palMap,
             syncSeq = ++cfgSyncCounter
         )
     }
@@ -625,6 +648,35 @@ class CarNetworkClient(private val context: Context) {
         Log.i("CarNet", "sendLight mode=${mode ?: "keep"} turn=${turn.coerceIn(0, 3)} " +
             "bright=$bright persist=${persist ?: "default"} color=$colorHex " +
             "pattern=$pattern speed=$speed")
+        ws?.send(json.toString())
+    }
+
+    /**
+     * v2.3.2-rc7：单个灯效的三色配色。
+     * [reset] = true 时只恢复该灯效（[mode] 为 null 则恢复全部）。
+     * 传 null 的通道表示「这一路不改」。
+     */
+    fun sendLightPalette(
+        mode: Int?,
+        bg: String? = null,
+        primary: String? = null,
+        secondary: String? = null,
+        reset: Boolean = false,
+        persist: Boolean = true
+    ) {
+        val json = JSONObject().apply {
+            put("cmd", "set_light_pal")
+            if (mode != null) put("mode", mode.coerceIn(0, 7))
+            if (reset) {
+                put("reset", true)
+            } else {
+                bg?.let { put("bg", it) }
+                primary?.let { put("primary", it) }
+                secondary?.let { put("secondary", it) }
+            }
+            put("persist", persist)
+        }
+        Log.i("CarNet", "sendLightPalette mode=${mode ?: "all"} reset=$reset bg=$bg pri=$primary sec=$secondary")
         ws?.send(json.toString())
     }
 
