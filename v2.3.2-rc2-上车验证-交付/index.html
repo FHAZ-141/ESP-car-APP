@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-S3 小车 2.3.2-rc2 上车验证包</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.65 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 30px 0 10px; padding-bottom: 6px; border-bottom: 1px solid #8884; }
+  .sub { color: #777; font-size: 13px; margin-bottom: 22px; }
+  ul.files { list-style: none; padding: 0; margin: 0; }
+  ul.files li { padding: 9px 0; border-bottom: 1px dashed #8883; }
+  ul.files a { font-weight: 600; text-decoration: none; }
+  ul.files a:hover { text-decoration: underline; }
+  .meta { color: #777; font-size: 12.5px; }
+  code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  pre { background: #8881; padding: 12px 14px; border-radius: 8px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 4px; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid #8883; vertical-align: top; }
+  th { font-weight: 600; background: #8881; }
+  .warn { background: #ffb02022; border-left: 3px solid #ffb020; padding: 10px 14px; border-radius: 6px; margin: 14px 0; }
+  .ok { background: #22bb5522; border-left: 3px solid #22bb55; padding: 10px 14px; border-radius: 6px; margin: 14px 0; }
+</style>
+</head>
+<body>
+
+<h1>ESP32-S3 小车 2.3.2-rc2 上车验证包</h1>
+<div class="sub">
+  生成于 2026-12-10 · 固件 <code>2.3.2-rc2</code>（FW_VERSION_CODE 232）· App <code>2.3.2-rc2</code>（versionCode 232）·<br>
+  对应提交 <code>8202831</code>（分支 <code>ci/prerelease-channel</code>）· 固件环境 <code>esp32s3_car_rollback</code>
+</div>
+
+<h2>文件</h2>
+<ul class="files">
+  <li>
+    <a href="esp32s3-car-app-2.3.2-rc2-debug.apk" download>esp32s3-car-app-2.3.2-rc2-debug.apk</a>
+    <div class="meta">9,994,415 字节 · sha256 前 16 位 <code>58c4cd2e680cb49a</code> · 直接安装到平板/手机（签名与之前 debug 包一致，可直接覆盖安装）</div>
+  </li>
+  <li>
+    <a href="firmware.bin" download>firmware.bin</a>
+    <div class="meta">1,279,104 字节 · sha256 <code>47adb4e6bdf4595b</code> · <b>App 内 OTA 用这个</b>（应用分区，烧到 0x20000）</div>
+  </li>
+  <li>
+    <a href="firmware.factory.bin" download>firmware.factory.bin</a>
+    <div class="meta">1,410,176 字节 · sha256 <code>166f00747360d3d5</code> · <b>USB 整片烧录用这个</b>（含 bootloader+分区表，烧到 0x0）</div>
+  </li>
+  <li>
+    <a href="bootloader.bin" download>bootloader.bin</a>
+    <div class="meta">22,080 字节 · 0x0（仅在不用 factory.bin、手工分段烧写时需要）</div>
+  </li>
+  <li>
+    <a href="partitions.bin" download>partitions.bin</a>
+    <div class="meta">3,072 字节 · 0x8000</div>
+  </li>
+  <li>
+    <a href="标定指南.md" download>标定指南.md</a>
+    <div class="meta">7,455 字节 · 上车五步验证、症状→常量对照表</div>
+  </li>
+</ul>
+
+<h2>烧写</h2>
+
+<p><b>方式 A · App 内 OTA（只换固件，最省事）</b></p>
+<p>把 <code>firmware.bin</code> 传到平板，打开 App 的 OTA 入口选本地文件，选这个 bin 上传即可。
+小车当前固件是 2.3.1(231)，升到 232 会被接受。</p>
+
+<p><b>方式 B · USB 整片烧写（换固件 + 必要时救砖）</b></p>
+<pre>esptool.py --chip esp32s3 -p COMx -b 460800 \
+  write_flash 0x0 firmware.factory.bin</pre>
+
+<p>手工分段烧写（不用 factory.bin 时）：</p>
+<pre>esptool.py --chip esp32s3 -p COMx -b 460800 \
+  write_flash 0x0 bootloader.bin \
+              0x8000 partitions.bin \
+              0x20000 firmware.bin</pre>
+
+<div class="warn">
+  <b>顺序别搞反</b>：先烧固件，再装 APK。新 APK 会做版本闸门检查，
+  但 <code>FW_MIN_CODE</code> 这次<b>刻意留在 231</b>（不是 232），
+  所以旧 2.3.1 固件也能跑新 App——万一固件没烧成功，App 不会直接把你锁在外面。
+</div>
+
+<h2>这版改了什么</h2>
+<table>
+  <tr><th>项</th><th>内容</th></tr>
+  <tr><td>① 硬锁存恢复</td><td>清 <code>encHardLatch_</code> 的代码原来在永远走不到的 else-if 里，卡死后只能锁车。现在移到 COAST 分支：<b>松杆回中即恢复</b>。</td></tr>
+  <tr><td>② 预算耗尽真停</td><td>原代码预算耗尽后仍每 ~1.15 s 补打一次 550 ms 满程脉冲（驱动级持续发热）。现在 5.8 s 后彻底静默。</td></tr>
+  <tr><td>③ kick 参数</td><td><code>MOTOR_STICTION_MEAS_THRESH</code> 8→2、<code>KICK_PWM</code> 95→75、<code>KICK_MS</code> 45→25、<code>ENCODER_RETRY_MAX</code> 3→2。</td></tr>
+  <tr><td>④ 转向不整形</td><td>只有油门走 <code>shapeStick</code>，转向恢复线性。</td></tr>
+  <tr><td>⑤ 解锁进度灯</td><td>底灯随进度渐变，满格保持 0.8 s 再撤；故障解锁用琥珀色。</td></tr>
+  <tr><td>⑥ App 解锁心跳</td><td>长按达成后 200 ms 心跳续发；修掉「完成态 job 置 null 导致 -1 发不出去」和「完成态百分比残留使下次一按就跳过 1.5 s」。</td></tr>
+</table>
+
+<h2>上车五步（详细见标定指南）</h2>
+<table>
+  <tr><th>#</th><th>动作</th><th>期望</th></tr>
+  <tr><td>1</td><td>平地静止，5~10% 油门</td><td>0.1 s 内起转，<code>wheelRpm</code> 从 0 直接跳 ±7.25</td></tr>
+  <tr><td>2</td><td>2~4% 油门慢爬 5 s</td><td>匀速，不出现「掉到 0 又被顶起来」</td></tr>
+  <tr><td>3</td><td>顶墙 5% 油门 10 s</td><td>前 6 s 最多 3 次短脉冲，<b>第 6 s 后一次都不许再有</b></td></tr>
+  <tr><td>4</td><td>卡死后松杆回中 0.5 s，再推 5%</td><td><b>立刻能动</b>，不需锁车/断电</td></tr>
+  <tr><td>5</td><td>长按解锁</td><td>底灯连续渐变、满格保持 0.8 s、中途松手立刻撤回</td></tr>
+</table>
+
+<div class="ok">
+  主机侧已验证：单测 <b>430 项 / 0 失败</b>、App↔固件契约 <b>21 项全通过</b>、固件编译 SUCCESS（RAM 16.5% / Flash 30.5%）。
+  起转手感、点头、驱动级发热、灯效观感只能上车验，就是上面五步。
+</div>
+
+<div class="warn">
+  <b>第 3 步判据很重要</b>：如果顶墙 6 秒后还能听到/摸到脉冲，说明板子上跑的不是这版固件
+  （旧固件会每 ~2.5 s 补一次）。请回读 App 里的固件版本号确认是 <code>2.3.2-rc2</code>。
+</div>
+
+</body>
+</html>

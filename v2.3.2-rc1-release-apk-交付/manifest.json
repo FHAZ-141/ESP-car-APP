@@ -1,0 +1,21 @@
+{
+  "schema": "ESP32_CAR_OTA_V2",
+  "app": {
+    "versionCode": 127,
+    "versionName": "2.3.2-rc1",
+    "apkUrl": "https://github.com/FHAZ-141/ESP-car-APP/releases/download/v2.3.2-rc1/esp32s3_car_app.apk",
+    "sha256": "befe7a855d86236c6a76431e3b280f6e8235f4e380f1ef76ff4502b0f98d304b",
+    "changelog": "Release v2.3.2-rc1 (App v2.3.2-rc1 + ESP32-S3 FW Code 232)"
+  },
+  "firmware": {
+    "deviceModel": "ESP32S3_4WD_RC",
+    "version": "2.3.2-rc1",
+    "versionCode": 232,
+    "minAllowedVersionCode": 231,
+    "size": 1280896,
+    "binUrl": "https://github.com/FHAZ-141/ESP-car-APP/releases/download/v2.3.2-rc1/esp32s3_car_fw.bin",
+    "sha256": "f33903e17a61e59b9a130572d376a88bcb5670558c6ceef093cab28f888b18cd",
+    "sigHex": "304502207de589f6451c8423564740dde112649dfd53990751dd867136a3809a10513b3d022100d9bd5d9bc82516d39bb4568b2845dbc1fd693720c6077af341986ec1af31331e",
+    "changelog": "Release v2.3.2-rc1 (App v2.3.2-rc1 + ESP32-S3 FW Code 232)"
+  }
+}
