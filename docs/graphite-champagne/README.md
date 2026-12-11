@@ -9,5 +9,7 @@
 - graphite-champagne-demo.html：HTML 演示，功能按钮不完整，不能当作最终 App 规格
 - demo-shots/：演示截图
 - step4-decisions.md：第 4 步补充稿的三项决定
+- step4-app-function-supplement.md：最终 App 功能按钮与提示空间补充稿
+- step5-interaction-research.md：座舱交互反馈调研
 
-本分支只放文档和演示，不改 App 或固件代码。- step4-app-function-supplement.md：最终 App 功能按钮与提示空间补充稿
+本分支只放文档和演示，不改 App 或固件代码。
