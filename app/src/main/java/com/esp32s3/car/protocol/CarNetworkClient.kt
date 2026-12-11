@@ -648,7 +648,8 @@ class CarNetworkClient(private val context: Context) {
     /** v2.2 自定义蜂鸣器音符序列（最多 128 个，f=0 为休止符） */
     fun sendBuzzerSequence(notes: List<Pair<Int, Int>>) {
         val arr = JSONArray()
-        notes.take(128).forEach { (freq, durMs) ->
+        // v2.3.2：一次性 seq 上限提到 512（固件 BUZZER_MAX_SEQ）
+        notes.take(512).forEach { (freq, durMs) ->
             arr.put(JSONObject().put("f", freq.coerceIn(0, 8000)).put("ms", durMs.coerceIn(0, 5000)))
         }
         ws?.send(JSONObject().put("cmd", "buzzer_seq").put("notes", arr).toString())

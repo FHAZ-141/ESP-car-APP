@@ -7,10 +7,10 @@
 // brake/handbrake lighting, MCPWM buzzer and the dome/comet/night-flame redraw.
 // The Android app gates session-theme sending on FW_VERSION_CODE >= 230.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "2.3.2-rc5"
+#define FW_VERSION_STR "2.3.2-rc6"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 235U
+#define FW_VERSION_CODE 236U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
@@ -69,7 +69,7 @@ constexpr uint16_t LED_TOTAL_COUNT  = 120;    // 0..15 front DRL, 16..47 undergl
 constexpr uint16_t LED_MAX_MA       = 1500;   // FastLED software power limit (paired with 1.85A FU2 PPTC)
 constexpr uint8_t  MATRIX_ROWS      = 4;
 constexpr uint8_t  MATRIX_COLS      = 18;
-constexpr uint8_t  BUZZER_MAX_SEQ   = 128;    // v2.2 custom buzzer_seq note capacity
+constexpr uint16_t BUZZER_MAX_SEQ   = 512;    // v2.3.2 一次性 seq 容量（原 128：长曲会被静默截断）
 // v2.3.1 buzzer_stream: ring buffer for streamed songs (docs/蜂鸣器-歌曲导入方案-v2.md §4.2)
 constexpr uint16_t BUZZER_STREAM_CAP    = 256; // ring capacity in notes (256 x 4 B = 1 KB)
 constexpr uint16_t BUZZER_STREAM_LOW    = 96;  // credit refill threshold (~300 ms of audio)

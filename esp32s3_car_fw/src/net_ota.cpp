@@ -492,6 +492,12 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     }
     uiCfg.lightPattern = static_cast<uint8_t>(constrain(static_cast<int>(doc["pattern"] | uiCfg.lightPattern), 0, 3));
     uiCfg.lightSpeed = static_cast<uint8_t>(constrain(static_cast<int>(doc["speed"] | uiCfg.lightSpeed), 1, 10));
+    // v2.3.2-rc6 诊断：任何把 lightMode 改掉的来源都要能在串口上看出来（B-003）
+    if (uiCfg.lightMode != prevMode) {
+      printf("[LIGHT] set_light mode %u -> %u (persist=%d turn=%u)\n",
+             static_cast<unsigned>(prevMode), static_cast<unsigned>(uiCfg.lightMode),
+             persist ? 1 : 0, static_cast<unsigned>(uiCfg.turnSignal));
+    }
     persistentChanged = (uiCfg.lightMode != prevMode) || (uiCfg.lightBrightness != prevBr) ||
                         (uiCfg.lightColor != prevCol) || (uiCfg.lightPattern != prevPat) ||
                         (uiCfg.lightSpeed != prevSpd);
@@ -574,7 +580,8 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
       ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"buzzer_seq\",\"code\":6}");
       return;
     }
-    BuzzerNote notes[BUZZER_MAX_SEQ];
+    // v2.3.2: 512 音 = 2 KB，放栈上会逼近 websocket 任务栈上限，改静态缓冲。
+    static BuzzerNote notes[BUZZER_MAX_SEQ];
     size_t cnt = 0;
     if (doc["notes"].is<JsonArray>()) {
       JsonArray arr = doc["notes"].as<JsonArray>();
@@ -930,6 +937,11 @@ void netOtaApplyModeLight(uint8_t driveMode) {
   modeLightApplied = driveMode;
   if (modeLightBind[driveMode] > 5) return;
   portENTER_CRITICAL(&gUiCfgMux);
+  if (uiCfg.lightMode != modeLightBind[driveMode]) {
+    printf("[LIGHT] mode-bind apply: driveMode=%u mode %u -> %u\n",
+           static_cast<unsigned>(driveMode), static_cast<unsigned>(uiCfg.lightMode),
+           static_cast<unsigned>(modeLightBind[driveMode]));
+  }
   uiCfg.lightMode = modeLightBind[driveMode];
   light_persist::lightOnSession(lightPersistState);
   portEXIT_CRITICAL(&gUiCfgMux);

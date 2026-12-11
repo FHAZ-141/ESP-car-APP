@@ -15,8 +15,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // 兜底值与固件 FW_VERSION_CODE/STR 对齐（CI 会用 APP_VERSION_CODE/APP_VERSION_NAME 覆盖）。
-        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 233
-        versionName = System.getenv("APP_VERSION_NAME") ?: "2.3.2-rc3"
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 236
+        versionName = System.getenv("APP_VERSION_NAME") ?: "2.3.2-rc6"
     }
 
     signingConfigs {
