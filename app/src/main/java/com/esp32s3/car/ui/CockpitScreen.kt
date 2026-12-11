@@ -592,14 +592,16 @@ private fun TopHudBar(
         estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger
         telemetry.safetyState == SafetyState.ARMED -> palette.ok
         telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn
-        else -> palette.accent
+        // T-003：锁车态用钢蓝 #6E8BA8（面板上对比度 4.7:1，冷色，不与故障红/警告琥珀混淆），
+        // 不再借用 accent —— 旧版这里解析成亮黄，看起来像「警告」而不是「已上锁」。
+        else -> palette.lockedState
     }
     val safetyBg = when {
         !telFresh -> palette.warn.copy(alpha = 0.16f)
         estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger.copy(alpha = 0.22f)
         telemetry.safetyState == SafetyState.ARMED -> palette.ok.copy(alpha = 0.16f)
         telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn.copy(alpha = 0.18f)
-        else -> palette.accent.copy(alpha = 0.16f)
+        else -> palette.lockedState.copy(alpha = 0.16f)
     }
 
     val connText = when {

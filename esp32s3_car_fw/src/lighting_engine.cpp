@@ -391,18 +391,18 @@ void renderStarTrail(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, fl
     // 分区基色：前青、底盘过渡、后品红（不再按位置旋转 Hue）
     LightRgb base;
     if (p < 16) {
-      base = PAL_DRIFT.mid;
+      base = pal.mid;            // B-006：[P] 原来写死 PAL_DRIFT，palette 面板改了也不生效
     } else if (p < 32 || p >= 104) {
-      base = mixf(PAL_DRIFT.mid, PAL_DRIFT.hot, 0.35f);
+      base = mixf(pal.mid, pal.hot, 0.35f);
     } else {
-      base = mixf(PAL_DRIFT.mid, PAL_DRIFT.hot, 0.58f);
+      base = mixf(pal.mid, pal.hot, 0.58f);
     }
 
     if (parked) {
       // 停车：不追逐，只留极暗的静止微星点 + 深色底
       const float tw = 0.5f + 0.5f * sinf(TWO_PI_F * gClk.starFlow + p * 0.37f);
       const bool star = ((p % 37u) == 5u) || ((p % 53u) == 11u);
-      leds[loopLed(p)] = star ? mul1(base, 0.045f + 0.05f * tw) : mul1(PAL_DRIFT.deep, 0.60f);
+      leds[loopLed(p)] = star ? mul1(base, 0.045f + 0.05f * tw) : mul1(pal.deep, 0.60f);
       continue;
     }
 

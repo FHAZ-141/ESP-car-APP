@@ -1303,6 +1303,17 @@ int main() {
     int reddish = 0;
     for (uint16_t i = 0; i < LED_TOTAL_COUNT; i++) if (again[i].r > again[i].b) reddish++;
     CHECK(reddish > LED_TOTAL_COUNT / 2);
+    // B-006 回归：mode 1 星轨流光曾经「算出了 palette 却从不使用」（全用 PAL_DRIFT 常量），
+    // 于是调色面板对 1 号灯效完全无效。改成 pal.* 后，改纯红应让追逐亮点大面积转红。
+    lightingSetModePalette(1, 0x000000u, 0xFF0000u, 0xFF0000u);
+    for (int i = 0; i < 4; i++) tel.wheelRpm[i] = 300.0f;
+    lightingResetClock();
+    (void)lightingComputeFrame(again, tel, 0.02f, 1, 200, 0);
+    int starRed = 0;
+    for (uint16_t i = 0; i < LED_TOTAL_COUNT; i++) if (again[i].r > again[i].b) starRed++;
+    CHECK(starRed > LED_TOTAL_COUNT / 2);
+    for (int i = 0; i < 4; i++) tel.wheelRpm[i] = 0.0f;
+
     lightingResetModePalettes();
     CHECK(!lightingModePaletteCustomized(6));
   }
