@@ -917,6 +917,16 @@ void hwRunUsbBenchSelfTest(char cmd) {
   } else if (cmd == 'b') {
     Serial.println(F("[BENCH] Playing Haruhikage motif..."));
     hwBuzzerPlayHaruhikage();
+  } else if (cmd == 'k') {
+    // 音色阶梯：单音纯度 / 四连音边界 / 低音区 / 高音区，全部走与 App 相同的 buzzer_seq 通路
+    Serial.println(F("[BENCH] Tone ladder: 440x1500 | 4-note run | 196x1500 | high 4-note run"));
+    static const BuzzerNote kToneLadder[] = {
+      {440, 1500}, {0, 250},                                  // ① 单音 440Hz
+      {440, 150}, {523, 150}, {587, 150}, {659, 150}, {0, 400}, // ② 中音区四连音
+      {196, 1500}, {0, 250},                                  // ③ 低音 196Hz
+      {880, 150}, {784, 150}, {659, 150}, {523, 150}          // ④ 高音区四连音
+    };
+    hwBuzzerPlaySequence(kToneLadder, sizeof(kToneLadder) / sizeof(kToneLadder[0]));
   } else if (cmd == 'w') {
     Serial.println(F("[BENCH] Double-beep warning..."));
     hwBuzzerWarnPulse();

@@ -168,6 +168,12 @@ object MidiParser {
         val timing = ArrayList<List<TimedNote>>()
 
         for (td in tracks) {
+            // 位置对齐：notesByTrack/timing 必须以原始轨号为下标（空轨填占位）。
+            // 否则遇到 tempo 轨在前的标准 format-1 文件，选轨会整体错位一格。
+            while (notesByTrack.size <= td.index) {
+                notesByTrack.add(emptyList())
+                timing.add(emptyList())
+            }
             if (td.notes.isEmpty()) continue // 只列有音符的轨
             td.notes.sortWith(
                 compareBy<RawNote> { it.startTick }
@@ -197,8 +203,8 @@ object MidiParser {
                     maxPitch = pitches.maxOrNull() ?: 0
                 )
             )
-            notesByTrack.add(buzzer)
-            timing.add(timed)
+            notesByTrack[td.index] = buzzer
+            timing[td.index] = timed
         }
 
         val song = Song(infos, notesByTrack)

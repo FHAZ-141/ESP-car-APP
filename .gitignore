@@ -14,3 +14,6 @@ esp32s3_car_fw/sdkconfig.esp32s3_car
 esp32s3_car_fw/sdkconfig.esp32s3_car_rollback
 esp32s3_car_fw/sdkconfig.old
 esp32s3_car_fw/.dummy/
+
+# VS Code 工作区设置（本机习惯，不入库）
+.vscode/
