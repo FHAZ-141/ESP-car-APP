@@ -519,52 +519,79 @@ static float gUnlockProgressHoldSec = 0.0f;  // 距离上次更新的时长，�
 static uint8_t gUnlockProgressStartState = 0xFF;
 // 常规 2s：长按过程中 App 每 50..200ms 续一次，掉线 2s 收层足够宽松、不会误收。
 static constexpr float UNLOCK_PROGRESS_HOLD_SEC = 2.0f;
+
+// ---- v2.3.2-rc5 锁车在线态（区分 App 是否还连着）----
+// true  = 保持原冷蓝睡眠呼吸（默认，兼容既有观感与既有断言）
+// false = 极暗暖橙、呼吸放慢一倍；亮度上限仍是 LOCK_AMBIENT_MAX_BRIGHT，不增功耗
+static bool gAppLinked = true;
 // 满格单独用 800ms（v2.3.2 评审修正）：100 之后 App 会持续心跳续 100，真正的空档只剩
 // "发完 100 就崩/被杀"，这时没必要留 2s 白灯照路，800ms 足够确认后收掉。
 static constexpr float UNLOCK_PROGRESS_HOLD_DONE_SEC = 0.8f;
 
 // 公共设置入口在匿名命名空间之外定义（见文件末尾），这里只有内部状态与绘制。
-// 进度层：两条底灯从后(y=15)向前(y=0)逐段点亮，前灯环保持暗蓝底；
-// 100% 时整圈转白，提示「松手即解锁」。
-static void applyUnlockProgressUnderglow(LightRgb leds[LED_TOTAL_COUNT], int pct, bool faultClearing) {
-  // 仅覆盖两条底灯：y=15（车尾）先亮，向 y=0（车头）推进；不动前灯环与尾灯。
-  // faultClearing：车本来就在 FAULT_LATCHED 里做长按解锁，用琥珀色区分，
-  // 不要跟"正常从 LOCKED 解锁"的蓝条长得一样，否则用户分不清自己在解哪种锁。
-  const LightRgb onColor  = faultClearing ? rgbOf(255, 150, 0) : rgbOf(0, 160, 255);
-  const LightRgb offColor = faultClearing ? rgbOf(26, 15, 0) : rgbOf(0, 12, 26);
+//
+// v2.3.2-rc4 全车联动：进度不再只画两条底灯，而是「前 DRL 16 颗 + 地灯两条 + 尾灯底行」
+// 三段一起走，用户一眼能看到整车在响应长按。
+// 视觉节奏：车尾先亮（y=15）→ 向车头推进 → 前脸从左到右收满；100% 时整圈冷白提示松手。
+// 只覆盖像素，亮度上限由外层各自 clamp（见 UNLOCK_PROGRESS_BRIGHT_CAP）。
+// 尾灯 4×18 里当进度条的那一行：装车后如果看到进度条在上沿，把它改成 0 即可。
+static constexpr uint8_t UNLOCK_REAR_BAR_ROW = 3;
+// 进度层单独给一个更亮的亮度上限：锁车态常亮用 45 是为了安静省电，
+// 但长按解锁是几秒钟的交互反馈，45 在日光下几乎看不见（v2.3.2-rc4 真机反馈）。
+static constexpr uint8_t UNLOCK_PROGRESS_BRIGHT_CAP = 96;
+
+static void paintUnlockProgress(LightRgb leds[LED_TOTAL_COUNT], int pct,
+                                const LightRgb& tip, const LightRgb& trail,
+                                bool includeFront, bool includeRear) {
+  int seg = (pct * 16) / 100;             // 0..16 段（前 DRL 与地灯各 16 颗）
+  if (pct > 0 && seg == 0) seg = 1;
+
+  if (includeFront) {
+    for (uint8_t x = 0; x < 16; x++) {
+      leds[idxFront(x)] = (static_cast<int>(x) < seg) ? tip : trail;
+    }
+  }
+  // 地灯：从车尾(y=15)向车头(y=0)填充，保持 v2.3.1 的方向感
   for (uint8_t y = 0; y < 16; y++) {
-    const int lit = (pct * 16) / 100;      // 0..16 段
-    const int fromTail = 15 - static_cast<int>(y);
-    const LightRgb c = (fromTail < lit) ? onColor : offColor;
-    leds[idxUnderL(y)] = c;
-    leds[idxUnderR(y)] = c;
+    const int order = 15 - static_cast<int>(y);
+    const LightRgb col = (order < seg) ? tip : trail;
+    leds[idxUnderL(y)] = col;
+    leds[idxUnderR(y)] = col;
+  }
+  if (includeRear) {
+    const int lit = (pct * 18) / 100;
+    for (uint8_t c = 0; c < 18; c++) {
+      for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+        leds[rearXY(c, r)] = (r == UNLOCK_REAR_BAR_ROW)
+            ? ((static_cast<int>(c) < lit) ? tip : trail)
+            : mul1(trail, 0.35f);   // 其余三行压暗，别把后车晃成白墙
+      }
+    }
   }
 }
 
 static void applyUnlockProgress(LightRgb leds[LED_TOTAL_COUNT], int pct) {
-  const LightRgb dimBlue = rgbOf(0, 18, 40);
   for (int i = 0; i < LED_TOTAL_COUNT; i++) leds[i] = rgbOf(0, 0, 0);
-  for (uint8_t x = 0; x < 16; x++) leds[idxFront(x)] = dimBlue;
 
   if (pct >= 100) {
-    // 100% = 「可以松手了」：整圈冷白但只给 60% 通道值（外层再压 45 亮度上限），
+    // 100% = 「可以松手了」：整圈冷白但只给 60% 通道值（外层再压亮度上限），
     // 不做 120 灯满白常亮（1500mA 限流下会明显压降、锁车态也不该这么费电）。
     const LightRgb done = rgbOf(150, 150, 150);
     for (int i = 0; i < LED_TOTAL_COUNT; i++) leds[i] = done;
     return;
   }
-  // 0..100 → 0..16 段；从车尾往前长
-  int seg = (pct * 16) / 100;
-  if (pct > 0 && seg == 0) seg = 1;
   const float u = static_cast<float>(pct) / 100.0f;
-  const LightRgb tip = rgbOf(0, static_cast<int>(120 + 135 * u), static_cast<int>(255 - 60 * u));
-  const LightRgb trail = rgbOf(0, 40, 90);
-  for (uint8_t y = 0; y < 16; y++) {
-    const int order = 15 - y;  // 0 = 车尾
-    const LightRgb col = (order < seg) ? tip : trail;
-    leds[idxUnderL(y)] = col;
-    leds[idxUnderR(y)] = col;
-  }
+  const LightRgb tip   = rgbOf(0, static_cast<int>(120 + 135 * u), static_cast<int>(255 - 60 * u));
+  const LightRgb trail = rgbOf(0, 34, 76);
+  paintUnlockProgress(leds, pct, tip, trail, true, true);
+}
+
+// FAULT_LATCHED 下长按解锁（清故障）：前灯环的 2Hz 红闪是整车唯一故障指示，必须留着，
+// 所以进度只画地灯 + 尾灯底行，并用琥珀色跟正常解锁的蓝条区分。
+static void applyUnlockProgressOnFault(LightRgb leds[LED_TOTAL_COUNT], int pct) {
+  const LightRgb tip   = rgbOf(255, 150, 0);
+  const LightRgb trail = rgbOf(26, 15, 0);
+  paintUnlockProgress(leds, pct, tip, trail, false, true);
 }
 
 // ---- Mode 5: Cyber Pulse ----
@@ -779,17 +806,21 @@ void applyFaultStrobe(LightRgb leds[LED_TOTAL_COUNT], float dt) {
 // "asleep" - quiet, clearly non-alerting, and drawing very little current - while the
 // 2 Hz full-red L7 fault flash stays unmistakable.
 constexpr float   LOCK_AMBIENT_BREATH_HZ  = 0.25f; // 4 s per breath (slow, never a blink)
+constexpr float   LOCK_AMBIENT_OFFLINE_HZ = 0.125f; // v2.3.2-rc5 断连：8 s per breath
 constexpr uint8_t LOCK_AMBIENT_MAX_BRIGHT = 45;    // hard ceiling on the returned brightness
 constexpr float   LOCK_AMBIENT_FLOOR      = 0.035f; // near-black at the bottom of the breath
 constexpr float   LOCK_AMBIENT_SWING      = 0.300f; // gentle peak gain on top of the floor
 
 void applyLockedAmbient(LightRgb leds[LED_TOTAL_COUNT], float dt) {
-  gClk.breath = advancePhase(gClk.breath, dt, LOCK_AMBIENT_BREATH_HZ);
+  // v2.3.2-rc5: 同一套亮度曲线换色——冷蓝 = App 还连着，暖橙 = App 已断开。
+  // 两套配色的峰值都压在 LOCK_AMBIENT_MAX_BRIGHT 以下，功耗与该亮度观感保持一致。
+  const float hz = gAppLinked ? LOCK_AMBIENT_BREATH_HZ : LOCK_AMBIENT_OFFLINE_HZ;
+  gClk.breath = advancePhase(gClk.breath, dt, hz);
   const float breath = 0.5f - 0.5f * cosf(gClk.breath * TWO_PI_F); // 0..1 sinusoid
   const float amp    = LOCK_AMBIENT_FLOOR + LOCK_AMBIENT_SWING * breath;
 
-  const LightRgb deep = rgbOf(0, 10, 34);   // sleep blue, barely lit
-  const LightRgb tip  = rgbOf(0, 105, 230); // the only slightly brighter peak
+  const LightRgb deep = gAppLinked ? rgbOf(0, 10, 34)   : rgbOf(12, 7, 2);    // sleep blue / ember
+  const LightRgb tip  = gAppLinked ? rgbOf(0, 105, 230) : rgbOf(110, 58, 10); // peak tint
 
   // Front signature bar: brightest in the middle, fading towards both ends.
   for (uint8_t x = 0; x < 16; x++) {
@@ -829,6 +860,10 @@ void lightingSetUnlockProgress(int pct) {
 }
 
 int lightingGetUnlockProgress() { return gUnlockProgress; }
+
+// ---- v2.3.2-rc5 锁车在线态：主循环每帧写入「App 是否还连着」----
+void lightingSetAppLinked(bool linked) { gAppLinked = linked; }
+bool lightingGetAppLinked() { return gAppLinked; }
 
 void lightingResetClock() {
   gClk = LightingClockState{};
@@ -875,7 +910,7 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
     } else if (tel.safetyState == STATE_LOCKED) {
       applyUnlockProgress(outLeds, gUnlockProgress);
       const uint8_t cap = mapPerceptualBrightness(brightness);
-      return (cap > LOCK_AMBIENT_MAX_BRIGHT) ? LOCK_AMBIENT_MAX_BRIGHT : cap;
+      return (cap > UNLOCK_PROGRESS_BRIGHT_CAP) ? UNLOCK_PROGRESS_BRIGHT_CAP : cap;
     }
   }
 
@@ -883,10 +918,9 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
   if (tel.safetyState == STATE_FAULT_LATCHED) {
     applyFaultStrobe(outLeds, dt);
     if (gUnlockProgress >= 0) {
-      const bool faultClearing = (gUnlockProgressStartState == STATE_FAULT_LATCHED);
-      applyUnlockProgressUnderglow(outLeds, gUnlockProgress, faultClearing);  // 只覆盖两条底灯
+      applyUnlockProgressOnFault(outLeds, gUnlockProgress);  // 只覆盖地灯 + 尾灯底行，红闪保留
       const uint8_t cap = mapPerceptualBrightness(brightness);
-      return (cap > LOCK_AMBIENT_MAX_BRIGHT) ? LOCK_AMBIENT_MAX_BRIGHT : cap;
+      return (cap > UNLOCK_PROGRESS_BRIGHT_CAP) ? UNLOCK_PROGRESS_BRIGHT_CAP : cap;
     }
     return mapPerceptualBrightness(brightness);
   }

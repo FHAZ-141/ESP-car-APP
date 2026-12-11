@@ -324,8 +324,18 @@ void abortBuzzerStreamInternal() {
   streamAccepted = 0;
 }
 
+// ---- v2.3.2-rc5: App 在线计数（锁车呼吸换色的依据）----
+// 只统计「WS 连接存在」这一件事：认证失败、租约过期都不影响，说明不了连接就只能退化成静态色。
+// 单字节读写天然原子；计数只增删在 WS 任务里，读在灯光任务里，误差一帧无影响。
+static volatile uint8_t wsClientCount = 0;
+
 void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
+  if (type == WStype_CONNECTED) {
+    if (wsClientCount < 255) wsClientCount++;
+    return;
+  }
   if (type == WStype_DISCONNECTED) {
+    if (wsClientCount > 0) wsClientCount--;
     // 2026-12-10 评审修正：不再以 sessionActive 为前提。MAC 洪水（本文件 udp 收包路径）
     // 会先把 sessionActive 置 false 再返回，若这里仍要求 sessionActive，断开回调就被跳过，
     // 蜂鸣器会永久卡在流式态且没有任何自动恢复路径。属主校验用 num 单独成立。
@@ -909,6 +919,9 @@ void handleHttpOtaUpload() {
   }
 }
 } // namespace
+
+// ---- v2.3.2-rc5: App 在线态（外部链接，供 main.cpp 灯光任务调用）----
+bool netHasWsClient() { return wsClientCount > 0; }
 
 // ---- v2.3.1 驾驶模式 ↔ 灯效绑定：对外接口（外部链接，供 main.cpp / 主机单测调用）----
 /** 套用某个驾驶模式绑定的灯效（无绑定则什么都不做） */

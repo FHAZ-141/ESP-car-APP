@@ -36,6 +36,12 @@ void lightingResetClock();
 void lightingSetUnlockProgress(int pct);
 int  lightingGetUnlockProgress();
 
+// v2.3.2-rc5 锁车在线态：LOCKED 呼吸要能区分「App 还连着」与「App 已断开」。
+// linked=true 保持原来的冷蓝睡眠呼吸；false 换成极暗暖橙并放慢一倍，亮度上限不变。
+// 主循环每帧写入，默认 true（保持既有观感与既有主机测试断言）。
+void lightingSetAppLinked(bool linked);
+bool lightingGetAppLinked();
+
 #if defined(ARDUINO) || defined(ESP_PLATFORM)
 void lightingInit();
 void lightingRenderFrame(const CarTelemetry& tel,
