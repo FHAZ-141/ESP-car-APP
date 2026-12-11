@@ -595,7 +595,7 @@ class CarNetworkClient(private val context: Context) {
      *
      * 注意：`false` 只有在车端固件支持该字段时才是"不持久"语义。
      * 老固件会忽略未知字段并按默认规则写 car_ui，所以切驾驶模式时不要盲目下发
-     * `persist = false`（见 MainActivity.SESSION_LIGHT_THEME_ENABLED 的开关说明）。
+     * `persist = false`（只有用户显式「应用推荐灯效 / 保存为默认灯效」才传 true）。
      */
     /**
      * @param mode 传 null = 「这次不动灯效模式」（只调亮度/转向/双闪时必须传 null）。

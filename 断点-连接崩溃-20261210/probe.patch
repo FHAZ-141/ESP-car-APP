@@ -1,0 +1,37 @@
+diff --git a/esp32s3_car_fw/src/net_ota.cpp b/esp32s3_car_fw/src/net_ota.cpp
+index 8029cf2..a7ccfcb 100644
+--- a/esp32s3_car_fw/src/net_ota.cpp
++++ b/esp32s3_car_fw/src/net_ota.cpp
+@@ -325,6 +325,8 @@ void abortBuzzerStreamInternal() {
+ }
+ 
+ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
++  Serial.printf("[WSPROBE] type=%d num=%u free=%u words\n", (int)type, (unsigned)num,
++                (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+   if (type == WStype_DISCONNECTED) {
+     // 2026-12-10 评审修正：不再以 sessionActive 为前提。MAC 洪水（本文件 udp 收包路径）
+     // 会先把 sessionActive 置 false 再返回，若这里仍要求 sessionActive，断开回调就被跳过，
+@@ -1135,6 +1137,7 @@ void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYP
+   };
+   http.collectHeaders(hdrs, 6);
+   http.on("/", HTTP_GET, []() {
++    Serial.printf("[HTTPPROBE] free=%u words\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+     http.send_P(200, "text/html; charset=utf-8", DRIVE_INDEX_HTML);
+   });
+   http.on("/api/ota", HTTP_POST, []() {
+@@ -1150,6 +1153,15 @@ void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYP
+ }
+ 
+ void netOtaLoop() {
++  {
++    static uint32_t lastStackProbeMs = 0;
++    const uint32_t probeNow = millis();
++    if (probeNow - lastStackProbeMs >= 1000u) {
++      lastStackProbeMs = probeNow;
++      Serial.printf("[STACK] loopTask free=%u words\n",
++                    (unsigned)uxTaskGetStackHighWaterMark(nullptr));
++    }
++  }
+   ws.loop();
+   http.handleClient();
+ 

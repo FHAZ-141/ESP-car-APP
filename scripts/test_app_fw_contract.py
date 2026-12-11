@@ -173,11 +173,13 @@ if mode_block:
         check('persist = false' in mode_code,
               'in-onSelectMode sendLight must be session-only (persist = false)')
 
-# 批次 8：会话主题受开关保护（现役固件忽略 persist 会写 NVS），显式按钮才 persist=true
-check('SESSION_LIGHT_THEME_ENABLED' in main_kt,
-      'MainActivity keeps SESSION_LIGHT_THEME_ENABLED gate')
-check('applySessionLightingFor' in main_kt and 'persist = false' in main_kt,
-      'session lighting helper sends persist = false')
+# B-003 A+C：灯效的唯一来源是车端「模式绑定灯效」，App 切模式不下发灯效、只回读 cfg
+check('SESSION_LIGHT_THEME_ENABLED' not in main_kt,
+      'app no longer carries a session light theme (car owns lighting)')
+check('applySessionLightingFor' not in main_kt,
+      'app never pushes a light effect when the drive mode changes')
+check('fun syncLightFromCar' in main_kt and 'network.requestConfig()' in main_kt,
+      'app re-reads car cfg after a drive-mode switch')
 check('fun applyRecommendedLighting' in main_kt and 'onApplyRecommendedLighting' in drawer_kt,
       'explicit "apply recommended lighting" button wired end to end')
 check('fun saveLightingAsDefault' in main_kt and 'onSaveLightingAsDefault' in drawer_kt,
@@ -226,8 +228,8 @@ check(_fw_code_m is not None and int(_fw_code_m.group(1)) >= 232,
       'firmware version code advanced past 231 (rc2 fixes and later)')
 check(_fw_str_m is not None and _fw_str_m.group(1).startswith('2.3.'),
       'firmware version string follows 2.3.x alongside the code')
-check('SESSION_LIGHT_THEME_MIN_FW_CODE' in main_kt,
-      'app gates session theme on firmware version code')
+check('netOtaApplyModeLight' in fw_net and 'mode-bind apply' in fw_net,
+      'firmware still owns mode-bind light application (App defers to it)')
 check('persist' in doc, 'Doc documents set_light.persist contract')
 
 # 批次 10：出包口径（正式包 + 版本兜底 + CI 最低码）

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-S3 小车 2.3.2-rc3「连不上」修复包</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.65 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         max-width: 860px; margin: 0 auto; padding: 24px 18px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 30px 0 10px; padding-bottom: 6px; border-bottom: 1px solid #8884; }
+  .sub { color: #777; font-size: 13px; margin-bottom: 22px; }
+  ul.files { list-style: none; padding: 0; margin: 0; }
+  ul.files li { padding: 9px 0; border-bottom: 1px dashed #8883; }
+  ul.files a { font-weight: 600; text-decoration: none; }
+  ul.files a:hover { text-decoration: underline; }
+  .meta { color: #777; font-size: 12.5px; }
+  code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  pre { background: #8881; padding: 12px 14px; border-radius: 8px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 4px; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid #8883; vertical-align: top; }
+  th { font-weight: 600; background: #8881; }
+  .warn { background: #ffb02022; border-left: 3px solid #ffb020; padding: 10px 14px; border-radius: 6px; margin: 14px 0; }
+  .ok { background: #22bb5522; border-left: 3px solid #22bb55; padding: 10px 14px; border-radius: 6px; margin: 14px 0; }
+</style>
+</head>
+<body>
+
+<h1>ESP32-S3 小车 2.3.2-rc3「连不上」修复包</h1>
+<div class="sub">
+  生成于 2026-12-11 · 固件 <code>2.3.2-rc3</code>（FW_VERSION_CODE 233）· App <code>2.3.2-rc3</code>（versionCode 233）·<br>
+  对应提交 <code>3e9bbf3</code>（分支 <code>ci/prerelease-channel</code>）· 固件环境 <code>esp32s3_car_rollback</code>
+</div>
+
+<div class="ok">
+  <b>修好了：</b>手机连上小车热点后小车立刻崩溃重启的根因是 <code>loopTask</code> 栈溢出。
+  实测该场景峰值要 9208 字节，而默认 loopTask 栈只有 8192 字节 → 抬到 16384 字节后，
+  实测余量稳定 7176 字节，App 能正常连上控车、蜂鸣器不再乱响。
+</div>
+
+<h2>文件</h2>
+<ul class="files">
+  <li>
+    <a href="firmware.bin" download>firmware.bin</a>
+    <div class="meta">1,276,640 字节 · sha256 前 16 位 <code>c9ca91c26e072135</code> · 应用固件，<code>pio run -t upload</code> 刷这个（保留已存歌单与灯效配置）</div>
+  </li>
+  <li>
+    <a href="firmware.factory.bin" download>firmware.factory.bin</a>
+    <div class="meta">1,407,712 字节 · sha256 前 16 位 <code>62e5d0898fcd0d3e</code> · 整片镜像，从 <code>0x00</code> 烧写，用于救砖或全新板子（会清空 NVS）</div>
+  </li>
+  <li>
+    <a href="bootloader.bin" download>bootloader.bin</a>
+    <div class="meta">22,080 字节 · sha256 前 16 位 <code>1388b790a7d3d6f5</code> · 单独烧写时的配套文件</div>
+  </li>
+  <li>
+    <a href="partitions.bin" download>partitions.bin</a>
+    <div class="meta">3,072 字节 · sha256 前 16 位 <code>97ce42f4b4e533f7</code> · 单独烧写时的配套文件</div>
+  </li>
+  <li>
+    <a href="esp32s3-car-app-2.3.2-rc3-debug.apk" download>esp32s3-car-app-2.3.2-rc3-debug.apk</a>
+    <div class="meta">7,435,820 字节 · sha256 前 16 位 <code>0b7bad892feaac29</code> · 直接安装（签名与之前 debug 包一致，可覆盖安装）。功能与 rc2 相同，仅版本号变化</div>
+  </li>
+  <li>
+    <a href="说明.md" download>说明.md</a>
+    <div class="meta">3,560 字节 · 根因分析、串口证据、烧写步骤</div>
+  </li>
+</ul>
+
+<h2>烧写（PowerShell）</h2>
+<pre>cd E:\esp32s3_car_fw_v1.6\esp32s3_car_fw
+$env:PATH = "$env:USERPROFILE\.platformio\penv\Scripts;$env:PATH"
+$env:PYTHONIOENCODING = "utf-8"
+pio run -e esp32s3_car_rollback -t erase      # 可选，清得干净
+pio run -e esp32s3_car_rollback -t upload</pre>
+
+<div class="warn">
+  ⚠ <b>刷之前先关串口监视器 / 塔台 / 任何占着 COM11 的程序</b>，否则会卡在 <code>Connecting...</code>。
+  刷完串口应打印 <code>ESP32-S3 4WD RC Firmware v2.3.2-rc3 Ready.</code>
+</div>
+
+<h2>这次到底改了什么</h2>
+<table>
+  <tr><th>项</th><th>内容</th></tr>
+  <tr><td>根因</td><td><code>loopTask</code> 峰值用量 9208 B &gt; 默认栈 8192 B，WS 握手 + 首帧 config/dash JSON 同时在 loopTask 上解析</td></tr>
+  <tr><td>修改</td><td><code>sdkconfig.defaults</code> 增加 <code>CONFIG_ARDUINO_LOOP_STACK_SIZE=16384</code></td></tr>
+  <tr><td>未改动</td><td>协议、灯效、蜂鸣器、歌单、OTA、控制逻辑全部未动，仅栈大小 + 版本号</td></tr>
+  <tr><td>验证</td><td>实车：能连上、座舱页正常、能控车、蜂鸣器不响；串口无 panic、无 rst</td></tr>
+</table>
+
+</body>
+</html>

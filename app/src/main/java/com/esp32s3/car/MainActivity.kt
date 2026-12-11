@@ -43,20 +43,6 @@ class MainActivity : ComponentActivity() {
         private const val UNLOCK_VERIFY_DELAY_MS = 350L
         private const val KEY_MODE_LIGHT_BINDS = "mode_light_binds"
         private val ZERO_AXES = intArrayOf(0, 0, 0, 0)
-
-        /**
-         * 切驾驶模式时是否按模式下发「会话级」推荐灯效（`set_light` + `persist = false`）。
-         *
-         * 必须同时满足 v2.3.0 固件（`FW_VERSION_CODE >= 230`，批次 9 起识别 `persist`）。
-         * 老固件（v2.2.x）会忽略该字段、把 `set_light` 当用户设定写进 `car_ui` NVS，
-         * 切一次模式就把用户保存的灯效覆盖了——所以这里按车端回读的 `fwCode` 做门控，
-         * 只有新版固件才真正下发会话主题。
-         *
-         * 与它无关的「应用推荐灯效 / 保存为默认灯效」两个按钮走 `persist = true`，
-         * 属于用户显式动作，永远可用（老固件就是普通持久化，行为正确）。
-         */
-        private const val SESSION_LIGHT_THEME_ENABLED = true
-        private const val SESSION_LIGHT_THEME_MIN_FW_CODE = 230
     }
 
     private lateinit var network: CarNetworkClient
@@ -188,14 +174,13 @@ class MainActivity : ComponentActivity() {
                 uiPivotState.intValue = pivotCenter
             },
             onModeCycle = {
-                // 切模式只切驾驶模式；会话主题由 applySessionLightingFor 统一处理，
-                // 它受 SESSION_LIGHT_THEME_ENABLED 保护，现役固件下不发任何灯效指令。
+                // 切模式只切驾驶模式：灯效由车端「模式绑定」决定，App 只管跟随显示（B-003 A）
                 val list = DriveModePreset.VISIBLE_MODES
                 val idx = list.indexOf(activeMode)
                 val next = list[if (idx < 0) 0 else (idx + 1) % list.size]
                 activeMode = next
                 uiModeState.value = next
-                applySessionLightingFor(next)
+                syncLightFromCar()
             },
             onTurnSelect = { t ->
                 // 使用当前真实用户亮度与自定义灯效参数，不再写死 180
@@ -396,12 +381,11 @@ class MainActivity : ComponentActivity() {
                 onReconnect = { network.manualReconnectWebSocket() },
                 onForceTakeover = { network.forceTakeoverWebSocket() },
                 onSelectMode = {
-                    // 批次 8：切模式只切驾驶模式，绝不持久覆盖用户灯效。
-                    // applySessionLightingFor 受 SESSION_LIGHT_THEME_ENABLED 保护，
-                    // 现役固件下它是空操作（不发 set_light、不写 NVS）。
+                    // B-003 A 方案：切驾驶模式绝不下发灯效——灯效唯一来源是车端
+                    // 「模式绑定灯效」（set_mode_light / mode-bind apply），App 只跟随显示。
                     uiModeState.value = it
                     activeMode = it
-                    applySessionLightingFor(it)
+                    syncLightFromCar()
                 },
                 onApplyRecommendedLighting = { applyRecommendedLighting() },
                 onSaveLightingAsDefault = { saveLightingAsDefault() },
@@ -825,28 +809,16 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 批次 8：会话级推荐灯效。切驾驶模式时按模式下发 `defaultLightMode`，
-     * 但必须带 `persist = false`（只改车端 RAM 会话主题、不写 `car_ui`），
-     * 重启后回到车端 NVS 里已保存的灯效。
-     *
-     * 受 [SESSION_LIGHT_THEME_ENABLED] 保护：现役固件（批次 9 之前）不认识 `persist`
-     * 字段、会把它当用户设定写盘，所以开关关闭时这里什么都不发，
-     * 保持"切模式不动灯效"的现行安全行为。
+     * B-003 A+C：切驾驶模式后不自己决定灯效，只回头问车端。
+     * 车端按「模式绑定灯效」自己切灯，App 延迟发一次 `get_cfg` 把真实灯效拉回来
+     * （`LaunchedEffect(syncedCfg?.syncSeq)` 会同步 uiLightModeState 等控件），
+     * 这样抽屉里选中的灯效和车上实际灯效不会再各说各话。
      */
-    private fun applySessionLightingFor(preset: DriveModePreset) {
-        if (!SESSION_LIGHT_THEME_ENABLED) return
-        // 老固件忽略 persist 会写 NVS，必须按车端回读的版本门控
-        if (network.telemetry.value.fwCode < SESSION_LIGHT_THEME_MIN_FW_CODE) return
-        network.sendLight(
-            mode = preset.defaultLightMode,
-            bright = uiBrightState.intValue,
-            turn = uiTurnState.intValue,
-            colorHex = uiCustomColorState.value,
-            pattern = uiCustomPatternState.intValue,
-            speed = uiCustomSpeedState.intValue,
-            persist = false
-        )
-        uiLightModeState.intValue = preset.defaultLightMode
+    private fun syncLightFromCar(delayMs: Long = 350L) {
+        lifecycleScope.launch {
+            delay(delayMs)
+            network.requestConfig()
+        }
     }
 
     /**

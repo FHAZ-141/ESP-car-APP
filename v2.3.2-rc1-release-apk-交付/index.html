@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-S3 智控座舱 v2.3.2-rc1 Release 签名包 交付</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    max-width: 820px; margin: 0 auto; padding: 24px 18px 70px;
+    line-height: 1.65; background: #0e1520; color: #e6edf5;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 26px 0 10px; color: #cfdceb; }
+  .sub { color: #8fa3b8; font-size: 13px; margin-bottom: 24px; }
+  .card {
+    background: #16202d; border: 1px solid #24313f; border-radius: 10px;
+    padding: 16px 18px; margin-bottom: 16px;
+  }
+  a.dl {
+    display: inline-block; background: #1f6feb; color: #fff; text-decoration: none;
+    padding: 11px 20px; border-radius: 8px; font-weight: 600; font-size: 15px;
+    margin: 4px 8px 4px 0;
+  }
+  a.dl:hover { background: #388bfd; }
+  a.dl.alt { background: #2d3f52; }
+  a.dl.alt:hover { background: #3d5570; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #24313f; vertical-align: top; }
+  th { color: #8fa3b8; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px;
+    background: #0b1219; padding: 1px 5px; border-radius: 4px; color: #a5d6ff;
+    word-break: break-all;
+  }
+  .ok { color: #3fb950; font-weight: 600; }
+  .warn { color: #d29922; }
+  .bad { color: #f85149; }
+  ul { padding-left: 20px; }
+  li { margin-bottom: 6px; font-size: 14px; }
+  p { font-size: 14px; }
+  .hash { color: #8fa3b8; font-size: 11.5px; }
+</style>
+</head>
+<body>
+
+<h1>ESP32-S3 智控座舱 v2.3.2-rc1 Release 签名包</h1>
+<div class="sub">
+  生成时间：2026-12-10 18:25（Asia/Hong_Kong）&nbsp;·&nbsp;
+  构建来源：<code>ci/prerelease-channel @ 74baa01</code>&nbsp;·&nbsp;
+  GitHub Release：<code>v2.3.2-rc1</code>（prerelease）
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">这是什么</h2>
+  <p>
+    一个 <strong>release 签名的、可直接覆盖安装到已装官方版真机</strong> 的 APK，
+    内含 <code>e06aba9</code> 的全部界面修复。它发布为 <strong>prerelease</strong>，
+    因此<strong>没有</strong>顶掉 <code>releases/latest</code> —— 车端与已发布 OTA 默认通道完全不受影响。
+  </p>
+  <p class="ok" style="margin-bottom:0">
+    ✅ 签名证书与机上已装的 v2.3.1 完全一致，系统会当作同一开发者的升级包接受。
+  </p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">下载</h2>
+  <a class="dl" download href="ESP32-S3-智控座舱-v2.3.2-rc1-release.apk">下载 APK（7.09 MB）</a>
+  <a class="dl alt" download href="manifest.json">manifest.json（962 B）</a>
+  <a class="dl alt" download href="esp32s3_car_fw.bin">固件 esp32s3_car_fw.bin（1.22 MB）</a>
+  <a class="dl alt" download href="release-yml-prerelease.diff">release.yml 改动 diff（40.8 KB）</a>
+  <table>
+    <tr><th>文件</th><th>大小</th><th>SHA-256</th></tr>
+    <tr>
+      <td>ESP32-S3-智控座舱-v2.3.2-rc1-release.apk</td>
+      <td>7 435 820 B</td>
+      <td class="hash">befe7a855d86236c6a76431e3b280f6e8235f4e380f1ef76ff4502b0f98d304b</td>
+    </tr>
+    <tr>
+      <td>esp32s3_car_fw.bin</td>
+      <td>1 280 896 B</td>
+      <td class="hash">f33903e17a61e59b9a130572d376a88bcb5670558c6ceef093cab28f888b18cd</td>
+    </tr>
+    <tr>
+      <td>manifest.json</td>
+      <td>962 B</td>
+      <td class="hash">734c61202dd9b4f291dd6fc21eb3ddf84a7452038dad6c7f5860c1bdda99f648</td>
+    </tr>
+    <tr>
+      <td>release-yml-prerelease.diff</td>
+      <td>41 810 B</td>
+      <td class="hash">49b125fba4bdaeb64bdfeaf81af58e176043edbac470c70a78e85f23502706a7</td>
+    </tr>
+  </table>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">这个包确实含修复 —— dex 字符串指纹证据</h2>
+  <p style="margin-top:0">
+    只看版本号不算数。下表是对两个 APK 的 <code>classes*.dex</code> 做明文字符串计数，
+    统计只有修复代码才会出现的标识符：
+  </p>
+  <table>
+    <tr><th>字符串</th><th>旧 v2.3.1（机上已装）</th><th>v2.3.2-rc1</th><th>判定</th></tr>
+    <tr><td><code>otaErrCn</code></td><td>0</td><td>2</td><td class="ok">PRESENT</td></tr>
+    <tr><td><code>cachedOtaConfirm</code></td><td>0</td><td>2</td><td class="ok">PRESENT</td></tr>
+    <tr><td><code>localOtaConfirm</code></td><td>0</td><td>2</td><td class="ok">PRESENT</td></tr>
+    <tr><td><code>ThrottledSlider</code></td><td>0</td><td>15</td><td class="ok">PRESENT</td></tr>
+    <tr><td><code>OTA_PUBKEY_NOT_CONFIGURED</code></td><td>2</td><td>1</td><td>变化</td></tr>
+  </table>
+  <p class="warn" style="margin-bottom:0">
+    官方 <code>v2.3.1</code> 是 09:45 从 <code>main=5d791bb</code> 打的包，而修复
+    <code>e06aba9</code> 是 16:35 才提交 —— 所以那个包一处修复都没有。
+    这也是为什么此前「检查更新」升到 code 123 后，装上仍是旧逻辑。
+  </p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">签名一致性（能覆盖安装的前提）</h2>
+  <p style="margin-top:0">解析 APK Signing Block 取出的 v2 签名证书 SHA-256：</p>
+  <table>
+    <tr><th>APK</th><th>v2 证书 SHA-256</th></tr>
+    <tr><td>v2.3.1（机上已装）</td><td class="hash">51ae19ced2b8c57081c7824914ffad82071dcfec51ce0dc0a052ea4863bdc99a</td></tr>
+    <tr><td>v2.3.2-rc1（本包）</td><td class="hash">51ae19ced2b8c57081c7824914ffad82071dcfec51ce0dc0a052ea4863bdc99a</td></tr>
+  </table>
+  <p class="ok" style="margin-bottom:0">✅ 完全相同 → 同一签名证书，可直接覆盖安装，无需卸载。</p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">OTA 通道未被污染（已实测）</h2>
+  <table>
+    <tr><th>通道</th><th>指向</th><th>manifest 内容</th></tr>
+    <tr>
+      <td>默认 <code>releases/latest</code></td>
+      <td class="ok">仍为 v2.3.1 ✅</td>
+      <td>app 123 / 2.3.1，fw 231</td>
+    </tr>
+    <tr>
+      <td>预发布 <code>v2.3.2-rc1</code></td>
+      <td>prerelease=true</td>
+      <td>app 127 / 2.3.2-rc1，fw 232</td>
+    </tr>
+  </table>
+  <p style="margin-bottom:0">
+    构建流水线第 19 步「Assert Release Channel」会向 GitHub 核实本次有没有进 latest；
+    预发布却进了 latest（或正式发布没进）都直接 <code>exit 1</code>。本次该步通过。
+  </p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">安装与验证步骤</h2>
+  <ul>
+    <li>把 APK 传到手机，点开安装。因为签名一致，会覆盖升级（<strong>不需要先卸载</strong>，桌面数据与灯效配置保留）。</li>
+    <li>装完打开 App，到抽屉里确认版本显示 <code>2.3.2-rc1</code>。</li>
+    <li>验证四项修复：OTA 错误有中文提示、OTA 确认框会缓存、滑块不再卡顿、本地 OTA 确认可见。</li>
+    <li><strong>不需要刷固件</strong>：本次目的是验证 App 侧修复，车上固件保持 231 即可。固件 232 只是 CI 按版本地板规则自动抬升的产物。</li>
+  </ul>
+  <p class="warn">
+    注意：rc1 的 app versionCode 是 <strong>127</strong>，高于默认通道的 123，因此装完后
+    App 内「检查更新」不会提示降级，可以放心留着。若之后官方发正式版（code &gt; 127），能正常覆盖升级。
+  </p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">回退方式</h2>
+  <p style="margin-bottom:0">
+    由于签名相同，直接用旧包覆盖即可：下载
+    <a href="https://github.com/FHAZ-141/ESP-car-APP/releases/download/v2.3.1/esp32s3_car_app.apk">官方 v2.3.1</a>
+    安装。注意 code 123 &lt; 127，属降级，Android 会拒绝 —— 所以若需回退，<strong>必须先卸载</strong>再装 v2.3.1（会丢失 App 本地配置）。
+  </p>
+</div>
+
+</body>
+</html>
