@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP-car-APP 座舱 · 石墨香槟 演示</title>
+<style>
+/* ===== 石墨香槟 token（T-003 / 工作区 CockpitTheme.kt） ===== */
+:root{
+  --bgTop:#0B0B0D; --bgBottom:#141416; --panelBg:#1C1E22;
+  --panelBorder:#FFFFFF1F; --panelBorderStrong:#C6B89A8C;
+  --accent:#C6B89A; --accentSoft:#C6B89A24;
+  --locked:#6E8BA8; --lockedSoft:#6E8BA829;
+  --textPrimary:#E9E6DF; --textMuted:#8C8A85;
+  --ok:#2EE59D; --warn:#E0A256; --danger:#FF2A4B;
+  --chipIdle:#FFFFFF14; --disabled:#5C5852;
+  --previewWell:#101114; --previewCellOff:#2A2C30;
+  --r:8px;
+  --fast:cubic-bezier(.4,0,.2,1);      /* FastOutSlowIn */
+  --exit:cubic-bezier(.4,0,1,1);       /* FastOutLinearIn */
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#070708;overflow:hidden;
+  font-family:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;color:var(--textPrimary);
+  user-select:none;-webkit-user-select:none}
+#stage{position:absolute;left:50%;top:50%;width:794px;height:361px;transform-origin:center center;
+  background:linear-gradient(180deg,var(--bgTop),var(--bgBottom));overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+
+/* ===== 顶栏 ===== */
+.top{position:absolute;left:0;right:0;top:0;height:72px;display:flex;align-items:center;
+  padding:8px 10px;gap:8px}
+.top-left{display:flex;align-items:center}
+.top-mid{flex:1;display:flex;justify-content:center;align-items:center;gap:8px;min-width:0}
+.top-right{display:flex;align-items:center;gap:10px}
+
+.safety{display:flex;align-items:center;gap:7px;height:44px;padding:0 12px;border-radius:var(--r);
+  border:1.5px solid var(--sc,var(--locked));color:var(--sc,var(--locked));background:var(--sb,var(--lockedSoft));
+  font-size:13px;font-weight:800;white-space:nowrap;
+  transition:color 180ms var(--fast),border-color 180ms var(--fast),background-color 180ms var(--fast)}
+.safety .dot{width:8px;height:8px;border-radius:50%;background:currentColor;
+  transition:background-color 180ms var(--fast)}
+
+.pill{display:flex;align-items:center;gap:6px;height:40px;padding:0 10px;border-radius:var(--r);
+  background:var(--panelBg);border:1.5px solid var(--pc,var(--ok));color:var(--pc,var(--ok));
+  font-size:11px;font-weight:700;white-space:nowrap;
+  transition:color 150ms var(--fast),border-color 150ms var(--fast),background-color 150ms var(--fast)}
+.pill.open{background:color-mix(in srgb,var(--accent) 14%,var(--panelBg))}
+.batt .cells{display:flex;gap:1.5px;padding:1.5px;border:1.5px solid currentColor;border-radius:2px;position:relative;margin-right:2px}
+.batt .cells::after{content:"";position:absolute;right:-4px;top:3px;width:2px;height:5px;background:currentColor;border-radius:1px}
+.batt .cells i{display:block;width:4px;height:9px;background:currentColor}
+.batt .cells i.off{background:#5C585266}
+
+.drawer-btn{height:48px;padding:0 12px;border-radius:var(--r);background:var(--panelBg);
+  border:1px solid var(--panelBorder);color:var(--textPrimary);font-size:12px;font-weight:700;white-space:nowrap}
+.drawer-btn.on{border-color:var(--panelBorderStrong);color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panelBg))}
+
+/* 锁车 / 解锁同一按钮 */
+.lock-wrap{position:relative;width:84px;height:56px;flex:none}
+.lock-btn{position:absolute;inset:0;border-radius:var(--r);border:1.5px solid var(--tc,var(--ok));
+  background:color-mix(in srgb,var(--tc,var(--ok)) 16%,transparent);color:var(--tc,var(--ok));
+  font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center;white-space:nowrap;
+  touch-action:none;
+  transition:color 120ms var(--fast),border-color 120ms var(--fast),background-color 120ms var(--fast)}
+.lock-btn.holding{background:color-mix(in srgb,var(--tc,var(--warn)) 30%,transparent)}
+.lock-btn .bar{position:absolute;left:6px;right:6px;bottom:4px;height:3px;border-radius:2px;background:#FFFFFF14;overflow:hidden}
+.lock-btn .bar i{display:block;height:100%;width:0;background:var(--warn)}
+/* 解锁环：全界面唯一发光 */
+.ring{position:absolute;left:-6px;top:-6px;width:96px;height:68px;pointer-events:none;overflow:visible;opacity:0;
+  transition:opacity 80ms var(--fast)}
+.ring.show{opacity:1}
+.ring .track{fill:none;stroke:#FFFFFF14;stroke-width:2.5}
+.ring .glow{fill:none;stroke:var(--warn);stroke-width:7;opacity:0;transition:opacity 80ms var(--fast)}
+.ring .glow2{fill:none;stroke:var(--warn);stroke-width:4.5;opacity:0;transition:opacity 80ms var(--fast)}
+.ring .prog{fill:none;stroke:var(--warn);stroke-width:2.5;stroke-linecap:round}
+.ring.glowing .glow{opacity:.16}
+.ring.glowing .glow2{opacity:.32}
+
+.estop{width:96px;height:56px;flex:none;border-radius:var(--r);background:var(--danger);color:#fff;
+  font-size:16px;font-weight:900;letter-spacing:.5px;display:flex;align-items:center;justify-content:center;
+  transition:filter 80ms linear}
+.estop:active{filter:brightness(.78)}
+.estop.latched{box-shadow:inset 0 0 0 2px #fff}
+
+/* ===== 状态条 ===== */
+.banner{position:absolute;left:10px;right:10px;top:72px;height:20px;display:flex;align-items:center;gap:8px;
+  font-size:10.5px;color:var(--textMuted);white-space:nowrap;overflow:hidden}
+.banner .stripe{width:3px;height:14px;border-radius:2px;background:var(--bc,var(--textMuted))}
+.banner.fault{color:var(--danger)}
+.banner.hint{color:var(--warn)}
+
+/* ===== 中区 ===== */
+.mid{position:absolute;left:10px;right:10px;top:96px;bottom:66px;display:flex;gap:8px;align-items:center}
+.stick-col{width:136px;flex:none;display:flex;flex-direction:column;align-items:center;gap:4px}
+.stick-col.right{justify-content:flex-end;height:100%}
+.stick-col.right .hb{align-self:flex-end;margin-bottom:auto}
+.stick{position:relative;width:136px;height:136px;border-radius:10px;background:var(--panelBg);
+  border:2px solid var(--panelBorderStrong);touch-action:none}
+.stick.dim{opacity:.55}
+.knob{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:8px;
+  background:var(--accent);border:1px solid #E9E6DF55}
+.stick-label{font-size:10.5px;color:var(--textMuted)}
+.hb{height:34px;min-width:76px;padding:0 10px;border-radius:var(--r);background:var(--panelBg);
+  border:1.5px solid var(--danger);color:var(--danger);font-size:12px;font-weight:700;touch-action:none}
+.hb.on{background:#D4893A;border-color:#D4893A;color:#14120E}
+
+.view{position:relative;flex:1;height:100%;border-radius:var(--r);background:#14141699;border:1px solid var(--panelBorder);overflow:hidden}
+.view .tl{position:absolute;left:8px;top:6px;font-size:11px;color:var(--textPrimary);line-height:1.5}
+.view .tl b{display:block;color:var(--accent);font-weight:700}
+.view .tr{position:absolute;right:8px;top:6px;font-size:11px;color:var(--textMuted)}
+.view .corner{position:absolute;font-size:11px;font-weight:700;color:var(--accent)}
+.view .fl{left:8px;top:26px}.view .fr{right:8px;top:26px}.view .rl{left:8px;bottom:6px}.view .rr{right:8px;bottom:6px}
+.view svg.car{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)}
+
+/* ===== 底栏 ===== */
+.bottom{position:absolute;left:10px;right:10px;bottom:6px;height:56px;border-radius:var(--r);
+  background:var(--panelBg);border:1px solid var(--panelBorder);display:flex;align-items:center;
+  padding:0 4px;gap:4px}
+.chip{height:48px;min-width:48px;padding:0 9px;border-radius:var(--r);background:var(--chipIdle);
+  color:var(--textMuted);font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;
+  border:1px solid transparent;white-space:nowrap}
+.chip.on{background:var(--panelBg);border-color:var(--accent);color:var(--accent)}
+.chip:disabled{color:#8C8A858C;background:#FFFFFF0A;cursor:default}
+.sep{width:1px;height:28px;background:var(--panelBorder);margin:0 3px}
+.spacer{flex:1}
+
+/* ===== 抽屉 ===== */
+.drawer{position:absolute;right:6px;top:72px;bottom:6px;width:336px;border-radius:var(--r);
+  background:#202227;border:1px solid var(--panelBorder);box-shadow:-8px 0 24px #00000066;
+  display:flex;flex-direction:column;
+  transform:translateX(calc(100% + 12px));opacity:0;visibility:hidden;
+  transition:transform 180ms var(--exit),opacity 180ms var(--exit),visibility 0s linear 180ms}
+.drawer.open{transform:translateX(0);opacity:1;visibility:visible;
+  transition:transform 220ms var(--fast),opacity 220ms var(--fast),visibility 0s}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 0 12px;height:52px;flex:none}
+.drawer-head .t{font-size:13px;font-weight:700}
+.drawer-head .sub{font-size:10px;color:var(--textMuted);margin-left:6px;font-weight:400}
+.close{width:48px;height:48px;border-radius:var(--r);color:var(--textMuted);font-size:18px}
+.drawer-body{flex:1;display:flex;min-height:0;padding:0 4px 4px 4px;gap:4px}
+.rail{width:120px;flex:none;display:flex;flex-direction:column;gap:4px;padding:2px 0}
+.rail button{position:relative;min-height:48px;padding:6px 6px 6px 14px;text-align:left;border-radius:6px;
+  color:var(--textMuted);font-size:12px;line-height:1.35;font-weight:600}
+.rail button.on{color:var(--accent);background:var(--accentSoft)}
+.rail button.on::before{content:"";position:absolute;left:4px;top:50%;width:3px;height:22px;margin-top:-11px;
+  border-radius:2px;background:var(--accent)}
+.rail button small{display:block;font-size:9.5px;color:var(--textMuted);font-weight:400;margin-top:1px}
+.card-scroll{flex:1;min-width:0;overflow-y:auto;overflow-x:hidden;padding:2px 4px 4px 0;scrollbar-width:thin;scrollbar-color:#FFFFFF2A transparent}
+.card{background:var(--panelBg);border:1px solid var(--panelBorder);border-radius:var(--r);padding:10px;
+  animation:fade 120ms var(--fast)}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.card h3{margin:0 0 6px;font-size:12px;font-weight:600}
+.card h4{margin:10px 0 6px;font-size:11px;font-weight:600;color:var(--textPrimary)}
+.card p{margin:0 0 6px;font-size:10.5px;color:var(--textMuted);line-height:1.5;overflow-wrap:anywhere}
+.card p.note{color:var(--textPrimary)}
+.cover{border:1px solid var(--warn);background:#E0A2561A;border-radius:6px;padding:6px 8px;font-size:10.5px;color:var(--warn);line-height:1.45;margin-bottom:8px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.grid2 .chip{padding:0 4px}
+.row{display:flex;gap:4px;flex-wrap:wrap}
+input[type=range]{width:100%;accent-color:var(--accent);height:28px;margin:0}
+.sw-row{display:flex;align-items:center;gap:3px;margin:2px 0}
+.sw-row .nm{width:26px;font-size:10px;color:var(--textPrimary);flex:none}
+.sws{display:flex;flex:1;justify-content:space-between}
+.sw{width:17px;height:17px;border-radius:50%;border:1px solid var(--panelBorder);padding:0}
+.sw.on{outline:2px solid var(--textPrimary);outline-offset:1px}
+.mini{display:flex;gap:3px;margin-left:auto}
+.mini i{display:block;width:10px;height:10px;border-radius:2px;border:1px solid #FFFFFF22}
+.eff{display:flex;align-items:center;justify-content:space-between;width:100%}
+.eff-list{display:flex;flex-direction:column;gap:4px}
+.eff-item{height:48px;border-radius:var(--r);background:var(--chipIdle);border:1px solid transparent;padding:0 8px;
+  display:flex;align-items:center;color:var(--textMuted);font-size:11px;font-weight:700;width:100%}
+.eff-item.on{background:var(--panelBg);border-color:var(--accent);color:var(--accent)}
+.back{display:flex;align-items:center;gap:4px;height:32px;color:var(--accent);font-size:11px;font-weight:700;margin:-4px 0 2px}
+.matrix{display:grid;grid-template-columns:repeat(18,1fr);gap:1.5px;background:var(--previewWell);
+  border:1px solid var(--panelBorder);border-radius:6px;padding:4px}
+.matrix i{aspect-ratio:1;border-radius:1px;background:var(--previewCellOff)}
+.matrix i.on{background:var(--accent)}
+.kv{display:flex;justify-content:space-between;font-size:11px;padding:5px 0;border-bottom:1px solid var(--panelBorder)}
+.kv span:last-child{color:var(--textMuted)}
+.ok-t{color:var(--ok)!important}
+
+/* ===== 演示控制（不是车上的控件） ===== */
+#demo{position:fixed;right:6px;bottom:3px;opacity:.85;z-index:9;display:flex;align-items:center;gap:4px;
+  font-size:10px;color:#6b6a66;background:#0b0b0dcc;border:1px dashed #3a3a3e;border-radius:4px;padding:2px 5px}
+#demo button{font-size:10px;color:#8a8884;padding:1px 5px;border-radius:3px;border:1px solid transparent}
+#demo button.on{color:#c9c6bf;border-color:#4a4a4e}
+#toast{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);background:#202227ee;border:1px solid var(--panelBorderStrong);
+  color:var(--textPrimary);font-size:11px;padding:6px 10px;border-radius:var(--r);opacity:0;pointer-events:none;transition:opacity 150ms;white-space:nowrap;z-index:5}
+#toast.show{opacity:1}
+
+@media (prefers-reduced-motion: reduce){
+  .drawer,.drawer.open{transition:none}
+  .safety,.pill,.lock-btn,.ring,.ring .glow,.ring .glow2{transition:none}
+  .card{animation:none}
+}
+</style>
+</head>
+<body>
+<div id="stage">
+  <!-- 顶栏 -->
+  <div class="top">
+    <div class="top-left">
+      <div class="safety" id="safety"><span class="dot"></span><span id="safetyText">已锁定</span></div>
+    </div>
+    <div class="top-mid">
+      <div class="pill batt" id="batt"><span class="cells"><i></i><i></i><i class="off"></i><i class="off"></i></span><span>47% · 11.2V</span></div>
+      <button class="pill" id="link">已连 · 有租约 ▾</button>
+      <button class="pill" id="faults" style="display:none;--pc:var(--danger);background:#FF2A4B29">故障 ×1</button>
+    </div>
+    <div class="top-right">
+      <button class="drawer-btn" id="drawerBtn">外设抽屉</button>
+      <div class="lock-wrap" id="lockWrap">
+        <svg class="ring" id="ring" viewBox="0 0 96 68">
+          <rect class="track" x="2" y="2" width="92" height="64" rx="12"/>
+          <rect class="glow"  x="2" y="2" width="92" height="64" rx="12" pathLength="100"/>
+          <rect class="glow2" x="2" y="2" width="92" height="64" rx="12" pathLength="100"/>
+          <rect class="prog"  x="2" y="2" width="92" height="64" rx="12" pathLength="100"/>
+        </svg>
+        <button class="lock-btn" id="lockBtn"><span id="lockLabel">长按解锁</span><span class="bar"><i id="barFill"></i></span></button>
+      </div>
+      <button class="estop" id="estop">ESTOP</button>
+    </div>
+  </div>
+
+  <!-- 状态条 -->
+  <div class="banner" id="banner"><span class="stripe"></span><span id="bannerText"></span></div>
+
+  <!-- 中区 -->
+  <div class="mid">
+    <div class="stick-col">
+      <div class="stick" id="stickL"><div class="knob"></div></div>
+      <div class="stick-label">左右打方向</div>
+    </div>
+    <div class="view">
+      <div class="tl"><span id="modeText">普通模式</span> · <span id="gearText">G2</span> · FAN 0%<b id="lightText">L0 穹光呼吸</b></div>
+      <div class="tr" id="yawText">YAW 0.1°/s · 偏航误差 0.0° · TILT 0.2°</div>
+      <div class="corner fr">FR 0</div>
+      <div class="corner rl">FL 0 · RL 0</div><div class="corner rr">RR 0</div>
+      <svg class="car" id="carSvg" width="118" height="176" viewBox="0 0 118 176"></svg>
+    </div>
+    <div class="stick-col right">
+      <button class="hb" id="hb">按住手刹</button>
+      <div class="stick" id="stickR"><div class="knob"></div></div>
+      <div class="stick-label">油门 / 倒车</div>
+    </div>
+  </div>
+
+  <!-- 底栏 -->
+  <div class="bottom">
+    <button class="chip on" data-mode="普通模式">普通模式</button>
+    <button class="chip" data-mode="漂移正常">漂移正常</button>
+    <button class="chip" data-mode="Forza">Forza</button>
+    <span class="sep"></span>
+    <button class="chip" data-gear="1">1挡</button>
+    <button class="chip on" data-gear="2">2挡</button>
+    <button class="chip" data-gear="3">3挡</button>
+    <button class="chip" data-gear="4">4挡</button>
+    <span class="spacer"></span>
+    <button class="chip drive-only" data-turn="1">左转</button>
+    <button class="chip drive-only" data-turn="2">右转</button>
+    <button class="chip drive-only" data-turn="3">双闪</button>
+    <button class="chip drive-only">喇叭</button>
+    <button class="chip drive-only">动作预设</button>
+  </div>
+
+  <!-- 抽屉：顶栏下方，top 72，不遮挡锁车/解锁与 ESTOP -->
+  <aside class="drawer" id="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <div><span class="t" id="drawerTitle">灯怎么亮更好看</span><span class="sub">外设抽屉</span></div>
+      <button class="close" id="closeDrawer" aria-label="关闭抽屉">✕</button>
+    </div>
+    <div class="drawer-body">
+      <nav class="rail" id="rail">
+        <button data-seg="light" class="on">灯怎么亮更好看<small>灯效 / 配色</small></button>
+        <button data-seg="matrix">尾灯想说什么<small>4×18 灯语</small></button>
+        <button data-seg="tune">这台车怎么调<small>外设 / 调校</small></button>
+        <button data-seg="check">给它检查一下<small>诊断 / OTA</small></button>
+      </nav>
+      <div class="card-scroll" id="cardScroll"><div class="card" id="card"></div></div>
+    </div>
+  </aside>
+
+  <div id="toast"></div>
+</div>
+
+<div id="demo" title="演示控制：只用于切换状态查看配色，不是车上的按钮">
+  <span>演示</span>
+  <button data-demo="locked" class="on">已锁定</button>
+  <button data-demo="armed">行驶</button>
+  <button data-demo="fault">故障锁存</button>
+</div>
+
+<script>
+(function(){
+"use strict";
+const UNLOCK_MS = 1500;
+const $ = s => document.querySelector(s);
+const stage = $("#stage");
+
+/* ---------- 缩放适配窗口，保持 794×361（≈2.20） ---------- */
+function fit(){
+  const s = Math.min(innerWidth/794, (innerHeight-18)/361);
+  stage.style.transform = `translate(-50%,-50%) scale(${s}) translateY(-${9/s}px)`;
+}
+addEventListener("resize", fit); fit();
+
+/* ---------- 状态 ---------- */
+// safety: locked | armed | fault
+const S = {
+  safety:"locked", estop:false,
+  retained:0,          // 松手后保留的解锁进度 0..1
+  holding:false, holdT0:0, holdBase:0, live:0, raf:0, done:false,
+  detailOpen:false,
+  drawerOpen:false, seg:"light", lightDetail:null,
+  mode:"普通模式", gear:2, lightMode:0, bright:180,
+  turn:0, handbrake:false,
+  hint:"",
+  custom:{color:"#00D4FF", pattern:0, speed:5},
+  palettes:{
+    0:["#6E001A","#E8122A","#FF5842"], 1:["#00182C","#00D0E2","#EC00B2"],
+    2:["#38004A","#FF9618","#A81200"], 3:["#1A0001","#FF0008","#001CFF"],
+    5:["#080E22","#00E4FF","#EB00AF"], 6:["#001018","#00E07A","#3A5CFF"],
+    7:["#001018","#00DC78","#00D2FF"]
+  },
+  factory:null
+};
+S.factory = JSON.parse(JSON.stringify(S.palettes));
+const LIGHTS = ["0 穹光呼吸","1 星轨流光","2 夜雨烈焰","3 警灯双闪","4 自定义","5 赛博脉冲","6 极光波浪","7 赛道遥测"];
+const SWATCH = ["#00D4FF","#0066FF","#22C8FF","#00DC78","#FF4600","#FF0008","#EC00B2","#9A5CFF","#FFD600","#FFFFFF"];
+const driving = () => S.safety === "armed";
+
+/* ---------- 渲染 HUD ---------- */
+function renderHud(){
+  const sf = $("#safety"), st = $("#safetyText"), lb = $("#lockBtn"), ll = $("#lockLabel");
+  let sc, sb, text;
+  if (S.safety === "armed"){ sc="var(--ok)"; sb="#2EE59D29"; text="已解锁行驶"; }
+  else if (S.safety === "fault"){ sc="var(--danger)"; sb="#FF2A4B38"; text="故障锁存"; }
+  else { sc="var(--locked)"; sb="var(--lockedSoft)"; text="已锁定"; }
+  sf.style.setProperty("--sc", sc); sf.style.setProperty("--sb", sb); st.textContent = text;
+
+  // 锁车/解锁按钮
+  const shown = S.holding ? S.live : S.retained;
+  let tc, label;
+  if (driving()){ tc="var(--accent)"; label="锁车"; }
+  else if (S.holding || shown > 0.01){ tc = S.holding ? "var(--warn)" : (S.safety==="fault" ? "var(--warn)" : "var(--ok)");
+    label = "长按 " + Math.max(1, Math.min(100, Math.floor(shown*100))) + "%"; }
+  else if (S.safety === "fault"){ tc="var(--warn)"; label="长按解锁"; }
+  else { tc="var(--ok)"; label="长按解锁"; }
+  lb.style.setProperty("--tc", tc);
+  lb.classList.toggle("holding", S.holding);
+  ll.textContent = label;
+  $("#barFill").style.width = (!driving() && shown > 0.01 ? shown*100 : 0) + "%";
+
+  // 解锁环
+  const ring = $("#ring");
+  const showRing = !driving() && shown > 0.005;
+  ring.classList.toggle("show", showRing);
+  ring.classList.toggle("glowing", S.holding);
+  const dash = `${(shown*100).toFixed(2)} 100`;
+  ring.querySelectorAll(".prog,.glow,.glow2").forEach(r => r.setAttribute("stroke-dasharray", dash));
+
+  $("#estop").classList.toggle("latched", S.estop || S.safety === "fault");
+  $("#faults").style.display = S.safety === "fault" ? "" : "none";
+
+  // 状态条
+  const b = $("#banner"), bt = $("#bannerText");
+  b.className = "banner";
+  if (S.hint){ b.classList.add("hint"); b.style.setProperty("--bc","var(--warn)"); bt.textContent = S.hint; }
+  else if (S.safety === "fault"){ b.classList.add("fault"); b.style.setProperty("--bc","var(--danger)");
+    bt.textContent = (S.estop ? "ESTOP 锁存" : "车端故障：电机驱动") + "，请检查后长按右侧「长按解锁」1.5s"; }
+  else if (S.safety === "locked"){ b.style.setProperty("--bc","var(--locked)");
+    bt.textContent = "0.2A · 2.3W · 8286us ｜ 输入回中 ｜ 触控模式 · 锁车=安静断电 / ESTOP=故障红闪"; }
+  else { b.style.setProperty("--bc","var(--ok)");
+    bt.textContent = "0.6A · 6.8W · 8120us ｜ 输入回中 ｜ 触控模式"; }
+  if (!S.detailOpen && !S.hint) { /* 次要行保持显示，演示简化 */ }
+
+  $("#modeText").textContent = S.mode;
+  $("#gearText").textContent = "G" + S.gear;
+  $("#lightText").textContent = "L" + LIGHTS[S.lightMode].replace(" ", " ");
+  document.querySelectorAll(".drive-only").forEach(c => c.disabled = !driving());
+  document.querySelectorAll("[data-mode]").forEach(c => c.classList.toggle("on", c.dataset.mode === S.mode));
+  document.querySelectorAll("[data-gear]").forEach(c => c.classList.toggle("on", +c.dataset.gear === S.gear));
+  document.querySelectorAll("[data-turn]").forEach(c => c.classList.toggle("on", +c.dataset.turn === S.turn));
+  document.querySelectorAll("[data-demo]").forEach(c => c.classList.toggle("on", c.dataset.demo === S.safety));
+  ["#stickL","#stickR"].forEach(s => $(s).classList.toggle("dim", !driving()));
+  drawCar();
+}
+
+/* ---------- 车模（俯视，简化） ---------- */
+function drawCar(){
+  const fault = S.safety === "fault", locked = S.safety === "locked";
+  const body = fault ? "#FF2A4B" : locked ? "#6E8BA8" : "#C6B89A";
+  const pal = S.lightMode === 4 ? [S.custom.color, S.custom.color, S.custom.color] : (S.palettes[S.lightMode] || ["#000","#C6B89A","#C6B89A"]);
+  const led = fault ? "#FF2A4B" : locked ? "#6E8BA8" : pal[1];
+  const led2 = fault ? "#FF2A4B" : locked ? "#6E8BA8" : pal[2];
+  const turnL = S.turn === 1 || S.turn === 3, turnR = S.turn === 2 || S.turn === 3;
+  let wheels = "";
+  [[4,22],[92,22],[4,118],[92,118]].forEach(([x,y]) => {
+    wheels += `<rect x="${x}" y="${y}" width="22" height="38" rx="4" fill="#14161A" stroke="${body}" stroke-width="1.5"/>`;
+    for (let k=0;k<4;k++) wheels += `<line x1="${x+4}" y1="${y+7+k*8}" x2="${x+18}" y2="${y+3+k*8}" stroke="${body}" stroke-opacity=".65" stroke-width="1.5"/>`;
+  });
+  $("#carSvg").innerHTML = `
+    ${wheels}
+    <rect x="28" y="6" width="62" height="164" rx="12" fill="#101114" stroke="${body}" stroke-width="2"/>
+    <rect x="34" y="30" width="50" height="112" rx="6" fill="#16181C" stroke="#FFFFFF22"/>
+    <rect x="44" y="40" width="30" height="26" rx="3" fill="#1B2430" stroke="${body}" stroke-opacity=".6"/>
+    <circle cx="59" cy="53" r="3" fill="${led}"/>
+    <circle cx="59" cy="96" r="15" fill="#1A1E24" stroke="#FFFFFF33"/>
+    <g stroke="${body}" stroke-opacity=".8" stroke-width="1.5">
+      <line x1="59" y1="83" x2="59" y2="109"/><line x1="46" y1="96" x2="72" y2="96"/>
+      <line x1="50" y1="87" x2="68" y2="105"/><line x1="68" y1="87" x2="50" y2="105"/></g>
+    <rect x="46" y="120" width="26" height="14" rx="2" fill="#142030" stroke="#FFFFFF22"/>
+    <circle cx="36" cy="12" r="3.5" fill="${turnL ? "#FF8A00" : led}"/>
+    <circle cx="82" cy="12" r="3.5" fill="${turnR ? "#FF8A00" : led}"/>
+    <rect x="33" y="160" width="20" height="4" rx="2" fill="${turnL ? "#FF8A00" : (S.handbrake ? "#D4893A" : led2)}"/>
+    <rect x="65" y="160" width="20" height="4" rx="2" fill="${turnR ? "#FF8A00" : (S.handbrake ? "#D4893A" : led2)}"/>`;
+}
+
+/* ---------- 解锁长按 1500ms（真实时间，松手保留进度，续接） ---------- */
+const lockBtn = $("#lockBtn");
+let hintTimer = 0;
+function setHint(t, ms){
+  S.hint = t; renderHud();
+  clearTimeout(hintTimer);
+  if (t && ms) hintTimer = setTimeout(() => { S.hint = ""; renderHud(); }, ms);
+}
+function tickHold(){
+  if (!S.holding) return;
+  const el = S.holdBase + (performance.now() - S.holdT0);
+  S.live = Math.min(1, el / UNLOCK_MS);
+  if (el >= UNLOCK_MS && !S.done){
+    S.done = true;
+    S.retained = 0;
+    S.safety = "armed"; S.estop = false;
+    setHint("解锁成功：已进入行驶，点「锁车」可重新锁定", 2500);
+  }
+  renderHud();
+  if (S.holding) S.raf = requestAnimationFrame(tickHold);
+}
+lockBtn.addEventListener("pointerdown", e => {
+  if (e.button !== undefined && e.button !== 0) return;
+  lockBtn.setPointerCapture(e.pointerId);
+  if (driving()){ lockBtn.dataset.pressLock = "1"; return; }   // 行驶中：松手时锁车
+  S.holding = true; S.done = false;
+  S.holdBase = S.retained * UNLOCK_MS;
+  S.holdT0 = performance.now();
+  S.live = S.retained;
+  S.hint = "";
+  tickHold();
+});
+function endHold(cancelled){
+  if (lockBtn.dataset.pressLock === "1"){
+    delete lockBtn.dataset.pressLock;
+    if (!cancelled && driving()){ S.safety = "locked"; S.retained = 0; setHint("已锁车", 1500); }
+    return;
+  }
+  if (!S.holding) return;
+  S.holding = false;
+  cancelAnimationFrame(S.raf);
+  if (!S.done){
+    // 未满 1.5s：保留已积累进度，绝不自动走完
+    S.retained = S.live;
+    setHint("解锁需长按 1.5s：松手已取消，已保留 " + Math.floor(S.retained*100) + "%，下次从这里续上", 3000);
+  }
+  S.live = 0;
+  renderHud();
+}
+lockBtn.addEventListener("pointerup", () => endHold(false));
+lockBtn.addEventListener("pointercancel", () => endHold(true));
+lockBtn.addEventListener("lostpointercapture", () => { if (S.holding) endHold(true); });
+lockBtn.addEventListener("contextmenu", e => e.preventDefault());
+
+/* ---------- ESTOP ---------- */
+$("#estop").addEventListener("click", () => {
+  S.safety = "fault"; S.estop = true;
+  S.retained = 0;              // 故障后重新长按，须按满 1.5s
+  if (S.holding){ S.holding = false; cancelAnimationFrame(S.raf); }
+  S.turn = 0;
+  setHint("");
+  renderHud(); renderCard();
+});
+
+/* ---------- 链路胶囊展开 ---------- */
+$("#link").addEventListener("click", () => {
+  S.detailOpen = !S.detailOpen;
+  $("#link").classList.toggle("open", S.detailOpen);
+  $("#link").textContent = S.detailOpen ? "已连 · 有租约 ▴" : "已连 · 有租约 ▾";
+});
+$("#faults").addEventListener("click", () => { openDrawer(); setSeg("check"); });
+
+/* ---------- 底栏 ---------- */
+document.querySelectorAll("[data-mode]").forEach(c => c.addEventListener("click", () => { S.mode = c.dataset.mode; renderHud(); }));
+document.querySelectorAll("[data-gear]").forEach(c => c.addEventListener("click", () => { S.gear = +c.dataset.gear; renderHud(); }));
+document.querySelectorAll("[data-turn]").forEach(c => c.addEventListener("click", () => {
+  if (!driving()) return;
+  const t = +c.dataset.turn; S.turn = S.turn === t ? 0 : t; renderHud();
+}));
+
+/* ---------- 手刹 ---------- */
+const hb = $("#hb");
+const hbOn = v => { S.handbrake = v; hb.classList.toggle("on", v); hb.textContent = v ? "手刹中" : "按住手刹"; renderHud(); };
+hb.addEventListener("pointerdown", e => { hb.setPointerCapture(e.pointerId); hbOn(true); });
+hb.addEventListener("pointerup", () => hbOn(false));
+hb.addEventListener("pointercancel", () => hbOn(false));
+
+/* ---------- 摇杆（圆角方，松手回中） ---------- */
+function bindStick(el, axis){
+  const knob = el.querySelector(".knob");
+  let id = null;
+  const move = e => {
+    const r = el.getBoundingClientRect(), sc = r.width / el.offsetWidth;
+    let dx = (e.clientX - (r.left + r.width/2)) / sc, dy = (e.clientY - (r.top + r.height/2)) / sc;
+    const max = 38;
+    if (axis === "x"){ dy = 0; dx = Math.max(-max, Math.min(max, dx)); }
+    else { dx = 0; dy = Math.max(-max, Math.min(max, dy)); }
+    knob.style.transform = `translate(${dx}px,${dy}px)`;
+  };
+  el.addEventListener("pointerdown", e => { id = e.pointerId; el.setPointerCapture(id); move(e); });
+  el.addEventListener("pointermove", e => { if (e.pointerId === id) move(e); });
+  const up = e => { if (e.pointerId !== id) return; id = null; knob.style.transform = ""; };
+  el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+}
+bindStick($("#stickL"), "x"); bindStick($("#stickR"), "y");
+
+/* ---------- 抽屉 ---------- */
+const drawer = $("#drawer");
+function openDrawer(){ S.drawerOpen = true; drawer.classList.add("open"); drawer.setAttribute("aria-hidden","false"); $("#drawerBtn").classList.add("on"); }
+function closeDrawer(){ S.drawerOpen = false; drawer.classList.remove("open"); drawer.setAttribute("aria-hidden","true"); $("#drawerBtn").classList.remove("on"); }
+$("#drawerBtn").addEventListener("click", () => S.drawerOpen ? closeDrawer() : openDrawer());
+$("#closeDrawer").addEventListener("click", closeDrawer);
+addEventListener("keydown", e => { if (e.key === "Escape"){ if (S.lightDetail !== null){ S.lightDetail = null; renderCard(); } else closeDrawer(); } });
+
+const SEG_TITLE = {light:"灯怎么亮更好看", matrix:"尾灯想说什么", tune:"这台车怎么调", check:"给它检查一下"};
+function setSeg(seg){
+  S.seg = seg; S.lightDetail = null;
+  document.querySelectorAll("#rail button").forEach(b => b.classList.toggle("on", b.dataset.seg === seg));
+  $("#drawerTitle").textContent = SEG_TITLE[seg];
+  $("#cardScroll").scrollTop = 0;
+  renderCard();
+}
+document.querySelectorAll("#rail button").forEach(b => b.addEventListener("click", () => setSeg(b.dataset.seg)));
+
+/* ---------- 抽屉卡片 ---------- */
+function chip(label, on, attrs){ return `<button class="chip ${on ? "on" : ""}" ${attrs || ""}>${label}</button>`; }
+function coverHtml(){
+  if (S.safety === "locked") return `<div class="cover">安全覆盖中·设定保留：锁车期间车灯是冷蓝安静呼吸，以下灯效设定只保存、解锁后生效。</div>`;
+  if (S.safety === "fault") return `<div class="cover">安全覆盖中·设定保留：故障锁存期间车端强制 L7 全红 2Hz 爆闪，以下灯效设定只保存、不生效。</div>`;
+  return "";
+}
+function lightListHtml(){
+  let items = LIGHTS.map((n, i) => {
+    const p = i === 4 ? [S.custom.color, S.custom.color, S.custom.color] : S.palettes[i];
+    return `<button class="eff-item ${S.lightMode === i ? "on" : ""}" data-light="${i}"><span class="eff"><span>${n}</span>
+      <span class="mini"><i style="background:${p[0]}"></i><i style="background:${p[1]}"></i><i style="background:${p[2]}"></i></span></span></button>`;
+  }).join("");
+  return `${coverHtml()}
+    <h3>基础灯效 (0..7)</h3>
+    <p>点一项立即切换到该灯效，并进入它的配色页。</p>
+    <div class="eff-list">${items}</div>
+    ${inlinePaletteHtml()}
+    <h4>亮度 ${S.bright} / 255</h4>
+    <input type="range" min="0" max="255" value="${S.bright}" data-bright>`;
+}
+function paletteRows(m){
+  const pal = S.palettes[m];
+  return ["底色","主色","辅色"].map((nm, idx) => `<div class="sw-row"><span class="nm">${nm}</span><span class="sws">` +
+    SWATCH.map(h => `<button class="sw ${pal[idx].toUpperCase() === h ? "on" : ""}" style="background:${h}" data-pal="${idx}" data-hex="${h}" aria-label="${nm} ${h}"></button>`).join("") +
+    `</span></div>`).join("");
+}
+function inlinePaletteHtml(){
+  const m = S.lightMode;
+  if (m === 4) return `<h4>灯效 4 配色（底色 / 主色 / 辅色）</h4>
+    <p class="note">灯效 4「自定义」不使用三色配色表：颜色由自定义颜色 / 图案 / 速度决定。</p>`;
+  return `<h4>灯效 ${m} 配色（底色 / 主色 / 辅色）</h4>${paletteRows(m).replaceAll('data-pal=','data-inline="1" data-pal=')}
+    <div class="row" style="margin-top:6px">${chip("恢复该灯效出厂色", false, "data-restore-inline")}</div>`;
+}
+function lightDetailHtml(m){
+  let h = `<button class="back" data-back>‹ 返回灯效列表</button><h3>灯效 ${LIGHTS[m]}</h3>`;
+  if (m === 4){
+    h += `<p class="note">灯效 4「自定义」不使用三色配色表：颜色由自定义颜色 / 图案 / 速度决定。</p>
+      <h4>自定义颜色</h4><div class="row">` +
+      [["#00D4FF","青"],["#FFD600","黄"],["#FF3366","红"],["#00FF88","绿"],["#FFFFFF","白"]].map(([x,n]) =>
+        chip(n, S.custom.color.toUpperCase() === x, `data-cc="${x}"`)).join("") + `</div>
+      <h4>图案</h4><div class="row">` + ["常亮","呼吸","流水","彩虹"].map((n,p) => chip(n, S.custom.pattern === p, `data-pat="${p}"`)).join("") + `</div>
+      <h4>速度 ${S.custom.speed} / 10</h4><input type="range" min="1" max="10" step="1" value="${S.custom.speed}" data-speed>
+`;
+  } else {
+    h += `<h4>灯效 ${m} 配色（底色 / 主色 / 辅色）</h4>
+      ${paletteRows(m)}
+      <div class="row" style="margin-top:8px">${chip("恢复该灯效出厂色", false, "data-restore")}</div>
+      <h4>速度</h4><p>此灯效速度由固件固定或跟随轮速，不可调。</p>`;
+  }
+  h += `<h4>亮度 ${S.bright} / 255（全局）</h4><input type="range" min="0" max="255" value="${S.bright}" data-bright>`;
+  return h;
+}
+const MATRIX = {
+  "关闭":["000000000000000000","000000000000000000","000000000000000000","000000000000000000"],
+  "爱心":["000001100001100000","000011110011110000","000001111111100000","000000011110000000"],
+  "笑脸":["000010000000010000","000010000000010000","000100000000001000","000011111111110000"],
+  "双箭头":["000010000000010000","000110000000011000","001110000000011100","000110000000011000"],
+  "格子旗":["001100110011001100","110011001100110011","001100110011001100","110011001100110011"]
+};
+let matrixCur = "关闭", matrixGrid = MATRIX["关闭"].map(r => r.split(""));
+function matrixHtml(){
+  let cells = "";
+  matrixGrid.forEach((r,y) => r.forEach((v,x) => cells += `<i class="${v === "1" ? "on" : ""}" data-mx="${x}" data-my="${y}"></i>`));
+  return `${coverHtml()}<h3>尾灯 4×18 像素灯语</h3>
+    <div class="row">${Object.keys(MATRIX).map(k => chip(k, matrixCur === k, `data-mp="${k}"`)).join("")}</div>
+    <p style="margin-top:8px">预设 + 点击格点手绘</p>
+    <div class="matrix">${cells}</div>
+    <div class="row" style="margin-top:8px">${chip("下发手绘灯语", false, "data-toast='已下发手绘灯语（演示）'")}${chip("关闭灯语", false, "data-mp='关闭'")}</div>`;
+}
+function tuneHtml(){
+  return `<h3>喇叭与音乐（内置《春日影》+ 自定义音符）</h3>
+    <p>文本支持三种模式：①频率:时长（523:160,659:160）②简谱（1 2 3 5 | 6 5 3 -，' 升八度，降八度 _ 半拍 - 延长，1=C5）③JSON。超过 32 个音自动走流式下发（车端边播边收，单音最多 5000 音；旧固件降级到一次性下发只发前 128 音，存到车端槽位最多 240 音）。</p>
+    <div class="row">${chip("短鸣", false)}${chip("长鸣", false)}${chip("双鸣", false)}${chip("《春日影》", true)}</div>
+    <h4>风扇</h4><input type="range" min="0" max="100" value="0">
+    <h4>扭矩分配</h4><div class="row">${chip("均衡", true)}${chip("前驱偏置", false)}${chip("后驱偏置", false)}</div>
+    <h4>其他</h4><div class="row">${chip("TSM 牵引力", false)}${chip("无头回正", false)}${chip("旋转中心", false)}</div>`;
+}
+function checkHtml(){
+  const armed = driving();
+  return `<h3>故障诊断</h3>
+    <p class="${S.safety === "fault" ? "" : "ok-t"}">${S.safety === "fault" ? (S.estop ? "ESTOP 锁存（mask=0x0100）" : "故障锁存 (mask=0x0001)") + " · 请长按右侧「长按解锁」1.5s" : "故障诊断 (mask=0x0000) · IMU=OK · INA=OK · TEMP=OK"}</p>
+    <p class="${S.safety === "fault" ? "" : "ok-t"}">${S.safety === "fault" ? "故障明细见上方" : "无活跃故障"}</p>
+    <p class="ok-t">最近 ACK: set_light_pal</p>
+    ${armed ? `<p style="color:var(--danger)">当前 ARMED 行驶态，请先锁车后再执行车端维护</p>` : ""}
+    <h4>远程更新与固件缓存（自动走外网/蜂窝通道）</h4>
+    <div class="kv"><span>App</span><span>v2.3.2-rc8 (code 238)</span></div>
+    <div class="kv"><span>车端 FW</span><span>v2.3.2-rc7 (code 237)</span></div>
+    <h4>车端 OTA</h4><p>本地签名 .bin + manifest 上传到 192.168.4.1/api/ota，须先锁车。</p>
+    <div class="row">${chip("选择固件", false)}${chip("开始 OTA", false)}</div>`;
+}
+function renderCard(){
+  const c = $("#card");
+  if (S.seg === "light") c.innerHTML = S.lightDetail === null ? lightListHtml() : lightDetailHtml(S.lightDetail);
+  else if (S.seg === "matrix") c.innerHTML = matrixHtml();
+  else if (S.seg === "tune") c.innerHTML = tuneHtml();
+  else c.innerHTML = checkHtml();
+  bindCard(c);
+}
+function bindCard(c){
+  c.querySelectorAll("[data-light]").forEach(b => b.addEventListener("click", () => {
+    S.lightMode = +b.dataset.light; S.lightDetail = S.lightMode; renderCard(); renderHud();
+  }));
+  const back = c.querySelector("[data-back]");
+  if (back) back.addEventListener("click", () => { S.lightDetail = null; renderCard(); });
+  c.querySelectorAll("[data-pal]").forEach(b => b.addEventListener("click", () => {
+    const m = b.dataset.inline ? S.lightMode : S.lightDetail;
+    S.palettes[m][+b.dataset.pal] = b.dataset.hex; renderCard(); renderHud();
+  }));
+  const rsi = c.querySelector("[data-restore-inline]");
+  if (rsi) rsi.addEventListener("click", () => { S.palettes[S.lightMode] = S.factory[S.lightMode].slice(); renderCard(); renderHud(); });
+  const rs = c.querySelector("[data-restore]");
+  if (rs) rs.addEventListener("click", () => { S.palettes[S.lightDetail] = S.factory[S.lightDetail].slice(); renderCard(); renderHud(); });
+  c.querySelectorAll("[data-cc]").forEach(b => b.addEventListener("click", () => { S.custom.color = b.dataset.cc; renderCard(); renderHud(); }));
+  c.querySelectorAll("[data-pat]").forEach(b => b.addEventListener("click", () => { S.custom.pattern = +b.dataset.pat; renderCard(); }));
+  c.querySelectorAll("[data-bright]").forEach(r => r.addEventListener("input", () => {
+    S.bright = +r.value; const h = r.previousElementSibling; if (h) h.textContent = h.textContent.replace(/\d+ \/ 255/, S.bright + " / 255");
+  }));
+  const sp = c.querySelector("[data-speed]");
+  if (sp) sp.addEventListener("input", () => { S.custom.speed = +sp.value; sp.previousElementSibling.textContent = "速度 " + S.custom.speed + " / 10"; });
+  c.querySelectorAll("[data-mp]").forEach(b => b.addEventListener("click", () => {
+    matrixCur = b.dataset.mp; matrixGrid = MATRIX[matrixCur].map(r => r.split("")); renderCard();
+  }));
+  c.querySelectorAll("[data-mx]").forEach(i => i.addEventListener("click", () => {
+    const y = +i.dataset.my, x = +i.dataset.mx;
+    matrixGrid[y][x] = matrixGrid[y][x] === "1" ? "0" : "1"; matrixCur = ""; renderCard();
+  }));
+  c.querySelectorAll("[data-toast]").forEach(b => b.addEventListener("click", () => toast(b.dataset.toast)));
+}
+let toastT = 0;
+function toast(t){ const el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove("show"), 1800); }
+
+/* ---------- 演示控制 ---------- */
+document.querySelectorAll("[data-demo]").forEach(b => b.addEventListener("click", () => {
+  S.safety = b.dataset.demo; S.estop = false; S.retained = 0; S.hint = "";
+  if (S.holding){ S.holding = false; cancelAnimationFrame(S.raf); }
+  renderHud(); renderCard();
+}));
+
+/* ---------- 截图/调试用 URL 参数：?state=locked|armed|fault&drawer=1&seg=light&detail=N&hold=0.45 ---------- */
+const q = new URLSearchParams(location.search);
+if (q.get("state")) S.safety = q.get("state");
+if (q.get("seg")) S.seg = q.get("seg");
+if (q.get("detail") !== null) S.lightDetail = +q.get("detail");
+if (q.get("light") !== null) S.lightMode = +q.get("light");
+if (q.get("hold")) S.retained = Math.max(0, Math.min(0.99, +q.get("hold")));
+setSeg(S.seg);
+if (q.get("detail") !== null){ S.lightDetail = +q.get("detail"); renderCard(); }
+if (q.get("drawer") === "1") openDrawer();
+renderHud();
+
+window.__demo = S; // 便于自动化检查
+})();
+</script>
+</body>
+</html>
