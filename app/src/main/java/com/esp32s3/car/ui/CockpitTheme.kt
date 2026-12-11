@@ -19,6 +19,9 @@ data class CockpitPalette(
     // 都是 21:1 对比度，边框抢主体；现在 panelBorder 降到约 40% 白，强调元素才用本字段。
     val panelBorderStrong: Color,
     val accent: Color,
+    // T-003：用户主动锁车后的「已锁定」安全态色（钢蓝）。与 accent 分开，
+    // 因为它既不是按键强调色、也不该和故障红/警告琥珀抢注意力。
+    val lockedState: Color,
     val textPrimary: Color,
     val textMuted: Color,
     val ok: Color,
@@ -30,34 +33,36 @@ data class CockpitPalette(
 
 object CockpitThemes {
     val MecanumTactileCyan = CockpitPalette(
-        bgTop = Color(0xFF222730),
-        bgBottom = Color(0xFF0F1218),
-        panelBg = Color(0xFF1D222B),
-        panelBorder = Color(0x5700E1FF),
-        panelBorderStrong = Color(0xCC00E1FF),
-        accent = Color(0xFF00E1FF),
-        textPrimary = Color(0xFFEEF9FF),
-        textMuted = Color(0xFF8FA9BC),
+        bgTop = Color(0xFF0B0B0D),
+        bgBottom = Color(0xFF141416),
+        panelBg = Color(0xFF1C1E22),
+        panelBorder = Color(0x1FFFFFFF),
+        panelBorderStrong = Color(0x8CC6B89A),
+        accent = Color(0xFFC6B89A),
+        lockedState = Color(0xFF6E8BA8),
+        textPrimary = Color(0xFFE9E6DF),
+        textMuted = Color(0xFF8C8A85),
         ok = Color(0xFF2EE59D),
-        warn = Color(0xFFFFC247),
-        danger = Color(0xFFFF3355),
-        cornerRadius = 12.dp,
+        warn = Color(0xFFE0A256),
+        danger = Color(0xFFFF2A4B),
+        cornerRadius = 8.dp,
         isArcade = false
     )
 
     val DriftArcadeWhiteYellow = CockpitPalette(
-        bgTop = Color(0xFF0C0D10),
-        bgBottom = Color(0xFF14161C),
-        panelBg = Color(0xFF15171C),
-        panelBorder = Color(0x66FFFFFF),
-        panelBorderStrong = Color(0xFFFFFFFF),
-        accent = Color(0xFFFFD600),
-        textPrimary = Color(0xFFFFFFFF),
-        textMuted = Color(0xFFCBD5E1),
+        bgTop = Color(0xFF0B0B0D),
+        bgBottom = Color(0xFF141416),
+        panelBg = Color(0xFF1C1E22),
+        panelBorder = Color(0x1FFFFFFF),
+        panelBorderStrong = Color(0x8CC6B89A),
+        accent = Color(0xFFC6B89A),
+        lockedState = Color(0xFF6E8BA8),
+        textPrimary = Color(0xFFE9E6DF),
+        textMuted = Color(0xFF8C8A85),
         ok = Color(0xFF2EE59D),
-        warn = Color(0xFFFFD600),
+        warn = Color(0xFFE0A256),
         danger = Color(0xFFFF2A4B),
-        cornerRadius = 4.dp,
+        cornerRadius = 8.dp,
         isArcade = true
     )
 }

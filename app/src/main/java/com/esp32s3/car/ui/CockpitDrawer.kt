@@ -420,40 +420,50 @@ private fun LightingDrawerTab(
     }
 
     // 3. v2.3.2-rc7 每灯效配色：预设管「怎么动」，颜色用户可调（固件 set_light_pal）
-    Text("灯效 $lightMode 配色（底色 / 主色 / 辅色）", color = palette.textMuted, fontSize = 11.sp)
-    val palForMode = modePalettes[lightMode] ?: listOf("#000000", "#00D4FF", "#000000")
-    listOf("底色", "主色", "辅色").forEachIndexed { idx, name ->
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(name, color = palette.textPrimary, fontSize = 10.sp, modifier = Modifier.width(24.dp))
-            listOf(
-                "#00D4FF", "#0066FF", "#22C8FF", "#00DC78", "#FF4600",
-                "#FF0008", "#EC00B2", "#9A5CFF", "#FFD600", "#FFFFFF"
-            ).forEach { hex ->
-                val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
-                Box(
-                    modifier = Modifier
-                        .size(if (on) 18.dp else 14.dp)
-                        .clip(CircleShape)
-                        .background(parseHexColor(hex, palette.accent))
-                        .border(
-                            if (on) 2.dp else 1.dp,
-                            if (on) palette.textPrimary else palette.panelBorder,
-                            CircleShape
-                        )
-                        .clickable {
-                            val bg = if (idx == 0) hex else palForMode.getOrElse(0) { "#000000" }
-                            val pri = if (idx == 1) hex else palForMode.getOrElse(1) { "#00D4FF" }
-                            val sec = if (idx == 2) hex else palForMode.getOrElse(2) { "#000000" }
-                            onModePalette(lightMode, bg, pri, sec, false)
-                        }
-                )
+    // B-006：4 号「自定义」走的是 renderCustomEffect + customRgb（上面的自定义色/图案），
+    // 根本不读这张三色表。以前这里照样显示三行色板，改完没有任何效果 → 改成一句说明。
+    if (lightMode == 4) {
+        Text(
+            "灯效 4（自定义）的颜色用上方「自定义颜色 / 图案 / 速度」，不吃三色配色表",
+            color = palette.textMuted,
+            fontSize = 10.sp
+        )
+    } else {
+        Text("灯效 $lightMode 配色（底色 / 主色 / 辅色）", color = palette.textMuted, fontSize = 11.sp)
+        val palForMode = modePalettes[lightMode] ?: listOf("#000000", "#00D4FF", "#000000")
+        listOf("底色", "主色", "辅色").forEachIndexed { idx, name ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(name, color = palette.textPrimary, fontSize = 10.sp, modifier = Modifier.width(24.dp))
+                listOf(
+                    "#00D4FF", "#0066FF", "#22C8FF", "#00DC78", "#FF4600",
+                    "#FF0008", "#EC00B2", "#9A5CFF", "#FFD600", "#FFFFFF"
+                ).forEach { hex ->
+                    val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(if (on) 18.dp else 14.dp)
+                            .clip(CircleShape)
+                            .background(parseHexColor(hex, palette.accent))
+                            .border(
+                                if (on) 2.dp else 1.dp,
+                                if (on) palette.textPrimary else palette.panelBorder,
+                                CircleShape
+                            )
+                            .clickable {
+                                val bg = if (idx == 0) hex else palForMode.getOrElse(0) { "#000000" }
+                                val pri = if (idx == 1) hex else palForMode.getOrElse(1) { "#00D4FF" }
+                                val sec = if (idx == 2) hex else palForMode.getOrElse(2) { "#000000" }
+                                onModePalette(lightMode, bg, pri, sec, false)
+                            }
+                    )
+                }
             }
         }
+        DrawerChip("恢复该灯效出厂色", false, palette) { onModePalette(lightMode, null, null, null, true) }
     }
-    DrawerChip("恢复该灯效出厂色", false, palette) { onModePalette(lightMode, null, null, null, true) }
 
     // 4. 尾灯 4×18 像素灯语（预设 + 可点击手绘画板）
     Text("尾灯 4×18 像素灯语（预设 + 点击格点手绘）", color = palette.textMuted, fontSize = 11.sp)
@@ -1197,21 +1207,30 @@ private fun DrawerChip(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(palette.cornerRadius)
+    // T-003：选中态不再整块填 accent。实心香槟金会和「关键动作」抢注意力，
+    // 8 个灯效 chip + 3 个 tab + 若干档位同时亮金会退化成旧版的亮黄铺满。
+    // 改为：深底 + 1dp 香槟描边 + 香槟字，选中信息完整但只占一层薄边。
     val bg = when {
         !enabled -> palette.panelBorder.copy(alpha = 0.18f)
-        active -> palette.accent
+        active -> palette.accent.copy(alpha = 0.12f)
         else -> Color(0x14FFFFFF)
     }
     val fg = when {
         !enabled -> palette.textMuted.copy(alpha = 0.55f)
-        active -> Color(0xFF0A0D12)
+        active -> palette.accent
         else -> palette.textMuted
+    }
+    val border = if (active && enabled) {
+        Modifier.border(1.dp, palette.accent, shape)
+    } else {
+        Modifier
     }
     Box(
         modifier = Modifier
             .heightIn(min = MinTouchTarget)
             .clip(shape)
             .background(bg)
+            .then(border)
             .then(
                 if (enabled) Modifier
                     .clickable(role = Role.Button, onClick = onClick)
