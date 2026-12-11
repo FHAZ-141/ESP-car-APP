@@ -132,6 +132,7 @@ void taskLightingCore1(void* pv) {
     portENTER_CRITICAL(&gTelMux);
     gTel.matrixEnabled = ui.matrix.enabled;
     portEXIT_CRITICAL(&gTelMux);
+    lightingSetAppLinked(netHasWsClient()); // v2.3.2-rc5：锁车呼吸按 App 在线态换色
     lightingRenderFrame(snap, ui.lightMode, ui.lightBrightness, ui.turnSignal,
                         ui.lightColor, ui.lightPattern, ui.lightSpeed, &mat);
   }

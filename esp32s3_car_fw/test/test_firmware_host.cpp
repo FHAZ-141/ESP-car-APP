@@ -19,6 +19,7 @@
 #include "car_state.h"
 #include "car_config.h"
 #include "lighting_engine.h"
+#include "lighting_matrix.h"
 #include "light_persist.h"
 
 #if defined(CAR_TEST_THREADS)
@@ -1069,6 +1070,22 @@ int main() {
       CHECK(leds[0].b >= leds[0].r); // 冷色：蓝分量不低于红分量
     }
 
+    // (c2) v2.3.2-rc5 LOCKED 在线/离线换色：App 断开后转暖橙，亮度上限仍是 45
+    lightingResetClock();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      lightingSetAppLinked(false);
+      // dt=2s 把呼吸推进到半周期附近，避免在谷底（各通道都舍入成 0）比较颜色
+      const uint8_t eff = lightingComputeFrame(leds, tel, 2.0f, 0, 255, 0);
+      CHECK(eff <= 45);            // 亮度不因换色抬升
+      long sumR = 0, sumB = 0;
+      for (int i = 0; i < LED_TOTAL_COUNT; i++) { sumR += leds[i].r; sumB += leds[i].b; }
+      CHECK(sumR > sumB);          // 暖色：整盘红分量高于蓝分量
+      CHECK(!lightingGetAppLinked());
+      lightingSetAppLinked(true);   // 复位，避免污染后续用例
+    }
+
     // (d) L4b 真踏板刹车：ARMED + brakeRaw>50 -> 后排整片大红
     lightingResetClock();
     {
@@ -1166,6 +1183,81 @@ int main() {
     const LightCfg* probe = &st.saved;
     CHECK(probe->mode <= 7);
     CHECK(probe->speed >= 1 && probe->speed <= 10);
+  }
+  endSection();
+
+  // =========================================================================
+  // 12. v2.3.2-rc4: 解锁进度层「全车联动」（前 DRL + 地灯 + 尾灯底行）
+  // =========================================================================
+  section("Unlock progress: all-channel sweep, rear bar row, 96 cap, auto-drop");
+  {
+    LightRgb leds[LED_TOTAL_COUNT];
+
+    // (a) LOCKED + 50%：三段都有进度，尾灯只有底行亮、其余三行压暗
+    lightingResetClock();
+    lightingSetUnlockProgress(50);
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 255, 0);
+      // 前 DRL：idxFront(x)=15-x，x<seg 已点亮 -> 物理 15 亮、物理 0 是轨迹
+      CHECK(leds[15].b > leds[0].b);
+      // 地灯：y=15（车尾）先亮，左右都要动
+      CHECK(leds[16 + 15].b > leds[16 + 0].b);
+      CHECK(leds[32 + 15].b > leds[32 + 0].b);
+      // 尾灯底行（row 3）有进度；其余行被压到不足底行一半
+      CHECK(leds[rearMatrixIndex(0, 3)].b > leds[rearMatrixIndex(17, 3)].b);
+      CHECK(leds[rearMatrixIndex(0, 0)].b * 2 < leds[rearMatrixIndex(0, 3)].b);
+    }
+
+    // (b) 亮度上限从锁车态的 45 抬到 96（真机反馈 45 在日光下看不见）
+    lightingSetUnlockProgress(50);
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      const uint8_t eff = lightingComputeFrame(leds, tel, 0.02f, 0, 255, 0);
+      CHECK(eff == 96);
+    }
+
+    // (c) 100%：整圈冷白 150，提示「可以松手」
+    lightingSetUnlockProgress(100);
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 255, 0);
+      bool allWhite = true;
+      for (int i = 0; i < LED_TOTAL_COUNT; i++) {
+        if (leds[i].r != 150 || leds[i].g != 150 || leds[i].b != 150) allWhite = false;
+      }
+      CHECK(allWhite);
+    }
+
+    // (d) FAULT_LATCHED 下清故障：前灯环红闪保留，地灯/尾灯底行走琥珀
+    // 先 -1 把 startState 清成 0xFF，否则上一段从 LOCKED 起步的进度会被当成
+    // 「长按途中新进 FAULT」直接收层（这是有意行为，见 lighting_engine.cpp 注释）。
+    lightingResetClock();
+    lightingSetUnlockProgress(-1);
+    lightingSetUnlockProgress(50);
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_FAULT_LATCHED;
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 255, 0);
+      CHECK(leds[0].r >= 200 && leds[0].g == 0 && leds[0].b == 0);
+      const LightRgb under = leds[16 + 15];
+      CHECK(under.r > under.g && under.g > under.b);
+    }
+
+    // (e) 2s 无新值 -> 自动收层，回到锁车暗呼吸（亮度回落 <= 45）
+    lightingResetClock();
+    lightingSetUnlockProgress(40);
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      uint8_t eff = 255;
+      for (int i = 0; i < 120; i++) eff = lightingComputeFrame(leds, tel, 0.02f, 0, 255, 0);
+      CHECK(lightingGetUnlockProgress() == -1);
+      CHECK(eff <= 45);
+    }
   }
   endSection();
 
