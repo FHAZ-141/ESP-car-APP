@@ -9,4 +9,4 @@
 - graphite-champagne-demo.html：HTML 演示，功能按钮不完整，不能当作最终 App 规格
 - demo-shots/：演示截图
 
-本分支只放文档和演示，不改 App 或固件代码。正在补的最终 App 功能清单写完后会再加进来。
+本分支只放文档和演示，不改 App 或固件代码。- step4-app-function-supplement.md：最终 App 功能按钮与提示空间补充稿
