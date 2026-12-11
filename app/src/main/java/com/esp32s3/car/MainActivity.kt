@@ -202,7 +202,7 @@ class MainActivity : ComponentActivity() {
                 val nextTurn = if (uiTurnState.intValue == t) 0 else t
                 uiTurnState.intValue = nextTurn
                 network.sendLight(
-                    uiLightModeState.intValue,
+                    null,   // 只切双闪：不动灯效模式（B-003）
                     uiBrightState.intValue,
                     nextTurn,
                     uiCustomColorState.value,
@@ -412,7 +412,7 @@ class MainActivity : ComponentActivity() {
                 onSelectTurn = {
                     uiTurnState.intValue = it
                     network.sendLight(
-                        uiLightModeState.intValue,
+                        null,   // 只切双闪：不动灯效模式（B-003）
                         uiBrightState.intValue,
                         it,
                         uiCustomColorState.value,

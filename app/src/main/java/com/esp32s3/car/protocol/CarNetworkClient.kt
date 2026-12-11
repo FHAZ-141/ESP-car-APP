@@ -597,8 +597,13 @@ class CarNetworkClient(private val context: Context) {
      * 老固件会忽略未知字段并按默认规则写 car_ui，所以切驾驶模式时不要盲目下发
      * `persist = false`（见 MainActivity.SESSION_LIGHT_THEME_ENABLED 的开关说明）。
      */
+    /**
+     * @param mode 传 null = 「这次不动灯效模式」（只调亮度/转向/双闪时必须传 null）。
+     *             否则 App 里那份可能过期的 uiLightModeState 会把车端刚套用的自定义
+     *             灯效覆盖回默认（B-003）；固件 `doc["mode"] | uiCfg.lightMode` 会保留现值。
+     */
     fun sendLight(
-        mode: Int,
+        mode: Int?,
         bright: Int,
         turn: Int,
         colorHex: String = "#00D4FF",
@@ -608,7 +613,7 @@ class CarNetworkClient(private val context: Context) {
     ) {
         val json = JSONObject().apply {
             put("cmd", "set_light")
-            put("mode", mode.coerceIn(0, 7))
+            if (mode != null) put("mode", mode.coerceIn(0, 7))
             put("bright", bright.coerceIn(0, 255))
             put("turn", turn.coerceIn(0, 3))
             put("color", colorHex)
@@ -617,7 +622,7 @@ class CarNetworkClient(private val context: Context) {
             if (persist != null) put("persist", persist)
         }
         // B-003 诊断：手机侧也能看到发了什么（adb logcat -s CarNet）
-        Log.i("CarNet", "sendLight mode=${mode.coerceIn(0, 7)} turn=${turn.coerceIn(0, 3)} " +
+        Log.i("CarNet", "sendLight mode=${mode ?: "keep"} turn=${turn.coerceIn(0, 3)} " +
             "bright=$bright persist=${persist ?: "default"} color=$colorHex " +
             "pattern=$pattern speed=$speed")
         ws?.send(json.toString())
