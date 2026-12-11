@@ -11,5 +11,6 @@
 - step4-decisions.md：第 4 步补充稿的三项决定
 - step4-app-function-supplement.md：最终 App 功能按钮与提示空间补充稿
 - step5-interaction-research.md：座舱交互反馈调研
+- step6-car-model-modes.md：中间车模与按模式区分调研
 
 本分支只放文档和演示，不改 App 或固件代码。
