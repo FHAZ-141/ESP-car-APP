@@ -451,7 +451,8 @@ class MainActivity : ComponentActivity() {
                 onSongRefresh = { network.sendSongList() },
                 onMacroTrigger = { m -> macroId = m.macroId; macroSeq = (macroSeq + 1) and 0x0F },
                 onLightChange = { m, b, color, pat, spd ->
-                    uiLightModeState.intValue = m
+                    // m == null：只调亮度/颜色/图案/速度，不要改动车端灯效模式（B-003）
+                    if (m != null) uiLightModeState.intValue = m
                     uiBrightState.intValue = b
                     uiCustomColorState.value = color
                     uiCustomPatternState.intValue = pat

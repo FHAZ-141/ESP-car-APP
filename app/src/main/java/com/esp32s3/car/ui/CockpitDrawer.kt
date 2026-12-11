@@ -70,7 +70,7 @@ fun RightControlDrawer(
     torqueFrontPct: Int,
     onTabSelect: (Int) -> Unit,
     onSimLayerSelect: (Int) -> Unit,
-    onLightChange: (mode: Int, bright: Int, colorHex: String, pattern: Int, speed: Int) -> Unit,
+    onLightChange: (mode: Int?, bright: Int, colorHex: String, pattern: Int, speed: Int) -> Unit,
     onApplyRecommendedLighting: () -> Unit,
     onSaveLightingAsDefault: () -> Unit,
     modeLightBinds: List<Int>,
@@ -272,7 +272,7 @@ private fun LightingDrawerTab(
     matrixEnabled: Boolean,
     safetyState: SafetyState,
     onSimLayerSelect: (Int) -> Unit,
-    onLightChange: (Int, Int, String, Int, Int) -> Unit,
+    onLightChange: (Int?, Int, String, Int, Int) -> Unit,
     onApplyRecommendedLighting: () -> Unit,
     onSaveLightingAsDefault: () -> Unit,
     modeLightBinds: List<Int>,
@@ -382,7 +382,7 @@ private fun LightingDrawerTab(
     ThrottledSlider(
         value = lightBright.toFloat(),
         valueRange = 0f..255f,
-        onChange = { onLightChange(lightMode, it.toInt(), customColorHex, customPattern, customSpeed) }
+        onChange = { onLightChange(null, it.toInt(), customColorHex, customPattern, customSpeed) }
     )
 
     if (lightMode == 4) {
@@ -391,14 +391,14 @@ private fun LightingDrawerTab(
             listOf("#00D4FF" to "青", "#FFD600" to "黄", "#FF3366" to "红", "#00FF88" to "绿", "#FFFFFF" to "白")
                 .forEach { (hex, name) ->
                     DrawerChip(name, customColorHex.equals(hex, ignoreCase = true), palette) {
-                        onLightChange(4, lightBright, hex, customPattern, customSpeed)
+                        onLightChange(null, lightBright, hex, customPattern, customSpeed)
                     }
                 }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("常亮", "呼吸", "流水", "彩虹").forEachIndexed { p, lbl ->
                 DrawerChip(lbl, customPattern == p, palette) {
-                    onLightChange(4, lightBright, customColorHex, p, customSpeed)
+                    onLightChange(null, lightBright, customColorHex, p, customSpeed)
                 }
             }
         }
@@ -406,7 +406,7 @@ private fun LightingDrawerTab(
             value = customSpeed.toFloat(),
             valueRange = 1f..10f,
             steps = 8,
-            onChange = { onLightChange(4, lightBright, customColorHex, customPattern, it.toInt()) }
+            onChange = { onLightChange(null, lightBright, customColorHex, customPattern, it.toInt()) }
         )
     }
 
