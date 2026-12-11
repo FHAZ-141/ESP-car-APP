@@ -97,6 +97,8 @@ class MainActivity : ComponentActivity() {
     private val uiMatrixEnabledState = mutableStateOf(false)
     /** v2.3.1：模式→灯效绑定（下标 = drive mode，-1 = 未绑定），App 本地副本 + 车端 NVS 各一份 */
     private val uiModeLightBindsState = mutableStateOf(List(8) { -1 })
+    /** v2.3.2-rc7：每灯效三色（mode -> [bg, primary, secondary]），车端 cfg 回读为准 */
+    private val uiModePalettesState = mutableStateOf<Map<Int, List<String>>>(emptyMap())
     private val uiMacroOpenState = mutableStateOf(false)
     private val uiGamepadConnectedState = mutableStateOf(false)
     private val uiHasControlLeaseState = mutableStateOf(true)
@@ -310,6 +312,10 @@ class MainActivity : ComponentActivity() {
                 } else if (localBinds.any { it >= 0 } && carBinds.none { it >= 0 }) {
                     network.sendModeLightBinds(localBinds)
                 }
+                // v2.3.2-rc7：每灯效配色以车端回读为准（老固件没有该字段 -> 保留空表，面板显示出厂色）
+                if (cfg.lightPalettes.isNotEmpty()) {
+                    uiModePalettesState.value = cfg.lightPalettes
+                }
             }
 
             // 解锁门闩单一入口：界面与手柄都只消费这个结论，不再各自复制一份判断
@@ -391,6 +397,26 @@ class MainActivity : ComponentActivity() {
                 onSaveLightingAsDefault = { saveLightingAsDefault() },
                 modeLightBinds = uiModeLightBindsState.value,
                 onBindModeLight = { driveMode, lightMode -> updateModeLightBind(driveMode, lightMode) },
+                modePalettes = uiModePalettesState.value,
+                onModePalette = { mode, bg, pri, sec, reset ->
+                    if (mode == null) {
+                        network.sendLightPalette(null, reset = true)
+                        uiModePalettesState.value = emptyMap()
+                    } else if (reset) {
+                        network.sendLightPalette(mode, reset = true)
+                        uiModePalettesState.value = uiModePalettesState.value - mode
+                    } else {
+                        val cur = uiModePalettesState.value[mode]
+                            ?: listOf("#000000", "#00D4FF", "#000000")
+                        val next = listOf(
+                            bg ?: cur.getOrElse(0) { "#000000" },
+                            pri ?: cur.getOrElse(1) { "#00D4FF" },
+                            sec ?: cur.getOrElse(2) { "#000000" }
+                        )
+                        uiModePalettesState.value = uiModePalettesState.value + (mode to next)
+                        network.sendLightPalette(mode, next[0], next[1], next[2])
+                    }
+                },
                 onSelectGear = { uiGearState.intValue = it; gear = it },
                 onSelectPivot = { uiPivotState.intValue = it; pivotCenter = it },
                 onSelectTurn = {

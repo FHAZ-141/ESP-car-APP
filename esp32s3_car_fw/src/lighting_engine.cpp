@@ -221,6 +221,22 @@ constexpr ThemePalette PAL_DOME_WARM = {{110, 0, 26},   {232, 18, 42},   {255, 8
 constexpr ThemePalette PAL_DRIFT     = {{0, 24, 44},    {0, 208, 226},   {236, 0, 178}};
 constexpr ThemePalette PAL_FORZA     = {{56, 0, 74},    {168, 18, 0},    {255, 150, 24}};
 
+// ---- v2.3.2-rc7: 每灯效可调三色 ----
+// 这里只放「出厂色」与「用户是否改过」；改过（gModePalCustom=true）才让渲染函数
+// 用下表取色，否则继续走各模式原有的常量，保证默认观感不变。
+LightModePalette gModePal[8] = {
+  {0x000E26u, 0x1E84BEu, 0xBAECFFu},  // 0 穹光：冷白 → 浅青
+  {0x00182Cu, 0x00D0E2u, 0xEC00B2u},  // 1 彗星：青 → 品红
+  {0x38004Au, 0xA81200u, 0xFF9618u},  // 2 热浪：紫 → 琥珀
+  {0x000000u, 0xFF0008u, 0x001CFFu},  // 3 警灯：红 / 蓝
+  {0x000000u, 0x00D4FFu, 0x000000u},  // 4 自定义：单色
+  {0x080E22u, 0x00E4FFu, 0xEB00AFu},  // 5 赛博：青 / 品红
+  {0x000000u, 0x22C8FFu, 0x9A5CFFu},  // 6 极光：青 → 紫
+  {0x060C12u, 0x00DC78u, 0xFF4600u},  // 7 遥测：绿 / 橙
+};
+bool gModePalCustom[8] = {false, false, false, false, false, false, false, false};
+const LightModePalette* gActivePal = nullptr;
+
 // Gamma 2.2 感知亮度（批次 7）：
 // 旧实现是 0.04x + 0.96x² 的二次近似，暗部被抬得偏高，低亮度呼吸发灰、
 // LOCKED 的 45/255 上限也显得不够"睡着"。改成接近 sRGB 的 2.2 gamma 查表：
@@ -253,7 +269,10 @@ inline uint8_t mapPerceptualBrightness(uint8_t b) {
 void renderDomeBreath(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, float dt) {
   const bool driftWarm = (tel.activeMode == MODE_DRIFT_NORMAL) ||
                          (tel.activeMode == MODE_DRIFT_FORZA);
-  const ThemePalette& pal = driftWarm ? PAL_DOME_WARM : PAL_STREET;
+  const ThemePalette pal = gActivePal
+      ? ThemePalette{rgbFromHex(gActivePal->bg), rgbFromHex(gActivePal->primary),
+                     rgbFromHex(gActivePal->secondary)}
+      : (driftWarm ? PAL_DOME_WARM : PAL_STREET);
   const LightRgb deep = pal.deep;
   const LightRgb halo = pal.mid;
   const LightRgb glow = pal.hot;
@@ -346,6 +365,11 @@ void renderStarTrail(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, fl
   const float boost = 0.55f + 0.45f * norm;
   const bool parked = (norm < 0.04f);
 
+  const ThemePalette pal = gActivePal
+      ? ThemePalette{rgbFromHex(gActivePal->bg), rgbFromHex(gActivePal->primary),
+                     rgbFromHex(gActivePal->secondary)}
+      : PAL_DRIFT;
+
   const float headPos = gClk.starFlow * 120.0f;
   const float TAIL = 13.0f;
 
@@ -405,9 +429,9 @@ void renderNightFlame(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.flameRise = advancePhase(gClk.flameRise, dt, 1.35f);
   gClk.flameHeat = advancePhase(gClk.flameHeat, dt, 0.65f);
 
-  const LightRgb violet = PAL_FORZA.deep;   // (56, 0, 74)
-  const LightRgb ember  = PAL_FORZA.mid;    // (168, 18, 0)
-  const LightRgb amber  = PAL_FORZA.hot;    // (255, 150, 24)
+  const LightRgb violet = gActivePal ? rgbFromHex(gActivePal->bg)        : PAL_FORZA.deep;   // (56, 0, 74)
+  const LightRgb ember  = gActivePal ? rgbFromHex(gActivePal->primary)   : PAL_FORZA.mid;    // (168, 18, 0)
+  const LightRgb amber  = gActivePal ? rgbFromHex(gActivePal->secondary) : PAL_FORZA.hot;    // (255, 150, 24)
   const LightRgb hot    = rgbOf(255, 214, 120); // 比调色板高光更亮的黄白热核
 
   for (uint8_t x = 0; x < 16; x++) {
@@ -453,7 +477,8 @@ void renderPoliceStrobe(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   const bool onL = burstL && ((static_cast<int>(ph * 18.0f) & 1) == 0);
   const bool onR = burstR && ((static_cast<int>((ph - 0.50f) * 18.0f) & 1) == 0);
 
-  const LightRgb redC = rgbOf(255, 0, 8), blueC = rgbOf(0, 28, 255);
+  const LightRgb redC  = gActivePal ? rgbFromHex(gActivePal->primary)   : rgbOf(255, 0, 8);
+  const LightRgb blueC = gActivePal ? rgbFromHex(gActivePal->secondary) : rgbOf(0, 28, 255);
   const LightRgb dimRed = mul1(redC, 0.10f), dimBlue = mul1(blueC, 0.10f);
 
   for (uint8_t x = 0; x < 16; x++) {
@@ -604,7 +629,9 @@ void renderCyberPulse(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, f
   gClk.cyberScan  = advancePhase(gClk.cyberScan, dt, 0.80f);
   gClk.cyberUnder = advancePhase(gClk.cyberUnder, dt, 0.35f + 1.15f * fabsf(normV));
 
-  const LightRgb cyan = rgbOf(0, 228, 255), magenta = rgbOf(235, 0, 175), deepBg = rgbOf(8, 14, 34);
+  const LightRgb cyan    = gActivePal ? rgbFromHex(gActivePal->primary)   : rgbOf(0, 228, 255);
+  const LightRgb magenta = gActivePal ? rgbFromHex(gActivePal->secondary) : rgbOf(235, 0, 175);
+  const LightRgb deepBg  = gActivePal ? rgbFromHex(gActivePal->bg)        : rgbOf(8, 14, 34);
   const float center = 0.5f + 0.5f * sinf(gClk.cyberScan * TWO_PI_F);
   for (uint8_t x = 0; x < 16; x++) {
     const float ux = static_cast<float>(x) / 15.0f;
@@ -635,6 +662,23 @@ void renderCyberPulse(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& tel, f
 }
 
 // ---- Mode 6: Aurora Wave ----
+// RGB → 0..255 Hue（极光用 primary/secondary 当色带两端）
+inline uint8_t hueOfRgb(const LightRgb& c) {
+  const float r = c.r / 255.0f, g = c.g / 255.0f, b = c.b / 255.0f;
+  const float mx = fmaxf(r, fmaxf(g, b));
+  const float mn = fminf(r, fminf(g, b));
+  const float d  = mx - mn;
+  float h = 0.0f;
+  if (d > 1e-6f) {
+    if (mx == r)      h = fmodf((g - b) / d, 6.0f);
+    else if (mx == g) h = (b - r) / d + 2.0f;
+    else              h = (r - g) / d + 4.0f;
+    h /= 6.0f;
+    if (h < 0.0f) h += 1.0f;
+  }
+  return static_cast<uint8_t>(h * 255.0f + 0.5f);
+}
+
 void renderAuroraWave(LightRgb leds[LED_TOTAL_COUNT], float dt) {
   gClk.aurora1 = advancePhase(gClk.aurora1, dt, 0.18f);
   gClk.aurora2 = advancePhase(gClk.aurora2, dt, 0.29f);
@@ -643,7 +687,11 @@ void renderAuroraWave(LightRgb leds[LED_TOTAL_COUNT], float dt) {
     const float w1 = sinf(TWO_PI_F * (gClk.aurora1 + 2.0f * q));
     const float w2 = sinf(TWO_PI_F * (gClk.aurora2 - 3.0f * q));
     const float a  = clamp01(0.5f + 0.28f * w1 + 0.22f * w2);
-    const uint8_t hue = static_cast<uint8_t>(106.0f + 92.0f * a);
+    const uint8_t hueBase = gActivePal ? hueOfRgb(rgbFromHex(gActivePal->primary)) : 106u;
+    const uint8_t hueSpan = gActivePal
+        ? static_cast<uint8_t>((hueOfRgb(rgbFromHex(gActivePal->secondary)) - hueBase) & 0xFFu)
+        : 92u;
+    const uint8_t hue = static_cast<uint8_t>(hueBase + static_cast<uint8_t>(a * static_cast<float>(hueSpan)));
     const uint8_t val = to8((0.28f + 0.72f * a * a) * 255.0f);
     leds[loopLed(p)] = hsvToRgb(hue, 225, val);
   }
@@ -656,9 +704,13 @@ void renderTrackTelemetry(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& te
                                    fabsf(tel.wheelRpm[2]) + fabsf(tel.wheelRpm[3]));
   const float speedNorm = clamp01(avgAbsRpm / 450.0f);
 
+  const LightRgb trkA  = gActivePal ? rgbFromHex(gActivePal->primary)   : rgbOf(0, 220, 120);
+  const LightRgb trkB  = gActivePal ? rgbFromHex(gActivePal->secondary) : rgbOf(255, 70, 0);
+  const LightRgb trkBg = gActivePal ? rgbFromHex(gActivePal->bg)        : rgbOf(6, 12, 18);
+  const LightRgb trkGlow = gActivePal ? trkB : rgbOf(0, 210, 255);
   for (uint8_t x = 0; x < 16; x++) {
     const float dx = fabsf(static_cast<float>(x) - 7.5f) / 7.5f;
-    leds[idxFront(x)] = (dx <= speedNorm) ? mixf(rgbOf(0, 220, 120), rgbOf(255, 70, 0), dx) : rgbOf(6, 12, 18);
+    leds[idxFront(x)] = (dx <= speedNorm) ? mixf(trkA, trkB, dx) : trkBg;
   }
   float yawNorm = tel.yawRateDps / 180.0f;
   if (yawNorm > 1.0f) yawNorm = 1.0f;
@@ -666,8 +718,8 @@ void renderTrackTelemetry(LightRgb leds[LED_TOTAL_COUNT], const CarTelemetry& te
   const float leftGain  = 0.28f + 0.72f * clamp01(-yawNorm);
   const float rightGain = 0.28f + 0.72f * clamp01(yawNorm);
   for (uint8_t y = 0; y < 16; y++) {
-    leds[idxUnderL(y)] = mul1(rgbOf(0, 210, 255), leftGain);
-    leds[idxUnderR(y)] = mul1(rgbOf(0, 210, 255), rightGain);
+    leds[idxUnderL(y)] = mul1(trkGlow, leftGain);
+    leds[idxUnderR(y)] = mul1(trkGlow, rightGain);
   }
   const float slipNorm = clamp01(fabsf(tel.slipEstDeg) / 45.0f);
   const LightRgb slipCol = mixf(rgbOf(130, 0, 10), rgbOf(255, 0, 210), slipNorm);
@@ -941,6 +993,8 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
   if (gClk.lowBatLatched && effBright > 100) effBright = 100;
 
   // L0: Base effect (only reached outside LOCKED - LOCKED is rendered by L5b above)
+  // v2.3.2-rc7：仅当该灯效被 App 改过颜色时才启用自定义三色，否则走原常量。
+  gActivePal = gModePalCustom[lightMode & 0x07u] ? &gModePal[lightMode & 0x07u] : nullptr;
   switch (lightMode) {
     case 0:  renderDomeBreath(outLeds, tel, dt); break;
     case 1:  renderStarTrail(outLeds, tel, dt); break;
@@ -1009,6 +1063,39 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
   if (gClk.lowBatLatched) applyLowBatteryCorners(outLeds, dt);
 
   return mapPerceptualBrightness(effBright);
+}
+
+// ---- v2.3.2-rc7: 每灯效配色的读写（RAM；是否落盘由 net_ota 决定） ----
+LightModePalette lightingGetModePalette(uint8_t mode) {
+  return gModePal[mode & 0x07u];
+}
+
+bool lightingModePaletteCustomized(uint8_t mode) {
+  return gModePalCustom[mode & 0x07u];
+}
+
+void lightingSetModePalette(uint8_t mode, uint32_t bg, uint32_t primary, uint32_t secondary) {
+  const uint8_t m = mode & 0x07u;
+  gModePal[m] = LightModePalette{bg & 0xFFFFFFu, primary & 0xFFFFFFu, secondary & 0xFFFFFFu};
+  gModePalCustom[m] = true;
+  gActivePal = nullptr;  // 下一帧按新值重新取
+}
+
+void lightingResetModePalette(uint8_t mode) {
+  const uint8_t m = mode & 0x07u;
+  static const LightModePalette kDefault[8] = {
+    {0x000E26u, 0x1E84BEu, 0xBAECFFu}, {0x00182Cu, 0x00D0E2u, 0xEC00B2u},
+    {0x38004Au, 0xA81200u, 0xFF9618u}, {0x000000u, 0xFF0008u, 0x001CFFu},
+    {0x000000u, 0x00D4FFu, 0x000000u}, {0x080E22u, 0x00E4FFu, 0xEB00AFu},
+    {0x000000u, 0x22C8FFu, 0x9A5CFFu}, {0x060C12u, 0x00DC78u, 0xFF4600u},
+  };
+  gModePal[m] = kDefault[m];
+  gModePalCustom[m] = false;
+  gActivePal = nullptr;
+}
+
+void lightingResetModePalettes() {
+  for (uint8_t m = 0; m < 8; m++) lightingResetModePalette(m);
 }
 
 #if defined(ARDUINO) || defined(ESP_PLATFORM)

@@ -96,6 +96,10 @@ fun CockpitRootScreen(
     onSaveLightingAsDefault: () -> Unit,
     modeLightBinds: List<Int>,
     onBindModeLight: (driveMode: Int, lightMode: Int) -> Unit,
+    /** v2.3.2-rc7：每灯效三色（mode -> [bg, primary, secondary]） */
+    modePalettes: Map<Int, List<String>> = emptyMap(),
+    onModePalette: (mode: Int?, bg: String?, primary: String?, secondary: String?, reset: Boolean) -> Unit =
+        { _, _, _, _, _ -> },
     // 批次 6：车热点无外网时的两条可执行出路（网络设置 / 已缓存固件），
     // 由 MainActivity 的 openNetworkSettingsForUpdate / useCachedFirmwareFromDrawer 提供
     onOpenNetworkSettings: () -> Unit,
@@ -486,6 +490,8 @@ fun CockpitRootScreen(
                 onSaveLightingAsDefault = onSaveLightingAsDefault,
                 modeLightBinds = modeLightBinds,
                 onBindModeLight = onBindModeLight,
+                modePalettes = modePalettes,
+                onModePalette = onModePalette,
                 onOpenNetworkSettings = onOpenNetworkSettings,
                 onUseCachedFirmware = onUseCachedFirmware,
                 onMatrixPreset = onMatrixPreset,

@@ -1262,6 +1262,53 @@ int main() {
   endSection();
 
   // -------------------------------------------------------------------------
+  section("Per-mode palette: custom colors apply, reset restores factory");
+  {
+    CarTelemetry tel{};
+    tel.safetyState = STATE_ARMED;  // 锁车态会走 L5b 暗呼吸，基灯不渲染
+    LightRgb factory[LED_TOTAL_COUNT];
+    lightingResetClock();
+    (void)lightingComputeFrame(factory, tel, 0.02f, 0, 200, 0);
+    CHECK(!lightingModePaletteCustomized(0));
+
+    lightingSetModePalette(0, 0x000000u, 0xFF0000u, 0x330000u);
+    CHECK(lightingModePaletteCustomized(0));
+    CHECK(lightingGetModePalette(0).primary == 0xFF0000u);
+
+    LightRgb custom[LED_TOTAL_COUNT];
+    lightingResetClock();
+    (void)lightingComputeFrame(custom, tel, 0.02f, 0, 200, 0);
+    int litRed = 0;
+    for (uint16_t i = 0; i < LED_TOTAL_COUNT; i++) if (custom[i].r > 0) litRed++;
+    CHECK(litRed > 0);
+
+    lightingResetModePalette(0);
+    CHECK(!lightingModePaletteCustomized(0));
+    LightRgb again[LED_TOTAL_COUNT];
+    lightingResetClock();
+    (void)lightingComputeFrame(again, tel, 0.02f, 0, 200, 0);
+    bool identical = true;
+    for (uint16_t i = 0; i < LED_TOTAL_COUNT; i++) {
+      if (factory[i].r != again[i].r || factory[i].g != again[i].g || factory[i].b != again[i].b) {
+        identical = false;
+        break;
+      }
+    }
+    CHECK(identical);
+
+    // 极光用 primary/secondary 当色带两端：都设红 → 至少半个环偏红
+    lightingSetModePalette(6, 0x000000u, 0xFF0000u, 0xFF0000u);
+    lightingResetClock();
+    (void)lightingComputeFrame(again, tel, 0.02f, 6, 200, 0);
+    int reddish = 0;
+    for (uint16_t i = 0; i < LED_TOTAL_COUNT; i++) if (again[i].r > again[i].b) reddish++;
+    CHECK(reddish > LED_TOTAL_COUNT / 2);
+    lightingResetModePalettes();
+    CHECK(!lightingModePaletteCustomized(6));
+  }
+  endSection();
+
+  // -------------------------------------------------------------------------
   std::cout << "\n============================================================\n";
   std::cout << "checks executed : " << g_checks << "\n";
   std::cout << "checks failed   : " << g_failures << "\n";

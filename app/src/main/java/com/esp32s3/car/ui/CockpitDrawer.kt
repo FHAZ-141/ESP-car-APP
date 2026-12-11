@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -75,6 +76,10 @@ fun RightControlDrawer(
     onSaveLightingAsDefault: () -> Unit,
     modeLightBinds: List<Int>,
     onBindModeLight: (driveMode: Int, lightMode: Int) -> Unit,
+    /** v2.3.2-rc7：每灯效三色 */
+    modePalettes: Map<Int, List<String>> = emptyMap(),
+    onModePalette: (mode: Int?, bg: String?, primary: String?, secondary: String?, reset: Boolean) -> Unit =
+        { _, _, _, _, _ -> },
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (enable: Boolean, colorHex: String, rows: List<String>) -> Unit,
@@ -193,6 +198,8 @@ fun RightControlDrawer(
                 onSaveLightingAsDefault = onSaveLightingAsDefault,
                 modeLightBinds = modeLightBinds,
                 onBindModeLight = onBindModeLight,
+                modePalettes = modePalettes,
+                onModePalette = onModePalette,
                 onMatrixPreset = onMatrixPreset,
                 onMatrixToggleCell = onMatrixToggleCell,
                 onMatrixApplyCustom = onMatrixApplyCustom
@@ -277,6 +284,8 @@ private fun LightingDrawerTab(
     onSaveLightingAsDefault: () -> Unit,
     modeLightBinds: List<Int>,
     onBindModeLight: (Int, Int) -> Unit,
+    modePalettes: Map<Int, List<String>> = emptyMap(),
+    onModePalette: (Int?, String?, String?, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (Boolean, String, List<String>) -> Unit
@@ -410,7 +419,43 @@ private fun LightingDrawerTab(
         )
     }
 
-    // 3. 尾灯 4×18 像素灯语（预设 + 可点击手绘画板）
+    // 3. v2.3.2-rc7 每灯效配色：预设管「怎么动」，颜色用户可调（固件 set_light_pal）
+    Text("灯效 $lightMode 配色（底色 / 主色 / 辅色）", color = palette.textMuted, fontSize = 11.sp)
+    val palForMode = modePalettes[lightMode] ?: listOf("#000000", "#00D4FF", "#000000")
+    listOf("底色", "主色", "辅色").forEachIndexed { idx, name ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(name, color = palette.textPrimary, fontSize = 10.sp, modifier = Modifier.width(24.dp))
+            listOf(
+                "#00D4FF", "#0066FF", "#22C8FF", "#00DC78", "#FF4600",
+                "#FF0008", "#EC00B2", "#9A5CFF", "#FFD600", "#FFFFFF"
+            ).forEach { hex ->
+                val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
+                Box(
+                    modifier = Modifier
+                        .size(if (on) 18.dp else 14.dp)
+                        .clip(CircleShape)
+                        .background(parseHexColor(hex, palette.accent))
+                        .border(
+                            if (on) 2.dp else 1.dp,
+                            if (on) palette.textPrimary else palette.panelBorder,
+                            CircleShape
+                        )
+                        .clickable {
+                            val bg = if (idx == 0) hex else palForMode.getOrElse(0) { "#000000" }
+                            val pri = if (idx == 1) hex else palForMode.getOrElse(1) { "#00D4FF" }
+                            val sec = if (idx == 2) hex else palForMode.getOrElse(2) { "#000000" }
+                            onModePalette(lightMode, bg, pri, sec, false)
+                        }
+                )
+            }
+        }
+    }
+    DrawerChip("恢复该灯效出厂色", false, palette) { onModePalette(lightMode, null, null, null, true) }
+
+    // 4. 尾灯 4×18 像素灯语（预设 + 可点击手绘画板）
     Text("尾灯 4×18 像素灯语（预设 + 点击格点手绘）", color = palette.textMuted, fontSize = 11.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         MatrixPresets.PRESETS.keys.forEach { sign ->
