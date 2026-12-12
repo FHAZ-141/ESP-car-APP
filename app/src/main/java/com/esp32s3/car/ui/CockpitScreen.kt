@@ -281,7 +281,7 @@ fun CockpitRootScreen(
                     drawerOpen = !drawerOpen
                     if (drawerOpen) onMacroOpenChange(false)
                 },
-                onEstop = onEstop
+                onEstop = onEstop,
                 drawerOpen = drawerOpen
             )
 
