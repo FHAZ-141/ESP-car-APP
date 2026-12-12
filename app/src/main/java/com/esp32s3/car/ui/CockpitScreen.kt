@@ -486,20 +486,25 @@ fun CockpitRootScreen(
                 // 现在改为 BottomEnd + 顶部让出 TopHudBar 的高度，保证急停始终可见可点。
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    // 先让位再 fillMaxHeight：反过来写会按「满屏高 + 72dp 内距」测量，
+                    // 结果超出父约束、底部被裁，看起来像没占满整列。
                     .fillMaxHeight()
                     .shadow(24.dp, RoundedCornerShape(8.dp))
                     // [C1] 原来用 0.88f 按屏幕高比例让位，小屏/分屏（heightDp < 600）时
                     // 让出的 12% 不足 TopHudBar 高度，抽屉仍会压住 ESTOP。改成固定顶部内距，
                     // 与屏幕高度无关。TopHudBar 内最高子项是 56dp 的 ESTOP，加外层 8dp
                     // 纵向内距约 64dp，这里给 72dp 保留余量。
-                    .padding(top = TopHudReservedHeight)
-                    .padding(end = 6.dp, bottom = 6.dp)
+                    // 用户 2026-12-12：抽屉直接盖住顶栏（含 ESTOP），调试时不需要急停按钮，
+                    // 让右侧竖列从顶到底占满；关闭抽屉后 ESTOP 照旧可点。
+                    .padding(top = 6.dp, end = 6.dp, bottom = 6.dp)
                     .width(drawerWidth),
                 palette = palette,
                 telemetry = telemetry,
                 // D3.3 11 状态预览：根屏真实本机状态（touchBrake 是 0..1000 触控轴，>0 视为踩下）
                 turnMode = turnMode,
-                touchBrake = touchBrake > 0,
+                // 与固件 lighting_engine.cpp 的 realBrake 门槛一致（brakeRaw > 50），
+                // 否则 5% 行程内 App 显示刹车而实车不亮。
+                touchBrake = touchBrake > 50,
                 touchHandbrake = touchHandbrake,
                 estopActive = estopActive,
                 activeTab = drawerTab,

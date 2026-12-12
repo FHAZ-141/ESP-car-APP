@@ -267,7 +267,7 @@ fun RightControlDrawer(
                         .fillMaxSize()
                         .verticalScroll(contentScroll)
                         .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
         when (activeTab) {
             0 -> LightingDrawerTab(
@@ -414,7 +414,8 @@ private fun modeColorsFor(mode: Int, customColorHex: String): List<String> =
             scaleHexBrightness(customColorHex, 0.08f)
         )
     } else {
-        BuiltinModeColors[mode] ?: listOf("#000000", "#00D4FF", "#000000")
+        // 兜底也必须是 modeColorsFor 的返回值约定 [主, 辅, 底]，否则调用方按 [底,主,辅] 取会拿到纯黑
+        BuiltinModeColors[mode] ?: listOf("#00D4FF", "#000000", "#000000")
     }
 
 /** 安全覆盖提示：列表页与二级页共用同一段文案，避免两处走偏（规格 D4「LOCKED / FAULT 期间」）。 */
@@ -742,14 +743,14 @@ private fun LightingDrawerTab(
     // 覆盖层绝不回写车端 NVS，也不会被这里的改动改写。二级页复用同一段文案。
     LightingSafetyOverrideNotice(safetyState, palette)
 
-    // 批次 8：只读说明（三个可见驾驶模式 ≠ 八套灯效；覆盖层语义；持久化边界）
+    // 批次 8 / 用户 2026-12-12：只读说明压成两行小字——纵向空间优先留给设置项。
+    // 细节（软刹≠脚刹、手刹优先级、切模式不覆盖）挪到 docs/UI-T003-A-抽屉重排方案.md。
     Text(
-        text = "三个驾驶模式（普通 / 漂移正常 / Forza）与下面八套灯效 0..7 是两个独立入口：\n" +
-            "模式决定推荐基灯，灯效可以自己选。锁车 = 冷蓝安静呼吸（亮度上限 45）；故障 = 全红 2Hz；\n" +
-            "低电 = 四角红闪；网络软刹是红色后排，它不是脚刹；v2.3.0 起 ARMED 时真踩刹车走整片大红、\n" +
-            "手刹是后排中下琥珀脉动（优先级低于转向灯）。切驾驶模式不会持久覆盖你保存的灯效。",
+        text = "驾驶模式决定推荐基灯，灯效可另选；锁车=冷蓝呼吸、故障=全红 2Hz、低电=四角红闪。\n" +
+            "切模式不会覆盖你保存的灯效。",
         color = palette.textMuted,
-        fontSize = 10.sp
+        fontSize = 9.sp,
+        lineHeight = 11.sp
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("应用推荐灯效", false, palette, onClick = onApplyRecommendedLighting)
@@ -819,10 +820,9 @@ private fun LightingDrawerTab(
     }
     // 三色取当前灯效的固件配色/内置表；解析失败时分别回落到枚举里集中的默认色。
     val previewHexes = modePalettes[lightMode]
-        ?: modeColorsFor(lightMode, customColorHex).let { c ->
-            // modeColorsFor 的序是 [主, 辅, 底]，本预览与固件 palette 都按 [底, 主, 辅]
-            if (lightMode == 4) listOf(c[2], c[0], c[1]) else c
-        }
+        // modeColorsFor 的序是 [主, 辅, 底]，本预览与固件 palette 都按 [底, 主, 辅]，
+        // 所以**所有** mode 都要重排（早先只对 mode 4 重排，其余 7 个 mode 前进态三色全错位）。
+        ?: modeColorsFor(lightMode, customColorHex).let { c -> listOf(c[2], c[0], c[1]) }
     val previewBg = parseHexColor(previewHexes.getOrNull(0) ?: "", LightPreviewState.STANDBY.color)
     val previewPri = parseHexColor(previewHexes.getOrNull(1) ?: "", LightPreviewState.FORWARD.color)
     val previewSec = parseHexColor(previewHexes.getOrNull(2) ?: "", LightPreviewState.FORWARD.color)
@@ -932,7 +932,7 @@ private fun LightingDrawerTab(
 private enum class LightPreviewState(val label: String, val color: Color, val note: String) {
     FAULT("故障", Color(0xFFE23B4A), "车端安全态/急停，全车红静态亮相，确定性映射"),
     LOCKED("锁定", LightingStateColors.locked, "车端安全态，冷蓝灰呼吸取中间亮度，确定性映射"),
-    LOW_BATTERY("低电", LightingStateColors.lowBattery, "车端电压 < 10.6V，四角红，确定性映射"),
+    LOW_BATTERY("低电", LightingStateColors.lowBattery, "车端电压 < 10.2V 触发四角红、≥ 10.6V 恢复（L6 迟滞）"),
     TURN("双闪/转向", LightingStateColors.turn, "按本机输入预览，车端未回传；双闪双侧、转向单侧外侧"),
     SOFT_BRAKE("软刹", LightingStateColors.brake, "车端安全态，后排大红、外侧让位转向，确定性映射"),
     BRAKE("刹车", LightingStateColors.brake, "按本机刹车输入预览，车端未回传；后排大红"),
