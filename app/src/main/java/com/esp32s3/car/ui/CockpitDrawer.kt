@@ -757,8 +757,8 @@ private fun LightingDrawerTab(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        DrawerChip("应用推荐灯效", false, palette, minWidth = 108.dp, onClick = onApplyRecommendedLighting)
-        DrawerChip("保存为默认灯效", false, palette, minWidth = 108.dp, onClick = onSaveLightingAsDefault)
+        DrawerChip("应用推荐", false, palette, minWidth = 108.dp, onClick = onApplyRecommendedLighting)
+        DrawerChip("保存默认", false, palette, minWidth = 108.dp, onClick = onSaveLightingAsDefault)
     }
 
     // v2.3.1：三个模式的灯效绑定（点一下在 0..7 里循环，同时写入 App 本地与车端 NVS）
