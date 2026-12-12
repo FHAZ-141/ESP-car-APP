@@ -497,6 +497,11 @@ fun CockpitRootScreen(
                     .width(drawerWidth),
                 palette = palette,
                 telemetry = telemetry,
+                // D3.3 11 状态预览：根屏真实本机状态（touchBrake 是 0..1000 触控轴，>0 视为踩下）
+                turnMode = turnMode,
+                touchBrake = touchBrake > 0,
+                touchHandbrake = touchHandbrake,
+                estopActive = estopActive,
                 activeTab = drawerTab,
                 simLayer = simLayer,
                 lightMode = lightMode,
