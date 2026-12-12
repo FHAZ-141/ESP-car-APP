@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -439,6 +440,8 @@ private fun LightingModeRow(
             color = if (inUse) palette.accent else palette.textPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         // 三色顺序固定为主 / 辅 / 底；9sp 小字同样按这个顺序标注
@@ -478,6 +481,7 @@ private fun LightingModeDetail(
     customSpeed: Int,
     safetyState: SafetyState,
     modePalettes: Map<Int, List<String>>,
+    onSaveLightingAsDefault: () -> Unit,
     onBack: () -> Unit,
     onLightChange: (Int?, Int, String, Int, Int) -> Unit,
     onModePalette: (Int?, String?, String?, String?, Boolean) -> Unit
@@ -501,6 +505,7 @@ private fun LightingModeDetail(
 
     LightingSafetyOverrideNotice(safetyState, palette)
 
+    if (mode == 4) {
     DrawerSectionTitle("三色预览（主 / 辅 / 底）", palette)
     listOf("主色", "辅色", "底色").forEachIndexed { idx, label ->
         Row(
@@ -518,7 +523,6 @@ private fun LightingModeDetail(
             Text(colors[idx], color = palette.textMuted, fontSize = 10.sp)
         }
     }
-    if (mode == 4) {
         Text(
             text = "协议只有一个 color 字段：辅色/底色由主色按 60% / 8% 亮度推导。",
             color = palette.textMuted,
@@ -540,7 +544,7 @@ private fun LightingModeDetail(
                     modifier = Modifier.width(24.dp).padding(top = 3.dp)
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    LightSwatchHexes.chunked(5).forEach { chunk ->
+                    (LightSwatchHexes + listOf("#C4A574", "#FF8A00")).chunked(5).forEach { chunk ->
                         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                             chunk.forEach { hex ->
                                 val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
@@ -586,7 +590,7 @@ private fun LightingModeDetail(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            listOf("#00D4FF" to "青", "#FFD600" to "黄", "#FF3366" to "红", "#00FF88" to "绿", "#FFFFFF" to "白")
+            listOf("#00D4FF" to "青色", "#FFD600" to "黄色", "#FF3366" to "红色", "#00FF88" to "绿色", "#FFFFFF" to "白色")
                 .forEach { (hex, name) ->
                     DrawerChip(name, customColorHex.equals(hex, ignoreCase = true), palette) {
                         onLightChange(null, lightBright, hex, customPattern, customSpeed)
@@ -626,13 +630,16 @@ private fun LightingModeDetail(
         Text("速度：此灯效速度由固件决定", color = palette.textMuted, fontSize = 10.sp)
     }
 
-    DrawerSectionTitle("恢复默认", palette)
+    DrawerSectionTitle("保存 / 恢复", palette)
+    DrawerChip("保存为默认灯效", false, palette, onClick = onSaveLightingAsDefault)
     DrawerChip("恢复默认", false, palette) {
         if (mode == 4) {
             onLightChange(null, lightBright, "#00D4FF", 1, 5)
             resetHint = "已恢复自定义颜色 / 图案 / 速度（未写入车端 NVS）"
         } else {
-            resetHint = "已按固件出厂三色恢复本机预览；本次没有本地存储，不下发车端"
+            // 走固件 set_light_pal(restore=true)：恢复该灯效出厂三色并写入 NVS
+            onModePalette(mode, null, null, null, true)
+            resetHint = "已恢复灯效 $mode 的出厂三色（已下发车端并写入 NVS）"
         }
     }
     if (resetHint.isNotEmpty()) {
@@ -687,6 +694,7 @@ private fun LightingDrawerTab(
             customSpeed = customSpeed,
             safetyState = safetyState,
             modePalettes = modePalettes,
+            onSaveLightingAsDefault = onSaveLightingAsDefault,
             onBack = { detailMode = null },
             onLightChange = onLightChange,
             onModePalette = onModePalette
