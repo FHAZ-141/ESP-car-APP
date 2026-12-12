@@ -179,21 +179,24 @@ fun RightControlDrawer(
                 palette.panelBorder,
                 RoundedCornerShape(palette.cornerRadius)
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
-                    "外设抽屉",
+                    segmentLabels[segment].first,
                     color = palette.textPrimary,
-                    fontSize = 15.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                Text(segmentLabels[segment].second, color = palette.textMuted, fontSize = 10.sp)
+                Text("外设抽屉", color = palette.textMuted, fontSize = 10.sp)
             }
             // 关闭键保持 48dp 命中区
             Box(
@@ -214,7 +217,7 @@ fun RightControlDrawer(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             DrawerSegmentRail(
                 labels = segmentLabels,
@@ -526,26 +529,34 @@ private fun LightingDrawerTab(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     LightSwatchHexes.chunked(5).forEach { chunk ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                             chunk.forEach { hex ->
                                 val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
                                 Box(
+                                    // 命中区 34dp（卡片内宽 182dp 的上限：5×34 + 4×3 = 182），
+                                    // 视觉点恒定 17dp，选中只改描边，避免选中瞬间整行重排
                                     modifier = Modifier
-                                        .size(if (on) 18.dp else 14.dp)
-                                        .clip(CircleShape)
-                                        .background(parseHexColor(hex, palette.accent))
-                                        .border(
-                                            if (on) 2.dp else 1.dp,
-                                            if (on) palette.textPrimary else palette.panelBorder,
-                                            CircleShape
-                                        )
+                                        .size(34.dp)
                                         .clickable {
                                             val bg = if (idx == 0) hex else palForMode.getOrElse(0) { "#000000" }
                                             val pri = if (idx == 1) hex else palForMode.getOrElse(1) { "#00D4FF" }
                                             val sec = if (idx == 2) hex else palForMode.getOrElse(2) { "#000000" }
                                             onModePalette(lightMode, bg, pri, sec, false)
-                                        }
-                                )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(17.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColor(hex, palette.accent))
+                                            .border(
+                                                if (on) 2.dp else 1.dp,
+                                                if (on) palette.textPrimary else palette.panelBorder,
+                                                CircleShape
+                                            )
+                                    )
+                                }
                             }
                         }
                     }

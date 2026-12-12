@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -65,6 +66,9 @@ private const val KnobDiameterRatio = 0.36f
 
 /** 顶栏（HudPill/MinCriticalTouchTarget + 8dp 内外距）保留高度：遮罩与抽屉都从这条线往下开始 */
 private val TopHudReservedHeight = 72.dp
+
+/** 状态条（含重连/强制接管/故障明细三个 48dp 胶囊）保留高度：遮罩要让它保持可点 */
+private val StatusBannerReservedHeight = 52.dp
 
 @Composable
 fun CockpitRootScreen(
@@ -461,13 +465,14 @@ fun CockpitRootScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = TopHudReservedHeight)
+                    .padding(top = TopHudReservedHeight + StatusBannerReservedHeight)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { drawerOpen = false }
                     .semantics { contentDescription = "关闭外设抽屉" }
             )
+            val paletteDrawerShape = RoundedCornerShape(8.dp)
             RightControlDrawer(
                 // [P0-1] 原来用 CenterEnd + fillMaxHeight，抽屉整列覆盖到屏幕最上方，
                 // 把顶栏右段的「外设抽屉 / 锁车解锁 / ESTOP」整块压住——抽屉开着就按不到急停。
@@ -475,11 +480,18 @@ fun CockpitRootScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .fillMaxHeight()
+                    .shadow(
+                        elevation = 24.dp,
+                        shape = RoundedCornerShape(paletteDrawerShape),
+                        ambientColor = palette.shadow,
+                        spotColor = palette.shadow
+                    )
                     // [C1] 原来用 0.88f 按屏幕高比例让位，小屏/分屏（heightDp < 600）时
                     // 让出的 12% 不足 TopHudBar 高度，抽屉仍会压住 ESTOP。改成固定顶部内距，
                     // 与屏幕高度无关。TopHudBar 内最高子项是 56dp 的 ESTOP，加外层 8dp
                     // 纵向内距约 64dp，这里给 72dp 保留余量。
                     .padding(top = TopHudReservedHeight)
+                    .padding(end = 6.dp, bottom = 6.dp)
                     .width(drawerWidth),
                 palette = palette,
                 telemetry = telemetry,
