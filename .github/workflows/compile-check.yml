@@ -1,6 +1,8 @@
 name: Compile Check (App debug APK, no release)
 
 # 只做编译验证，不发版、不打 tag：给 UI 重构这类「先要一个能装包」的批次用。
+# 失败时把 Kotlin/AGP 的 error 行以 check-run annotation 的形式抛出来，
+# 这样在没有 GH_TOKEN 的机器上也能通过公开 API 读到具体报错。
 on:
   push:
     branches:
@@ -22,8 +24,20 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Assemble Debug
-        run: gradle assembleDebug --stacktrace
+        shell: bash
+        run: |
+          set +e
+          gradle assembleDebug --stacktrace > build.log 2>&1
+          status=$?
+          tail -n 60 build.log
+          if [ $status -ne 0 ]; then
+            grep -E "^e: |^w: .*error|FAILURE:|error:" build.log | head -n 20 | while IFS= read -r line; do
+              echo "::error title=compile::${line}"
+            done
+          fi
+          exit $status
       - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk

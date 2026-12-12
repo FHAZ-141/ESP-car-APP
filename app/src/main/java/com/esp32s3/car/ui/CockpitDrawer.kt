@@ -892,7 +892,7 @@ private fun PeripheralsDrawerTab(
         OutlinedTextField(
             value = songNameText,
             onValueChange = { songNameText = it.take(16) },
-            label = { Text("歌名（可空）") },
+            label = { Text("歌名", fontSize = 10.sp) },
             modifier = Modifier.weight(1f).height(56.dp),
             singleLine = true
         )
