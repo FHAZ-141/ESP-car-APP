@@ -66,6 +66,7 @@ constexpr float    ROLLOVER_DEG     = 55.0f;  // Auto-cutoff tilt threshold
 constexpr uint32_t ROLLOVER_DEBOUNCE_MS = 300; // [待实车标定] Sustained >55 deg confirmation (200-400ms) before FAULT_ROLLOVER
 
 constexpr uint16_t LED_TOTAL_COUNT  = 120;    // 0..15 front DRL, 16..47 underglow, 48..119 rear 4x18
+constexpr uint8_t  LIGHT_MODE_COUNT = 12;     // v2.3.2-rc8+: 灯效 0..11（net_ota 的 modeLightBind[8] 是驾驶模式数量，不随之扩容）
 constexpr uint16_t LED_MAX_MA       = 1500;   // FastLED software power limit (paired with 1.85A FU2 PPTC)
 constexpr uint8_t  MATRIX_ROWS      = 4;
 constexpr uint8_t  MATRIX_COLS      = 18;

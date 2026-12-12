@@ -209,7 +209,7 @@ check('WAIT_TELEMETRY' in gate_kt and 'UNLOCK_LONG_PRESS_MS' in gate_kt,
 doc = read(os.path.join(ROOT, r'docs\CAR_INTERFACE_AND_FEATURES.md'))
 check('LOCKED 仍保留 L0 预览' not in doc,
       'Doc no longer claims LOCKED keeps L0 preview')
-check('`0..7`' in doc or '0..7' in doc, 'Doc states set_light.mode is 0..7')
+check('`0..11`' in doc or '0..11' in doc, 'Doc states set_light.mode is 0..11')
 check('L4b' in doc, 'Doc documents L4b real brake/handbrake layer')
 
 # 批次 9：set_light.persist 三态（会话主题不写 NVS）+ 版本门控
