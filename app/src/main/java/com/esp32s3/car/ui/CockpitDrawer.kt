@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.audio.BuzzerTextParser
 import com.esp32s3.car.protocol.AppUpdateManager
@@ -171,6 +172,7 @@ fun RightControlDrawer(
         "给它检查一下" to "诊断 / OTA"
     )
     val contentScroll = rememberScrollState()
+    val drawerScope = rememberCoroutineScope()
     LaunchedEffect(segment) { contentScroll.scrollTo(0) }
 
     Column(
@@ -279,6 +281,7 @@ fun RightControlDrawer(
                 onSaveLightingAsDefault = onSaveLightingAsDefault,
                 modeLightBinds = modeLightBinds,
                 onBindModeLight = onBindModeLight,
+                onEnterDetail = { drawerScope.launch { contentScroll.scrollTo(0) } },
                 modePalettes = modePalettes,
                 onModePalette = onModePalette,
                 onMatrixPreset = onMatrixPreset,
@@ -668,6 +671,7 @@ private fun LightingDrawerTab(
     onSaveLightingAsDefault: () -> Unit,
     modeLightBinds: List<Int>,
     onBindModeLight: (Int, Int) -> Unit,
+    onEnterDetail: () -> Unit = {},
     modePalettes: Map<Int, List<String>> = emptyMap(),
     onModePalette: (Int?, String?, String?, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
     onMatrixPreset: (String) -> Unit,
@@ -781,6 +785,7 @@ private fun LightingDrawerTab(
                     onLightChange(n, lightBright, customColorHex, customPattern, customSpeed)
                 }
                 detailMode = n
+                onEnterDetail()
             }
         }
     }
