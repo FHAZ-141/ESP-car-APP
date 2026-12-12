@@ -411,7 +411,7 @@ private fun LightingDrawerTab(
     }
 
     // v2.3.1：三个模式的灯效绑定（点一下在 0..7 里循环，同时写入 App 本地与车端 NVS）
-    Text("模式灯效绑定（点一下在灯效 0..5 里循环，App 与小车各存一份）", color = palette.textMuted, fontSize = 11.sp)
+    DrawerSectionTitle("模式灯效绑定（点一下在灯效 0..5 里循环，App 与小车各存一份）", palette)
     DriveModePreset.VISIBLE_MODES.forEach { preset ->
         val dm = preset.mode
         val bind = modeLightBinds.getOrNull(dm) ?: -1
@@ -433,7 +433,7 @@ private fun LightingDrawerTab(
     }
 
     // 1. 状态模拟 L0-L7 + 三区点阵实时预览（1×16 前灯、2×16 底盘、4×18 尾灯）
-    Text("车端状态模拟 (L0–L7) · 三区点阵预览", color = palette.textMuted, fontSize = 11.sp)
+    DrawerSectionTitle("车端状态模拟 (L0–L7) · 三区点阵预览", palette)
     val simLabels = listOf("L0行驶", "L1侧滑", "L2倒车", "L3转向", "L4软刹", "L5锁车", "L6低电", "L7故障")
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // T-003：卡片内宽 168dp，8 个 chip 放不进两行 4 列（≈228dp），交给 FlowRow 自然换行
@@ -456,7 +456,7 @@ private fun LightingDrawerTab(
     )
 
     // 2. 8 种基础灯效 (0..7) + 亮度 + 自定义参数
-    Text("基础灯效 (0..7)", color = palette.textMuted, fontSize = 11.sp)
+    DrawerSectionTitle("基础灯效 (0..7)", palette)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CarProtocolConfig.LIGHT_MODE_NAMES.chunked(2).forEachIndexed { rowIdx, pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -479,7 +479,7 @@ private fun LightingDrawerTab(
     )
 
     if (lightMode == 4) {
-        Text("自定义灯效：颜色 / 图案(0..3) / 速度($customSpeed)", color = palette.textMuted, fontSize = 11.sp)
+        DrawerSectionTitle("自定义灯效：颜色 / 图案(0..3) / 速度($customSpeed)", palette)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("#00D4FF" to "青", "#FFD600" to "黄", "#FF3366" to "红", "#00FF88" to "绿", "#FFFFFF" to "白")
                 .forEach { (hex, name) ->
@@ -513,7 +513,7 @@ private fun LightingDrawerTab(
             fontSize = 10.sp
         )
     } else {
-        Text("灯效 $lightMode 配色（底色 / 主色 / 辅色）", color = palette.textMuted, fontSize = 11.sp)
+        DrawerSectionTitle("灯效 $lightMode 配色（底色 / 主色 / 辅色）", palette)
         val palForMode = modePalettes[lightMode] ?: listOf("#000000", "#00D4FF", "#000000")
         listOf("底色", "主色", "辅色").forEachIndexed { idx, name ->
             // T-003：168dp 放不下「标签 + 10 色点」（≈198dp），按设计稿拆两排、每排 5 个
@@ -569,7 +569,7 @@ private fun LightingDrawerTab(
 
     if (showMatrix) {
     // 4. 尾灯 4×18 像素灯语（预设 + 可点击手绘画板）
-    Text("尾灯 4×18 像素灯语（预设 + 点击格点手绘）", color = palette.textMuted, fontSize = 11.sp)
+    DrawerSectionTitle("尾灯 4×18 像素灯语（预设 + 点击格点手绘）", palette)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         MatrixPresets.PRESETS.keys.forEach { sign ->
             DrawerChip(sign, false, palette) { onMatrixPreset(sign) }
@@ -1303,6 +1303,18 @@ private fun MaintenanceDrawerTab(
  * 且 clickable 永远生效 —— 于是"当前 ARMED 行驶态，请先锁车再刷写"这种看着是灰色的
  * 提示，点下去照样会执行。现在新增独立的 enabled，禁用时既不可点、也给出无障碍禁用态。
  */
+/** [B-011] 抽屉小节标题：12sp / 半粗 / 主色 85%，与 10–11sp 说明文字拉开一档层级。 */
+@Composable
+private fun DrawerSectionTitle(text: String, palette: CockpitPalette) {
+    Text(
+        text,
+        color = palette.textPrimary.copy(alpha = 0.85f),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.2.sp,
+    )
+}
+
 @Composable
 private fun DrawerChip(
     text: String,
