@@ -225,7 +225,9 @@ fun CockpitRootScreen(
     ) {
         val form = classifyFormFactor(maxWidth.value, maxHeight.value)
         val stickSize = when (form) {
-            CockpitFormFactor.ULTRA_WIDE_PHONE -> 136.dp
+            // [B-007] 横屏手机中区净高约 163dp：摇杆 136 + 间距 4 + 标签 16 = 156，
+            // 再叠加底栏外边距就把「左右打方向」裁掉一半。收到 122 留出标签行。
+            CockpitFormFactor.ULTRA_WIDE_PHONE -> 122.dp
             CockpitFormFactor.WIDE_TABLET -> 154.dp
             CockpitFormFactor.SQUARE_FOLDABLE -> 142.dp
         }
@@ -362,7 +364,8 @@ fun CockpitRootScreen(
                 }
             } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    // [B-008] 右列贴屏缘太紧，两侧各留 8dp，摇杆与「按住手刹」不再顶到边
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
