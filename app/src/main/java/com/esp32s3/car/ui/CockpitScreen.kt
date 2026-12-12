@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -1710,13 +1711,15 @@ private fun TabletTelemetryRail(
 ) {
     val fresh = telemetry.connected && !telemetry.telemetryStale
     val rpm = telemetry.wheelRpm
-    val rpmMax = maxOf(1, rpm.maxOfOrNull { kotlin.math.abs(it) } ?: 1)
+    // [T-008] 基准改成「档位标称转速」而非每帧最大值，避免条长抖动、跨时刻不可比
+    val rpmRef = 407f * GEAR_SPEED_RATIOS[(gear - 1).coerceIn(0, GEAR_SPEED_RATIOS.size - 1)]
     Column(
         modifier = modifier
             .fillMaxHeight()
             .clip(RoundedCornerShape(10.dp))
             .background(palette.panelBg)
             .border(1.dp, palette.panelBorder, RoundedCornerShape(10.dp))
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1725,8 +1728,17 @@ private fun TabletTelemetryRail(
         // 四轮 RPM：条宽按最大值归一，负值（倒车）用 danger 色
         listOf("FL", "FR", "RL", "RR").forEachIndexed { idx, name ->
             val v = rpm.getOrElse(idx) { 0 }
-            val frac = kotlin.math.abs(v).toFloat() / rpmMax
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val frac = kotlin.math.abs(v).toFloat() / rpmRef
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = if (fresh) {
+                        "$name 转速 ${kotlin.math.abs(v)}，${if (v < 0) "倒车" else "前进"}"
+                    } else {
+                        "$name 无遥测"
+                    }
+                }
+            ) {
                 Text(name, color = palette.textMuted, fontSize = 10.sp, modifier = Modifier.width(22.dp))
                 Box(
                     modifier = Modifier
