@@ -567,7 +567,7 @@ class CarNetworkClient(private val context: Context) {
         val prev = _carConfig.value ?: CarRuntimeConfig()
         val modeLightArr = cfgObj.optJSONArray("modeLight")
         val modeLight = if (modeLightArr != null) {
-            List(8) { idx -> modeLightArr.optInt(idx, -1).let { if (it in 0..5) it else -1 } }
+            List(8) { idx -> modeLightArr.optInt(idx, -1).let { if (it in 0..11) it else -1 } }
         } else {
             prev.modeLight
         }
@@ -577,7 +577,7 @@ class CarNetworkClient(private val context: Context) {
                 for (i in 0 until palArr.length()) {
                     val o = palArr.optJSONObject(i) ?: continue
                     val m = o.optInt("mode", -1)
-                    if (m !in 0..7) continue
+                    if (m !in 0..11) continue
                     put(
                         m,
                         listOf(
@@ -592,7 +592,7 @@ class CarNetworkClient(private val context: Context) {
             prev.lightPalettes
         }
         _carConfig.value = CarRuntimeConfig(
-            lightMode = cfgObj.optInt("lightMode", prev.lightMode).coerceIn(0, 7),
+            lightMode = cfgObj.optInt("lightMode", prev.lightMode).coerceIn(0, 11),
             lightBright = cfgObj.optInt("lightBright", prev.lightBright).coerceIn(0, 255),
             lightColorHex = cfgObj.optString("lightColor", prev.lightColorHex).ifBlank { prev.lightColorHex },
             lightPattern = cfgObj.optInt("lightPattern", prev.lightPattern).coerceIn(0, 3),
@@ -636,7 +636,7 @@ class CarNetworkClient(private val context: Context) {
     ) {
         val json = JSONObject().apply {
             put("cmd", "set_light")
-            if (mode != null) put("mode", mode.coerceIn(0, 7))
+            if (mode != null) put("mode", mode.coerceIn(0, 11))
             put("bright", bright.coerceIn(0, 255))
             put("turn", turn.coerceIn(0, 3))
             put("color", colorHex)
@@ -666,7 +666,7 @@ class CarNetworkClient(private val context: Context) {
     ) {
         val json = JSONObject().apply {
             put("cmd", "set_light_pal")
-            if (mode != null) put("mode", mode.coerceIn(0, 7))
+            if (mode != null) put("mode", mode.coerceIn(0, 11))
             if (reset) {
                 put("reset", true)
             } else {
@@ -847,10 +847,10 @@ class CarNetworkClient(private val context: Context) {
         ws?.send(JSONObject().put("cmd", "set_torque_bias").put("frontPct", frontPct.coerceIn(0, 100)).toString())
     }
 
-    /** v2.3.1：下发「驾驶模式 → 预设灯效」绑定（binds[driveMode] = 0..5，-1 = 不绑定） */
+    /** v2.3.1：下发「驾驶模式 → 预设灯效」绑定（binds[driveMode] = 0..11，-1 = 不绑定） */
     fun sendModeLightBinds(binds: List<Int>) {
         val arr = JSONArray()
-        binds.take(8).forEach { v -> arr.put(if (v in 0..5) v else -1) }
+        binds.take(8).forEach { v -> arr.put(if (v in 0..11) v else -1) }
         ws?.send(JSONObject().put("cmd", "set_mode_light").put("binds", arr).toString())
     }
 

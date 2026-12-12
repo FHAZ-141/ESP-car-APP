@@ -144,7 +144,7 @@
    ```json
    { "cmd": "set_mode_light", "binds": [-1, -1, 2, 3, 0, -1, -1, -1] }
    ```
-   - `binds[i]`：驾驶模式 `i`（`0..7`，与 UDP 帧 `mode` 同值域）绑定的预设灯效 `0..5`，`-1` = 不绑定。
+   - `binds[i]`：驾驶模式 `i`（`0..7`，与 UDP 帧 `mode` 同值域）绑定的预设灯效 `0..11`，`-1` = 不绑定。
    - 车端存 `car_ui/md_light`（CSV），切换驾驶模式时由 Core 1 自动套用该模式的绑定灯效；套用走「会话主题」语义（只改 RAM，不覆盖用户保存的默认灯效，也不写 `light*`）。
    - 响应 `{"type":"ack","cmd":"set_mode_light"}`；`get_cfg` / `auth_ok.cfg` 回读 `modeLight`（int[8]，`-1` = 未绑定）。
    - App 侧另存一份 SharedPreferences 副本（`car_mode_light/mode_light_binds`），实现「App 与小车双端保存」。

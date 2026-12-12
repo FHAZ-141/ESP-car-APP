@@ -1320,15 +1320,6 @@ int main() {
   endSection();
 
   // -------------------------------------------------------------------------
-  std::cout << "\n============================================================\n";
-  std::cout << "checks executed : " << g_checks << "\n";
-  std::cout << "checks failed   : " << g_failures << "\n";
-  if (g_failures == 0) {
-    std::cout << "ALL HOST UNIT TESTS PASSED\n";
-  } else {
-    std::cout << "HOST UNIT TESTS FAILED\n";
-  }
-  // -------------------------------------------------------------------------
   section("Light modes 0..11: coverage, dtSec parity, palette reactivity, motion & safety");
   {
     CarTelemetry tel{};
@@ -1453,5 +1444,15 @@ int main() {
   }
   endSection();
 
+  // -------------------------------------------------------------------------
+  std::cout << "\n============================================================\n";
+  std::cout << "checks executed : " << g_checks << "\n";
+  std::cout << "checks failed   : " << g_failures << "\n";
+  if (g_failures == 0) {
+    std::cout << "ALL HOST UNIT TESTS PASSED\n";
+  } else {
+    std::cout << "HOST UNIT TESTS FAILED\n";
+  }
+  // -------------------------------------------------------------------------
   return (g_failures == 0) ? 0 : 1;
 }

@@ -1,0 +1,5 @@
+33a344ef342841829af617be9436eb3b9d8ba45aff1a4cc77c3f1e3c126d9eef  README_AGENT_HANDOFF.md  (7400 bytes, 77 lines)
+21b0a7e8db81d06050ec5d82169c4c06d88dc9308c9be49f1a3fcd86757cfc43  patch/lighting_modes_rc8_patch.cpp  (41061 bytes, 845 lines)
+882cf3177d7ab167ffb622880ec89c22e7eb536da3e905c6d3cfce293c206d8f  tests/test_lighting_modes_8_11_snippet.cpp  (5751 bytes, 124 lines)
+180db8c7a44570a842f54d1ad6ec5686d44a0ce998140fc2bbac67c3d06af9b4  docs/sync_checklist_and_merge_guide.md  (5104 bytes, 72 lines)
+01956986d4047cd0e99145ef54dd9beccc554736ca2a4b900edab5cd8fec90a9  docs/esp32s3_lighting_modes_8_11_plan.md  (6814 bytes, 55 lines)

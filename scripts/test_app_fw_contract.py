@@ -9,7 +9,7 @@ ROOT_FW_WS 指向 `e:\\Deepseek Workspace\\esp32s3_car_fw_v1.6`，并在三棵�
   3. 新增批次 5 的灯效持久化边界契约：
      - 切换驾驶模式（MainActivity 的 onSelectMode 回调）不得发出会写 NVS 的 set_light；
      - 灯效页必须保留"安全覆盖中·设定保留"的只读提示；
-     - 文档不得再写 "LOCKED 仍保留 L0 预览"、mode 必须是 0..7。
+     - 文档不得再写 "LOCKED 仍保留 L0 预览"、mode 必须是 0..11。
 
 用法：python scripts/test_app_fw_contract.py
 退出码 0 = 全通过；1 = 有失败项（会逐条列出）。

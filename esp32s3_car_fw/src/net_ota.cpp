@@ -196,11 +196,27 @@ void loadUiCfgFromNvs() {
   modeLightBindFromCsv(nvs.getString("md_light", ""));
   // v2.3.2-rc7：只在用户改过颜色的灯效上恢复自定义色，未改过的保持出厂常量
   {
+    // v2.3.2-rc16：灯效数 8 -> 12，旧固件落盘的 blob 是 8 组（104 B）。按长度区分：
+    // 旧格式迁移前 8 组自定义色，新增的 8..11 没有历史值，保持出厂常量。
+    constexpr size_t kPalLegacyBytes = 8u * (sizeof(uint32_t) * 3u + sizeof(uint8_t));
     ModePalBlob pal{};
-    if (nvs.getBytes("lm_col", &pal, sizeof(pal)) == sizeof(pal)) {
+    const size_t palLen = nvs.getBytesLength("lm_col");
+    if (palLen == sizeof(pal) && nvs.getBytes("lm_col", &pal, sizeof(pal)) == sizeof(pal)) {
       for (uint8_t m = 0; m < LIGHT_MODE_COUNT; m++) {
         if (pal.custom[m]) {
           lightingSetModePalette(m, pal.bg[m], pal.primary[m], pal.secondary[m]);
+        }
+      }
+    } else if (palLen == kPalLegacyBytes) {
+      uint8_t raw[kPalLegacyBytes];
+      if (nvs.getBytes("lm_col", raw, kPalLegacyBytes) == kPalLegacyBytes) {
+        for (uint8_t m = 0; m < 8; m++) {
+          if (!raw[8u * 4u * 3u + m]) continue;
+          uint32_t bg = 0, pri = 0, sec = 0;
+          memcpy(&bg,  raw + 0u  * 4u + m * 4u, sizeof(bg));
+          memcpy(&pri, raw + 8u  * 4u + m * 4u, sizeof(pri));
+          memcpy(&sec, raw + 16u * 4u + m * 4u, sizeof(sec));
+          lightingSetModePalette(m, bg, pri, sec);
         }
       }
     }

@@ -775,8 +775,8 @@ private fun LightingDrawerTab(
         DrawerChip("保存默认", false, palette, minWidth = 88.dp, onClick = onSaveLightingAsDefault)
     }
 
-    // v2.3.1：三个模式的灯效绑定（点一下在 0..7 里循环，同时写入 App 本地与车端 NVS）
-    DrawerSectionTitle("模式灯效绑定（点一下在灯效 0..5 里循环，App 与小车各存一份）", palette)
+    // v2.3.1：三个模式的灯效绑定（点一下在 0..11 里循环，同时写入 App 本地与车端 NVS）
+    DrawerSectionTitle("模式灯效绑定（点一下在灯效 0..11 里循环，App 与小车各存一份）", palette)
     DriveModePreset.VISIBLE_MODES.forEach { preset ->
         val dm = preset.mode
         val bind = modeLightBinds.getOrNull(dm) ?: -1
@@ -786,10 +786,10 @@ private fun LightingDrawerTab(
             active = bind >= 0,
             palette = palette,
             onClick = {
-                // 未绑定 → 0；已是 5（8 套灯效里可绑定的最后一套）→ 回到未绑定；其余 +1
+                // 未绑定 → 0；已是 11（12 套灯效里可绑定的最后一套）→ 回到未绑定；其余 +1
                 val next = when {
                     bind < 0 -> 0
-                    bind >= 5 -> -1
+                    bind >= 12 -> -1
                     else -> bind + 1
                 }
                 onBindModeLight(dm, next)
