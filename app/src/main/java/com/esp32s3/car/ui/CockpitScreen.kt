@@ -755,7 +755,9 @@ private fun TopHudBar(
             )
             Box(
                 modifier = Modifier
-                    .heightIn(min = MinCriticalTouchTarget)
+                    // [B-015] 固定 56dp（原来是 heightIn(min)）：两侧竖进度条用 fillMaxHeight，
+                    // 父约束不到底会按无穷高算，必须给确定高度
+                    .height(MinCriticalTouchTarget)
                     .clip(RoundedCornerShape(palette.cornerRadius))
                     .background(toggleColor.copy(alpha = if (holdingUnlockProgress > 0f) 0.30f else 0.16f))
                     .border(1.5.dp, toggleColor, RoundedCornerShape(palette.cornerRadius))
@@ -831,13 +833,21 @@ private fun TopHudBar(
                 contentAlignment = Alignment.Center
             ) {
                 Text(toggleLabel, color = toggleColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                // [B-012] 长按进度条：3dp 贴在按钮底边，比整块底色变亮更容易读出「还差多少」
+                // [B-015] 长按进度改成「两侧往上长」：左右各 3dp 竖条从底边向上涨。
+                // 横向进度条压在文字下方容易看成下划线；两侧竖条不遮字，且「涨满=闸门开」更直观。
                 if (holdingUnlockProgress > 0f) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth(holdingUnlockProgress)
-                            .height(3.dp)
+                            .align(Alignment.BottomStart)
+                            .width(3.dp)
+                            .fillMaxHeight(holdingUnlockProgress)
+                            .background(toggleColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .width(3.dp)
+                            .fillMaxHeight(holdingUnlockProgress)
                             .background(toggleColor)
                     )
                 }
