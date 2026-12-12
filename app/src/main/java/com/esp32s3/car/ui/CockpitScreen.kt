@@ -1712,7 +1712,8 @@ private fun TabletTelemetryRail(
     val fresh = telemetry.connected && !telemetry.telemetryStale
     val rpm = telemetry.wheelRpm
     // [T-008] 基准改成「档位标称转速」而非每帧最大值，避免条长抖动、跨时刻不可比
-    val rpmRef = 407f * GEAR_SPEED_RATIOS[(gear - 1).coerceIn(0, GEAR_SPEED_RATIOS.size - 1)]
+    val gearRatios = CarProtocolConfig.GEAR_SPEED_RATIOS
+    val rpmRef = 407f * gearRatios[(gear - 1).coerceIn(0, gearRatios.size - 1)]
     Column(
         modifier = modifier
             .fillMaxHeight()
