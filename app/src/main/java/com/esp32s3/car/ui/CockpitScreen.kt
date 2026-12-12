@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -454,6 +455,17 @@ fun CockpitRootScreen(
 
         // 全端可收起右侧三页抽屉（灯效/灯语 · 外设/调校 · 维护/OTA）
         if (drawerOpen) {
+            // 抽屉打开时铺一层可点击遮罩：挡住主页摇杆/模式键误触，顶栏 72dp 让出来保住 ESTOP
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 72.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { drawerOpen = false }
+                    .semantics { contentDescription = "关闭外设抽屉" }
+            )
             RightControlDrawer(
                 // [P0-1] 原来用 CenterEnd + fillMaxHeight，抽屉整列覆盖到屏幕最上方，
                 // 把顶栏右段的「外设抽屉 / 锁车解锁 / ESTOP」整块压住——抽屉开着就按不到急停。
@@ -975,21 +987,6 @@ private fun CockpitStatusBanner(
             }
         }
 
-        if (showSecondaryDetails) {
-            val metrics = if (telFresh) {
-                "${String.format(Locale.US, "%.1f", telemetry.curr)}A · ${String.format(Locale.US, "%.1f", telemetry.pwr)}W · ${telemetry.latUs}µs"
-            } else {
-                "--A · --W · 过期"
-            }
-            val inputLabel = if (inputsCentered) "输入回中" else "输入未回中"
-            val gpLabel = if (gamepadConnected) "手柄在线(400ms)" else "触控模式 · 锁车=安静断电 / ESTOP=故障红闪"
-            Text(
-                text = "$metrics  |  $inputLabel  |  $gpLabel",
-                color = if (telFresh && telemetry.currSat) palette.danger else palette.textMuted,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-        }
     }
 }
 

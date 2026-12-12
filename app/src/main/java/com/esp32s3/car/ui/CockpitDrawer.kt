@@ -187,12 +187,12 @@ fun RightControlDrawer(
         ) {
             Column {
                 Text(
-                    segmentLabels[segment].first,
+                    "外设抽屉",
                     color = palette.textPrimary,
-                    fontSize = 12.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                Text("外设抽屉", color = palette.textMuted, fontSize = 9.sp)
+                Text(segmentLabels[segment].second, color = palette.textMuted, fontSize = 10.sp)
             }
             // 关闭键保持 48dp 命中区
             Box(
