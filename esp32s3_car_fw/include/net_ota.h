@@ -15,7 +15,7 @@ struct TailMatrixConfig {
 };
 
 struct NetRuntimeConfig {
-  uint8_t          lightMode;       // 0..7
+  uint8_t          lightMode;       // 0..11
   uint8_t          lightBrightness; // 0..255
   uint8_t          turnSignal;      // 0=off, 1=left, 2=right, 3=hazard
   uint8_t          fanDutyPct;      // 0..100 manual fan PWM

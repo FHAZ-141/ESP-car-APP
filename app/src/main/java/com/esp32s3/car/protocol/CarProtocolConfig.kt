@@ -60,7 +60,7 @@ object CarProtocolConfig {
     const val TARGET_UI_FPS = 120f
     const val TELEMETRY_SMOOTH_RATE = 24f // 20Hz -> 120fps 指数平滑系数
 
-    // 10. 8 种基础灯效名称（严格对应 FW lighting_engine.cpp mode 0..7）
+    // 10. 12 种基础灯效名称（严格对应 FW lighting_engine.cpp mode 0..11）
     val LIGHT_MODE_NAMES = listOf(
         "0 穹光呼吸",
         "1 星轨流光",
@@ -69,7 +69,11 @@ object CarProtocolConfig {
         "4 自定义",
         "5 赛博脉冲",
         "6 极光波浪",
-        "7 赛道遥测"
+        "7 赛道遥测",
+        "8 参量像素",
+        "9 矩阵微雨",
+        "10 骑士扫描",
+        "11 离心光翼"
     )
 
     // 11. 9 位故障掩码说明（严格对应 FW car_state.h FaultBits 0x0001..0x0100）

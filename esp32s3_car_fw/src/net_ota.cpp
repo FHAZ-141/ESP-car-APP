@@ -39,13 +39,13 @@ WebSocketsServer ws(WS_TEL_PORT);
 WebServer        http(HTTP_OTA_PORT);
 Preferences      nvs;
 
-// v2.3.2-rc7：每灯效三色的落盘格式（8 灯效 × bg/primary/secondary + 自定义标记）
+// v2.3.2-rc7：每灯效三色的落盘格式（12 灯效 × bg/primary/secondary + 自定义标记）
 #pragma pack(push, 1)
 struct ModePalBlob {
-  uint32_t bg[8];
-  uint32_t primary[8];
-  uint32_t secondary[8];
-  uint8_t  custom[8];
+  uint32_t bg[LIGHT_MODE_COUNT];
+  uint32_t primary[LIGHT_MODE_COUNT];
+  uint32_t secondary[LIGHT_MODE_COUNT];
+  uint8_t  custom[LIGHT_MODE_COUNT];
 };
 #pragma pack(pop)
 
@@ -123,7 +123,7 @@ light_persist::SavedLight lightPersistState;
 
 // ---------------------------------------------------------------------------
 // v2.3.1：驾驶模式 ↔ 灯效绑定（App 与车端各存一份，抽屉里可改）
-//   modeLightBind[mode] = 灯效编号 0..5，0xFF = 未绑定（保持用户当前选择）
+//   modeLightBind[mode] = 灯效编号 0..11，0xFF = 未绑定（保持用户当前选择）
 // 切模式时按「会话主题」语义套用：只改 RAM（lightOnSession），不覆盖用户
 // 保存的默认灯效，也不会被 saveUiCfgToNvs() 顺手写进 NVS。
 // ---------------------------------------------------------------------------
@@ -134,7 +134,7 @@ static String modeLightBindToCsv() {
   String out;
   for (uint8_t i = 0; i < 8; i++) {
     if (i) out += ',';
-    if (modeLightBind[i] > 5) {
+    if (modeLightBind[i] >= LIGHT_MODE_COUNT) {
       out += '-';
     } else {
       out += String(static_cast<int>(modeLightBind[i]));
@@ -162,7 +162,7 @@ static void modeLightBindFromCsv(const String& csv) {
       if (!numeric) { modeLightBind[idx++] = 0xFF; pos = sep + 1; continue; }
       v = tok.toInt();
     }
-    modeLightBind[idx++] = (v < 0 || v > 5) ? 0xFF : static_cast<uint8_t>(v);
+    modeLightBind[idx++] = (v < 0 || v >= LIGHT_MODE_COUNT) ? 0xFF : static_cast<uint8_t>(v);
     pos = sep + 1;
   }
 }
@@ -175,7 +175,7 @@ void markUiCfgDirty() {
 void loadUiCfgFromNvs() {
   NetRuntimeConfig loaded = {0, 180, 0, 0, 0x00D4FFu, 1, 5, TailMatrixConfig{}};
   nvs.begin("car_ui", true);
-  loaded.lightMode       = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("l_mode", 0)), 0, 7));
+  loaded.lightMode       = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("l_mode", 0)), 0, LIGHT_MODE_COUNT - 1));
   loaded.lightBrightness = nvs.getUChar("l_bright", 180);
   loaded.turnSignal      = 0; // Never persist turn/hazard
   loaded.fanDutyPct      = static_cast<uint8_t>(constrain(static_cast<int>(nvs.getUChar("fan_pct", 0)), 0, 100));
@@ -198,7 +198,7 @@ void loadUiCfgFromNvs() {
   {
     ModePalBlob pal{};
     if (nvs.getBytes("lm_col", &pal, sizeof(pal)) == sizeof(pal)) {
-      for (uint8_t m = 0; m < 8; m++) {
+      for (uint8_t m = 0; m < LIGHT_MODE_COUNT; m++) {
         if (pal.custom[m]) {
           lightingSetModePalette(m, pal.bg[m], pal.primary[m], pal.secondary[m]);
         }
@@ -253,7 +253,7 @@ void saveUiCfgToNvs() {
   // v2.3.2-rc7：落盘每灯效三色
   {
     ModePalBlob pal{};
-    for (uint8_t m = 0; m < 8; m++) {
+    for (uint8_t m = 0; m < LIGHT_MODE_COUNT; m++) {
       const LightModePalette p = lightingGetModePalette(m);
       pal.bg[m]        = p.bg;
       pal.primary[m]   = p.primary;
@@ -295,7 +295,7 @@ void populateCfgJson(JsonObject cfgObj) {
   {
     JsonArray modeLight = cfgObj["modeLight"].to<JsonArray>();
     for (uint8_t i = 0; i < 8; i++) {
-      modeLight.add(modeLightBind[i] > 5 ? -1 : static_cast<int>(modeLightBind[i]));
+      modeLight.add(modeLightBind[i] >= LIGHT_MODE_COUNT ? -1 : static_cast<int>(modeLightBind[i]));
     }
   }
   cfgObj["fanDutyReq"]   = snap.fanDutyPct;
@@ -306,7 +306,7 @@ void populateCfgJson(JsonObject cfgObj) {
   // v2.3.2-rc7：每灯效三色（App「灯光」页首次连上即可显示出厂色）
   {
     JsonArray pals = cfgObj["lightPalettes"].to<JsonArray>();
-    for (uint8_t m = 0; m < 8; m++) {
+    for (uint8_t m = 0; m < LIGHT_MODE_COUNT; m++) {
       const LightModePalette p = lightingGetModePalette(m);
       JsonObject o = pals.add<JsonObject>();
       char bgHex[8], priHex[8], secHex[8];
@@ -528,7 +528,7 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     const uint32_t prevCol  = uiCfg.lightColor;
     const uint8_t  prevPat  = uiCfg.lightPattern;
     const uint8_t  prevSpd  = uiCfg.lightSpeed;
-    uiCfg.lightMode = static_cast<uint8_t>(constrain(static_cast<int>(doc["mode"] | uiCfg.lightMode), 0, 7));
+    uiCfg.lightMode = static_cast<uint8_t>(constrain(static_cast<int>(doc["mode"] | uiCfg.lightMode), 0, LIGHT_MODE_COUNT - 1));
     uiCfg.lightBrightness = static_cast<uint8_t>(constrain(static_cast<int>(doc["bright"] | uiCfg.lightBrightness), 0, 255));
     uiCfg.turnSignal = static_cast<uint8_t>(constrain(static_cast<int>(doc["turn"] | uiCfg.turnSignal), 0, 3));
     if (doc["color"].is<const char*>()) {
@@ -580,12 +580,12 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     const bool reset = doc["reset"] | false;
     if (reset) {
       if (doc["mode"].is<int>()) {
-        lightingResetModePalette(static_cast<uint8_t>(constrain(doc["mode"].as<int>(), 0, 7)));
+        lightingResetModePalette(static_cast<uint8_t>(constrain(doc["mode"].as<int>(), 0, LIGHT_MODE_COUNT - 1)));
       } else {
         lightingResetModePalettes();
       }
     } else if (doc["mode"].is<int>()) {
-      const uint8_t m = static_cast<uint8_t>(constrain(doc["mode"].as<int>(), 0, 7));
+      const uint8_t m = static_cast<uint8_t>(constrain(doc["mode"].as<int>(), 0, LIGHT_MODE_COUNT - 1));
       LightModePalette p = lightingGetModePalette(m);
       auto readHex = [&](const char* key, uint32_t& out) {
         if (!doc[key].is<const char*>()) return;
@@ -615,7 +615,7 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     }
     for (uint8_t i = 0; i < 8; i++) {
       const int v = (static_cast<int>(binds.size()) > i) ? (binds[i] | -1) : -1;
-      modeLightBind[i] = (v < 0 || v > 5) ? 0xFF : static_cast<uint8_t>(v);
+      modeLightBind[i] = (v < 0 || v >= LIGHT_MODE_COUNT) ? 0xFF : static_cast<uint8_t>(v);
     }
     markUiCfgDirty();
     uint8_t curMode = 0;
@@ -1025,7 +1025,7 @@ bool netHasWsClient() { return wsClientCount > 0; }
 void netOtaApplyModeLight(uint8_t driveMode) {
   if (driveMode >= 8) return;
   modeLightApplied = driveMode;
-  if (modeLightBind[driveMode] > 5) return;
+  if (modeLightBind[driveMode] >= LIGHT_MODE_COUNT) return;
   portENTER_CRITICAL(&gUiCfgMux);
   const uint8_t logPrevMode = uiCfg.lightMode;
   const uint8_t logBindMode = modeLightBind[driveMode];
@@ -1046,10 +1046,10 @@ void netOtaNoteActiveMode(uint8_t driveMode) {
   netOtaApplyModeLight(driveMode);
 }
 
-/** 当前绑定表（0..5，-1 表示未绑定），供 get_cfg / 单测读取 */
+/** 当前绑定表（0..11，-1 表示未绑定），供 get_cfg / 单测读取 */
 void netOtaGetModeLightBindings(int8_t out[8]) {
   for (uint8_t i = 0; i < 8; i++) {
-    out[i] = (modeLightBind[i] > 5) ? -1 : static_cast<int8_t>(modeLightBind[i]);
+    out[i] = (modeLightBind[i] >= LIGHT_MODE_COUNT) ? -1 : static_cast<int8_t>(modeLightBind[i]);
   }
 }
 

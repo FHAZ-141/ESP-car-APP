@@ -383,7 +383,7 @@ fun RightControlDrawer(
 
 /**
  * 固件内置三色（规格 D2，顺序 = 主 / 辅 / 底）。
- * 为什么只做常量表：协议里没有 per-mode 颜色字段，0–3、5–7 的颜色写死在固件里，
+ * 为什么只做常量表：协议里没有 per-mode 颜色字段，0–3、5–11 的颜色写死在固件里，
  * App 只能照表展示，下发反而会覆盖车端保存的「4 自定义」颜色（规格 D4「关键注意」）。
  * 模式 0 另有漂移暖色一套（#E8122A / #FF5842 / #6E001A），由固件按驾驶模式选用；
  * 本抽屉的参数列表不能改（没有驾驶模式入参），列表统一展示街车色。
@@ -397,7 +397,11 @@ private val BuiltinModeColors: Map<Int, List<String>> = mapOf(
     3 to listOf("#FF0008", "#001CFF", "#190000"),
     5 to listOf("#00E4FF", "#EB00AF", "#080E22"),
     6 to listOf("#22C8FF", "#9A5CFF", "#000000"),
-    7 to listOf("#00DC78", "#FF4600", "#060C12")
+    7 to listOf("#00DC78", "#FF4600", "#060C12"),
+    8 to listOf("#E6A83A", "#FFF2CC", "#120C04"),
+    9 to listOf("#00E676", "#B8FFE0", "#021008"),
+    10 to listOf("#FF9E00", "#FFF0B3", "#140A00"),
+    11 to listOf("#9EFF00", "#00E5FF", "#081018")
 )
 
 /**
