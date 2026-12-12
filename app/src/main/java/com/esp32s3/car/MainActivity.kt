@@ -827,7 +827,8 @@ class MainActivity : ComponentActivity() {
         val parts = raw.split(',')
         return List(8) { idx ->
             val v = parts.getOrNull(idx)?.trim()?.toIntOrNull() ?: -1
-            if (v in 0..5) v else -1
+            // 12 套灯效（0..11）都可绑定；旧存档里越界值仍回落为未绑定
+            if (v in 0..CarProtocolConfig.LIGHT_MODE_NAMES.lastIndex) v else -1
         }
     }
 
@@ -841,7 +842,7 @@ class MainActivity : ComponentActivity() {
     private fun updateModeLightBind(driveMode: Int, lightMode: Int) {
         val cur = uiModeLightBindsState.value.toMutableList()
         if (driveMode !in cur.indices) return
-        cur[driveMode] = if (lightMode in 0..5) lightMode else -1
+        cur[driveMode] = if (lightMode in 0..CarProtocolConfig.LIGHT_MODE_NAMES.lastIndex) lightMode else -1
         uiModeLightBindsState.value = cur
         persistModeLightBinds(cur)
         network.sendModeLightBinds(cur)
