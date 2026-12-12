@@ -477,8 +477,10 @@ private fun LightingModeDetail(
     customPattern: Int,
     customSpeed: Int,
     safetyState: SafetyState,
+    modePalettes: Map<Int, List<String>>,
     onBack: () -> Unit,
-    onLightChange: (Int?, Int, String, Int, Int) -> Unit
+    onLightChange: (Int?, Int, String, Int, Int) -> Unit,
+    onModePalette: (Int?, String?, String?, String?, Boolean) -> Unit
 ) {
     val modeName = CarProtocolConfig.LIGHT_MODE_NAMES.getOrElse(mode) { "灯效 $mode" }
     val colors = modeColorsFor(mode, customColorHex)
@@ -516,15 +518,66 @@ private fun LightingModeDetail(
             Text(colors[idx], color = palette.textMuted, fontSize = 10.sp)
         }
     }
-    Text(
-        text = if (mode == 4) {
-            "协议只有一个 color 字段：辅色/底色由主色按 60% / 8% 亮度推导，仅供本机预览。"
-        } else {
-            "车端此灯效颜色固定，修改只影响本机预览。"
-        },
-        color = palette.textMuted,
-        fontSize = 10.sp
-    )
+    if (mode == 4) {
+        Text(
+            text = "协议只有一个 color 字段：辅色/底色由主色按 60% / 8% 亮度推导。",
+            color = palette.textMuted,
+            fontSize = 10.sp
+        )
+    } else {
+        // T-001：每个灯效的配色独立可调，走固件 set_light_pal（写 NVS，重启保留）
+        DrawerSectionTitle("此灯效配色（底色 / 主色 / 辅色）", palette)
+        val palForMode = modePalettes[mode] ?: listOf("#000000", "#00D4FF", "#000000")
+        listOf("底色", "主色", "辅色").forEachIndexed { idx, name ->
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    name,
+                    color = palette.textPrimary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.width(24.dp).padding(top = 3.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    LightSwatchHexes.chunked(5).forEach { chunk ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                            chunk.forEach { hex ->
+                                val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier.size(34.dp).clickable {
+                                        val bg = if (idx == 0) hex else palForMode.getOrElse(0) { "#000000" }
+                                        val pri = if (idx == 1) hex else palForMode.getOrElse(1) { "#00D4FF" }
+                                        val sec = if (idx == 2) hex else palForMode.getOrElse(2) { "#000000" }
+                                        onModePalette(mode, bg, pri, sec, false)
+                                    },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(17.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColor(hex, palette.accent))
+                                            .border(
+                                                if (on) 2.dp else 1.dp,
+                                                if (on) palette.textPrimary else palette.panelBorder,
+                                                CircleShape
+                                            )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        DrawerChip("恢复该灯效出厂色", false, palette) { onModePalette(mode, null, null, null, true) }
+        Text(
+            "改动立即下发车端并写入 NVS；灯效 4 的颜色用上面的自定义主色。",
+            color = palette.textMuted,
+            fontSize = 9.sp
+        )
+    }
 
     if (mode == 4) {
         // 保留原有 5 个预设色块：模式 4 的主色必须立即下发，否则车端颜色不会跟着变
@@ -633,8 +686,10 @@ private fun LightingDrawerTab(
             customPattern = customPattern,
             customSpeed = customSpeed,
             safetyState = safetyState,
+            modePalettes = modePalettes,
             onBack = { detailMode = null },
-            onLightChange = onLightChange
+            onLightChange = onLightChange,
+            onModePalette = onModePalette
         )
     }
 
@@ -701,7 +756,6 @@ private fun LightingDrawerTab(
         matrixRows = matrixRows,
         matrixColorHex = matrixColorHex
     )
-    // 每模式配色（modePalettes / onModePalette）暂未做进二级页，参数保留但本页不渲染。
 
     // 2. 灯效列表（规格 D3.1 / D5）：8 项整行可点、单列、每项 ≥56dp；点一项立即切换并进二级页
     DrawerSectionTitle("灯效列表（点一项立即切换并进入详情）", palette)
