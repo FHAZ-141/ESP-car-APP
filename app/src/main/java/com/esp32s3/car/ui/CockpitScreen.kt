@@ -398,6 +398,16 @@ fun CockpitRootScreen(
                         activeMode = activeMode,
                         gear = gear
                     )
+                    // [T-008] 平板宽屏余量改成右栏遥测，避免车模两侧空出 300dp
+                    if (form == CockpitFormFactor.WIDE_TABLET) {
+                        TabletTelemetryRail(
+                            modifier = Modifier.width(208.dp),
+                            palette = palette,
+                            telemetry = telemetry,
+                            activeMode = activeMode,
+                            gear = gear
+                        )
+                    }
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1682,6 +1692,90 @@ private fun MacroPresetOverlay(
             // [P1-10] 原来直接显示 "macroId=3" 这种内部协议字段，属于调试信息泄漏给用户。
             // 改成用户能理解的动作说明。
             QuickChip(macro.title, false, palette) { onTrigger(macro) }
+        }
+    }
+}
+
+/**
+ * [T-008] 平板右栏遥测：宽屏下把车模两侧的空白换成常读数据。
+ * 只读展示：四轮 RPM、电池、姿态、风扇与舵机偏置。不引入新协议字段。
+ */
+@Composable
+private fun TabletTelemetryRail(
+    modifier: Modifier = Modifier,
+    palette: CockpitPalette,
+    telemetry: TelemetryState,
+    activeMode: DriveModePreset,
+    gear: Int
+) {
+    val fresh = telemetry.connected && !telemetry.telemetryStale
+    val rpm = telemetry.wheelRpm
+    val rpmMax = maxOf(1, rpm.maxOfOrNull { kotlin.math.abs(it) } ?: 1)
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.panelBg)
+            .border(1.dp, palette.panelBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("遥测", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+
+        // 四轮 RPM：条宽按最大值归一，负值（倒车）用 danger 色
+        listOf("FL", "FR", "RL", "RR").forEachIndexed { idx, name ->
+            val v = rpm.getOrElse(idx) { 0 }
+            val frac = kotlin.math.abs(v).toFloat() / rpmMax
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(name, color = palette.textMuted, fontSize = 10.sp, modifier = Modifier.width(22.dp))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(palette.panelBorder)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (fresh) frac.coerceIn(0f, 1f) else 0f)
+                            .fillMaxHeight()
+                            .background(if (v < 0) palette.danger else palette.accent)
+                    )
+                }
+                Text(
+                    if (fresh) "$v" else "--",
+                    color = palette.textPrimary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.width(38.dp).padding(start = 6.dp)
+                )
+            }
+        }
+
+        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.panelBorder))
+
+        listOf(
+            "电压" to if (fresh) "%.2f V".format(telemetry.vbat) else "--",
+            "电流" to if (fresh) "%.2f A".format(telemetry.curr) else "--",
+            "功率" to if (fresh) "%.1f W".format(telemetry.pwr) else "--",
+            "偏航率" to if (fresh) "%.1f °/s".format(telemetry.yawRateDps) else "--",
+            "侧滑" to if (fresh) "%.1f °".format(telemetry.slipEstDeg) else "--",
+            "倾角" to if (fresh) "%.1f °".format(telemetry.tiltDeg) else "--",
+            "风扇" to "${telemetry.fanDutyPct}%",
+            "舵机" to "${telemetry.torqueBias}%",
+            "模式" to activeMode.displayName,
+            "档位" to "G$gear"
+        ).forEach { (k, v) ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(k, color = palette.textMuted, fontSize = 10.sp)
+                Text(v, color = palette.textPrimary, fontSize = 10.sp)
+            }
+        }
+
+        if (!fresh) {
+            Text(
+                if (telemetry.connected) "遥测过期" else "未连接",
+                color = palette.danger, fontSize = 10.sp
+            )
         }
     }
 }
