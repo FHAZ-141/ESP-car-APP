@@ -216,7 +216,7 @@ fun RightControlDrawer(
         ) {
             DrawerSegmentRail(
                 labels = segmentLabels,
-                selected = segment,
+                selectedIndex = segment,
                 palette = palette
             ) { idx ->
                 segment = idx
@@ -518,7 +518,7 @@ private fun LightingDrawerTab(
                     modifier = Modifier.width(24.dp).padding(top = 3.dp)
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    LightSwatches.chunked(5).forEach { chunk ->
+                    LightSwatchHexes.chunked(5).forEach { chunk ->
                         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             chunk.forEach { hex ->
                                 val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
@@ -1400,7 +1400,7 @@ private fun parseHexColor(hex: String, fallback: Color): Color = runCatching {
 @Composable
 private fun DrawerSegmentRail(
     labels: List<Pair<String, String>>,
-    selected: Int,
+    selectedIndex: Int,
     palette: CockpitPalette,
     onSelect: (Int) -> Unit
 ) {
@@ -1412,7 +1412,7 @@ private fun DrawerSegmentRail(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         labels.forEachIndexed { idx, (title, sub) ->
-            val on = idx == selected
+            val on = idx == selectedIndex
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1422,7 +1422,7 @@ private fun DrawerSegmentRail(
                     .clickable(role = Role.Button) { onSelect(idx) }
                     .semantics {
                         role = Role.Button
-                        if (on) selected = true
+                        if (on) { this.selected = true }
                     },
                 verticalAlignment = Alignment.CenterVertically
             ) {

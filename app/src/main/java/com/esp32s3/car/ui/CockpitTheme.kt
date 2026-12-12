@@ -78,10 +78,13 @@ object LightingStateColors {
  * 灯光自定义色板的 10 个预设色点（设计决定：每排 5 个，排两排）。
  * 顺序即视觉顺序，改顺序等于改用户肌肉记忆，不要随意重排。
  */
-val LightSwatches = listOf(
-    Color(0xFF00D4FF), Color(0xFF0066FF), Color(0xFF22C8FF), Color(0xFF00DC78), Color(0xFFFF4600),
-    Color(0xFFFF0008), Color(0xFFEC00B2), Color(0xFF9A5CFF), Color(0xFFFFD600), Color(0xFFFFFFFF)
+val LightSwatchHexes = listOf(
+    "#00D4FF", "#0066FF", "#22C8FF", "#00DC78", "#FF4600",
+    "#FF0008", "#EC00B2", "#9A5CFF", "#FFD600", "#FFFFFF"
 )
+
+/** 同一份色板的 Color 形式（真源是 [LightSwatchHexes]，协议下发用 Hex） */
+val LightSwatches = LightSwatchHexes.map { Color(android.graphics.Color.parseColor(it)) }
 
 object CockpitThemes {
     val MecanumTactileCyan = CockpitPalette(
