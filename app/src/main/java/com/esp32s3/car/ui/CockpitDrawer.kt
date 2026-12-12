@@ -865,8 +865,10 @@ private fun LightingDrawerTab(
         fontSize = 10.sp
     )
 
-    // 2. 灯效列表（规格 D3.1 / D5）：8 项整行可点、单列、每项 ≥56dp；点一项立即切换并进二级页
-    DrawerSectionTitle("灯效列表（点一项立即切换并进入详情）", palette)
+    // 2. 灯效列表（规格 D3.1 / D5）：12 项整行可点、单列、每项 ≥56dp。
+    // 用户 2026-12-12：第一次点「选中并让车上立刻亮出来」，第二次点同一项才进详情，
+    // 避免只想换灯效时被强制跳进二级页。
+    DrawerSectionTitle("灯效列表（首次点击选中并上车，再次点击进入详情）", palette)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CarProtocolConfig.LIGHT_MODE_NAMES.forEachIndexed { n, name ->
             LightingModeRow(
@@ -878,10 +880,13 @@ private fun LightingDrawerTab(
                 // 规格 D4 关键注意：下发必须恒带「4 自定义」主色，
                 // 否则会把车端保存的自定义颜色覆盖成当前灯效的本地预览色
                 if (n != lightMode) {
+                    // 第一次点：只是选中并把灯效下发到车，不跳详情
                     onLightChange(n, lightBright, customColorHex, customPattern, customSpeed)
+                } else {
+                    // 第二次点同一项：进二级页调这条灯效的配色/参数
+                    detailMode = n
+                    onEnterDetail()
                 }
-                detailMode = n
-                onEnterDetail()
             }
         }
     }
