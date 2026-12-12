@@ -392,7 +392,8 @@ fun RightControlDrawer(
 private val BuiltinModeColors: Map<Int, List<String>> = mapOf(
     0 to listOf("#1E84BE", "#BAECFF", "#000E26"),
     1 to listOf("#00D0E2", "#EC00B2", "#00182C"),
-    2 to listOf("#FF9618", "#A81200", "#38004A"),
+    // 固件是 bg 0x38004A / primary 0xA81200 / secondary 0xFF9618（lighting_engine.cpp:230），本表按 [主,辅,底] 排。
+    2 to listOf("#A81200", "#FF9618", "#38004A"),
     3 to listOf("#FF0008", "#001CFF", "#190000"),
     5 to listOf("#00E4FF", "#EB00AF", "#080E22"),
     6 to listOf("#22C8FF", "#9A5CFF", "#000000"),
@@ -832,10 +833,15 @@ private fun LightingDrawerTab(
         }
     }
     // 三色取当前灯效的固件配色/内置表；解析失败时分别回落到枚举里集中的默认色。
-    val previewHexes = modePalettes[lightMode]
-        // modeColorsFor 的序是 [主, 辅, 底]，本预览与固件 palette 都按 [底, 主, 辅]，
-        // 所以**所有** mode 都要重排（早先只对 mode 4 重排，其余 7 个 mode 前进态三色全错位）。
-        ?: modeColorsFor(lightMode, customColorHex).let { c -> listOf(c[2], c[0], c[1]) }
+    // mode 4 一律用本机自定义色推导：车端 set_light 只写 uiCfg.lightColor，从不回写 gModePal[4]，
+    // 回读到的仍是出厂 #00D4FF，照读会把用户选的颜色盖掉。
+    // 其余 mode：回读已是 [底,主,辅]（CarNetworkClient.kt:583-587），只有兜底需要从 [主,辅,底] 重排。
+    val previewHexes = if (lightMode == 4) {
+        modeColorsFor(lightMode, customColorHex).let { c -> listOf(c[2], c[0], c[1]) }
+    } else {
+        modePalettes[lightMode]
+            ?: modeColorsFor(lightMode, customColorHex).let { c -> listOf(c[2], c[0], c[1]) }
+    }
     val previewBg = parseHexColor(previewHexes.getOrNull(0) ?: "", LightPreviewState.STANDBY.color)
     val previewPri = parseHexColor(previewHexes.getOrNull(1) ?: "", LightPreviewState.FORWARD.color)
     val previewSec = parseHexColor(previewHexes.getOrNull(2) ?: "", LightPreviewState.FORWARD.color)
@@ -972,7 +978,8 @@ private fun resolveLightPreviewState(
     safetyState == SafetyState.FAULT_LATCHED || estopActive -> LightPreviewState.FAULT
     safetyState == SafetyState.LOCKED -> LightPreviewState.LOCKED
     // 与 CarProtocolConfig.VBAT_WARN_TRIGGER 对齐（10.20 触发 / 10.60 恢复）
-    vbat < 10.2f -> LightPreviewState.LOW_BATTERY
+    // 固件 :938 用 vbatV > 1.0f 忽略台架 0V；预览同门槛，否则车端不上 L6 时这里误报低电。
+    vbat > 1.0f && vbat < 10.2f -> LightPreviewState.LOW_BATTERY
     turnMode == 3 || turnMode == 1 || turnMode == 2 -> LightPreviewState.TURN
     safetyState == SafetyState.SOFT_BRAKE -> LightPreviewState.SOFT_BRAKE
     touchBrake -> LightPreviewState.BRAKE
