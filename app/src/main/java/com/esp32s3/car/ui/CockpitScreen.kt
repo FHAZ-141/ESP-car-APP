@@ -33,6 +33,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -252,7 +253,9 @@ fun CockpitRootScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                // 抽屉打开时主页整列退出语义树：遮罩只挡触摸，TalkBack 仍会读到被遮住的摇杆/档位。
+                .semantics { if (drawerOpen) invisibleToUser() },
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 1. 顶部三段常驻栏（左=纯状态安全态显示，中=电量+连接+租约，右=抽屉+锁车/解锁切换+ESTOP）
@@ -469,11 +472,12 @@ fun CockpitRootScreen(
 
         // 全端可收起右侧三页抽屉（灯效/灯语 · 外设/调校 · 维护/OTA）
         if (drawerOpen) {
-            // 抽屉打开时铺一层可点击遮罩：挡住主页摇杆/模式键误触，顶栏 72dp 让出来保住 ESTOP
+            // 抽屉打开时铺一层可点击遮罩：挡住主页摇杆/模式键/顶栏误触。
+            // 2026-12-12 用户要求抽屉盖住顶栏后，遮罩的 124dp 让位已无意义（会让故障横幅上的
+            // 「故障明细 / 重连 / 强制接管」仍可点），改为整屏覆盖。
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = TopHudReservedHeight + StatusBannerReservedHeight)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -577,7 +581,13 @@ fun CockpitRootScreen(
                 onInstallAppUpdate = onInstallAppUpdate,
                 onCacheFirmware = onCacheFirmware,
                 onStartCachedFirmwareOta = onStartCachedFirmwareOta,
-                onClose = { drawerOpen = false }
+                // 与返回键分支一致：关抽屉时把本机触控轴清零并推一次，
+                // 否则摇杆残值会带着车继续走。
+                onClose = {
+                    clearLocalTouch()
+                    pushTouch()
+                    drawerOpen = false
+                }
             )
         }
         }

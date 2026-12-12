@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -191,6 +192,13 @@ fun RightControlDrawer(
                 RoundedCornerShape(palette.cornerRadius)
             )
             .padding(horizontal = 4.dp, vertical = 6.dp)
+            // 抽屉自身吃掉点击：外壳内距、标题行留白、段轴下方空白都不能穿到遮罩上，
+            // 否则点这些「看着是抽屉」的地方会把抽屉关掉。
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
+            .semantics { paneTitle = "外设抽屉" }
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -215,7 +223,7 @@ fun RightControlDrawer(
                     .size(MinTouchTarget)
                     .clip(RoundedCornerShape(palette.cornerRadius))
                     .clickable(role = Role.Button, onClick = onClose)
-                    .semantics { contentDescription = "关闭控制抽屉" },
+                    .semantics { contentDescription = "关闭外设抽屉" },
                 contentAlignment = Alignment.Center
             ) {
                 Text("×", color = palette.textMuted, fontSize = 20.sp)
@@ -757,8 +765,9 @@ private fun LightingDrawerTab(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        DrawerChip("应用推荐", false, palette, minWidth = 108.dp, onClick = onApplyRecommendedLighting)
-        DrawerChip("保存默认", false, palette, minWidth = 108.dp, onClick = onSaveLightingAsDefault)
+        // 卡片内宽 184dp：88×2+6=182 刚好放下且两枚等宽（108 会把第二枚压到 70dp）。
+        DrawerChip("应用推荐", false, palette, minWidth = 88.dp, onClick = onApplyRecommendedLighting)
+        DrawerChip("保存默认", false, palette, minWidth = 88.dp, onClick = onSaveLightingAsDefault)
     }
 
     // v2.3.1：三个模式的灯效绑定（点一下在 0..7 里循环，同时写入 App 本地与车端 NVS）
@@ -1869,7 +1878,11 @@ private fun DrawerSegmentRail(
     Column(
         modifier = Modifier
             .width(120.dp)
-            .fillMaxHeight(),
+            .fillMaxHeight()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {},
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         labels.forEachIndexed { idx, (title, sub) ->
