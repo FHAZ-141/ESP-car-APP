@@ -472,7 +472,6 @@ fun CockpitRootScreen(
                     ) { drawerOpen = false }
                     .semantics { contentDescription = "关闭外设抽屉" }
             )
-            val paletteDrawerShape = RoundedCornerShape(8.dp)
             RightControlDrawer(
                 // [P0-1] 原来用 CenterEnd + fillMaxHeight，抽屉整列覆盖到屏幕最上方，
                 // 把顶栏右段的「外设抽屉 / 锁车解锁 / ESTOP」整块压住——抽屉开着就按不到急停。
@@ -480,12 +479,7 @@ fun CockpitRootScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .fillMaxHeight()
-                    .shadow(
-                        elevation = 24.dp,
-                        shape = RoundedCornerShape(paletteDrawerShape),
-                        ambientColor = palette.shadow,
-                        spotColor = palette.shadow
-                    )
+                    .shadow(24.dp, RoundedCornerShape(8.dp))
                     // [C1] 原来用 0.88f 按屏幕高比例让位，小屏/分屏（heightDp < 600）时
                     // 让出的 12% 不足 TopHudBar 高度，抽屉仍会压住 ESTOP。改成固定顶部内距，
                     // 与屏幕高度无关。TopHudBar 内最高子项是 56dp 的 ESTOP，加外层 8dp
