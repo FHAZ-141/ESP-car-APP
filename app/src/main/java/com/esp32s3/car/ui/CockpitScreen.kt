@@ -208,6 +208,9 @@ fun CockpitRootScreen(
         }
     }
 
+    // [B-016] 屏幕级解锁进度（0..1）：由顶部按钮的长按计时回传，画在屏幕左右两边
+    var screenUnlockPct by remember { mutableFloatStateOf(0f) }
+
     // 手柄从已连接变为断开时，同步清零本地触控缓存，防止切回脏触控轴
     var prevGpConnected by remember { mutableStateOf(gamepadConnected) }
     LaunchedEffect(gamepadConnected) {
@@ -282,7 +285,8 @@ fun CockpitRootScreen(
                     if (drawerOpen) onMacroOpenChange(false)
                 },
                 onEstop = onEstop,
-                drawerOpen = drawerOpen
+                drawerOpen = drawerOpen,
+                onLocalUnlockProgress = { screenUnlockPct = it }
             )
 
             // 1.5 单告警优先级全宽条（EdgeTX 优先级：断连 > 故障 > 租约 > 解锁反馈 > 输入未回中）+ 按需次要详情
@@ -567,6 +571,25 @@ fun CockpitRootScreen(
             )
         }
         }
+
+        // [B-016] 屏幕级解锁进度：左右两侧各 5dp 竖条从底边往上长。
+        // 画在根布局里而不是按钮里——按钮变形会推开「外设抽屉 / 等遥测」，这里不参与排版。
+        if (screenUnlockPct > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .width(5.dp)
+                    .fillMaxHeight(screenUnlockPct)
+                    .background(palette.warn)
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .width(5.dp)
+                    .fillMaxHeight(screenUnlockPct)
+                    .background(palette.warn)
+            )
+        }
     }
 }
 
@@ -587,7 +610,9 @@ private fun TopHudBar(
     onUnlockProgress: (Int) -> Unit,
     onToggleDrawer: () -> Unit,
     onEstop: () -> Unit,
-    drawerOpen: Boolean = false
+    drawerOpen: Boolean = false,
+    // [B-016] 把本地长按进度回传给屏幕根布局：解锁动画画在屏幕左右两边，而不是按钮自己变形
+    onLocalUnlockProgress: (Float) -> Unit = {}
 ) {
     val telFresh = telemetry.connected && !telemetry.telemetryStale
     val batColor = when {
@@ -659,6 +684,7 @@ private fun TopHudBar(
     val latestOnUserLock by rememberUpdatedState(onUserLock)
     val latestOnUnlockHint by rememberUpdatedState(onUnlockHint)
     val latestOnUnlockProgress by rememberUpdatedState(onUnlockProgress)
+    val latestOnLocalProgress by rememberUpdatedState(onLocalUnlockProgress)
 
     val toggleColor = when {
         waitTelemetryForUnlock -> palette.textMuted
@@ -755,8 +781,9 @@ private fun TopHudBar(
             )
             Box(
                 modifier = Modifier
-                    // [B-015] 固定 56dp（原来是 heightIn(min)）：两侧竖进度条用 fillMaxHeight，
-                    // 父约束不到底会按无穷高算，必须给确定高度
+                    // [B-016] 固定宽度：文案在「长按解锁 / 长按 45% / 锁车 / 等遥测」之间切换时，
+                    // 按钮宽度一变就在 Row 里往左挤，把「外设抽屉」推走。锁定 112dp 后不再重排。
+                    .width(112.dp)
                     .height(MinCriticalTouchTarget)
                     .clip(RoundedCornerShape(palette.cornerRadius))
                     .background(toggleColor.copy(alpha = if (holdingUnlockProgress > 0f) 0.30f else 0.16f))
@@ -795,6 +822,7 @@ private fun TopHudBar(
                                                 holdingUnlockProgress =
                                                     (elapsed.toFloat() / totalMs)
                                                         .coerceIn(0.02f, 1f)
+                                                latestOnLocalProgress(holdingUnlockProgress)
                                                 latestOnUnlockProgress(
                                                     (holdingUnlockProgress * 100).toInt()
                                                         .coerceIn(1, 99)
@@ -803,6 +831,7 @@ private fun TopHudBar(
                                                 elapsed += stepMs
                                             } else if (!completed) {
                                                 holdingUnlockProgress = 1f
+                                                latestOnLocalProgress(1f)
                                                 latestOnUnlockProgress(100)
                                                 completed = true
                                                 unlockedHoldingPct = 0f
@@ -819,6 +848,7 @@ private fun TopHudBar(
                                     // 未完成则保留进度供下次续接（已完成就清零）
                                     if (!completed) unlockedHoldingPct = holdingUnlockProgress
                                     holdingUnlockProgress = 0f
+                                    latestOnLocalProgress(0f)
                                     // 松手一律清层：达成后若 requestUnlock 失败（未回中/无租约/车端拒绝），
                                     // 进度层也不该停满格等 2s 超时。固件的 -1 只关灯效层，不影响解锁脉冲。
                                     latestOnUnlockProgress(-1)
@@ -833,24 +863,6 @@ private fun TopHudBar(
                 contentAlignment = Alignment.Center
             ) {
                 Text(toggleLabel, color = toggleColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                // [B-015] 长按进度改成「两侧往上长」：左右各 3dp 竖条从底边向上涨。
-                // 横向进度条压在文字下方容易看成下划线；两侧竖条不遮字，且「涨满=闸门开」更直观。
-                if (holdingUnlockProgress > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .width(3.dp)
-                            .fillMaxHeight(holdingUnlockProgress)
-                            .background(toggleColor)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .width(3.dp)
-                            .fillMaxHeight(holdingUnlockProgress)
-                            .background(toggleColor)
-                    )
-                }
             }
             Spacer(Modifier.width(6.dp))
             Box(
