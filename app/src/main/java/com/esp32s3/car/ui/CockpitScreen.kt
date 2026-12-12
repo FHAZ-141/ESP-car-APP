@@ -1519,11 +1519,16 @@ private fun BottomQuickBar(
 @Composable
 private fun QuickChip(text: String, active: Boolean, palette: CockpitPalette, onClick: () -> Unit) {
     val shape = RoundedCornerShape(palette.cornerRadius)
+    // T-003 第 2 批：与抽屉 DrawerChip 统一为「透底 + 描边 + 强调字」，
+    // 不再用实心 accent 底（底部快捷条会退化成一片亮金）。
+    val bg = if (active) palette.accent.copy(alpha = 0.12f) else palette.chipIdleBg
+    val fg = if (active) palette.accent else palette.textMuted
     Box(
         modifier = Modifier
             .heightIn(min = MinTouchTarget)
             .clip(shape)
-            .background(if (active) palette.accent else Color(0x14FFFFFF))
+            .background(bg)
+            .then(if (active) Modifier.border(CockpitTokens.hairline, palette.accent, shape) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         // [P1-3] 原来只有 heightIn 没有居中，加上最小高度后文字会顶在上边
@@ -1531,7 +1536,7 @@ private fun QuickChip(text: String, active: Boolean, palette: CockpitPalette, on
     ) {
         Text(
             text = text,
-            color = if (active) Color(0xFF0A0D12) else palette.textMuted,
+            color = fg,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )

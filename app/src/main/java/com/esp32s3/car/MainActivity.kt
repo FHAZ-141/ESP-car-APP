@@ -24,6 +24,7 @@ import com.esp32s3.car.audio.MidiParser
 import com.esp32s3.car.input.GamepadController
 import com.esp32s3.car.protocol.*
 import com.esp32s3.car.ui.CockpitRootScreen
+import com.esp32s3.car.ui.CockpitThemes
 import com.esp32s3.car.ui.UnlockGate
 import com.esp32s3.car.ui.UNLOCK_LONG_PRESS_MS
 import com.esp32s3.car.ui.computeUnlockGate
@@ -340,23 +341,35 @@ class MainActivity : ComponentActivity() {
             // 亮色 scheme：输入框文字是近黑的 #1D1B20（在 #0A0D12 面板上肉眼几乎不可见），
             // Slider 的轨道与滑块是默认紫 #6750A4（与青/黄主题完全不搭）。
             // 这里就地给一套深色 scheme，一次修掉所有 M3 组件的配色，不必逐个组件写 colors。
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF00E1FF),
-                    onPrimary = Color(0xFF0A0D12),
-                    secondary = Color(0xFFFFD400),
-                    onSecondary = Color(0xFF0A0D12),
-                    background = Color(0xFF0A0D12),
-                    onBackground = Color(0xFFE8F6FF),
-                    surface = Color(0xFF11161F),
-                    onSurface = Color(0xFFE8F6FF),
-                    surfaceVariant = Color(0xFF1A2230),
-                    onSurfaceVariant = Color(0xFF9FB4C8),
-                    outline = Color(0xFF36506B),
-                    error = Color(0xFFFF4D4D),
-                    onError = Color(0xFF0A0D12)
+            // T-003 第 2 批：MaterialTheme 跟随当前调色板（石墨香槟），
+            // 消除 M3 默认的霓虹青滑条 / 紫色开关 / #1D1B20 输入框底。
+            val cockpitPalette = if (uiModeState.value.isMecanum) {
+                CockpitThemes.MecanumTactileCyan
+            } else {
+                CockpitThemes.DriftArcadeWhiteYellow
+            }
+            // 记住 scheme：MainActivity 每帧遥测都会重组，内联 darkColorScheme(...) 会
+            // 每帧新建 ColorScheme → CompositionLocal 引用变 → 整棵 M3 子树每帧失效。
+            val cockpitScheme = remember(uiModeState.value.isMecanum) {
+                darkColorScheme(
+                    primary = cockpitPalette.accent,
+                    onPrimary = cockpitPalette.onAccent,
+                    secondary = cockpitPalette.warn,
+                    onSecondary = cockpitPalette.onAccent,
+                    tertiary = cockpitPalette.ok,
+                    background = cockpitPalette.bgBottom,
+                    onBackground = cockpitPalette.textPrimary,
+                    surface = cockpitPalette.panelBg,
+                    onSurface = cockpitPalette.textPrimary,
+                    surfaceVariant = cockpitPalette.panelBgElevated,
+                    onSurfaceVariant = cockpitPalette.textMuted,
+                    outline = cockpitPalette.panelBorder,
+                    outlineVariant = cockpitPalette.panelBorder,
+                    error = cockpitPalette.danger,
+                    onError = cockpitPalette.onAccent
                 )
-            ) {
+            }
+            MaterialTheme(colorScheme = cockpitScheme) {
             CockpitRootScreen(
                 telemetry = tel,
                 activeMode = uiModeState.value,
