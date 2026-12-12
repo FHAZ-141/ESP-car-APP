@@ -308,7 +308,6 @@ fun CockpitRootScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!gamepadConnected) {
                         TouchControlStick(
                             stickSize,
                             palette,
@@ -350,7 +349,6 @@ fun CockpitRootScreen(
                             }
                             pushTouch()
                         }
-                    }
                 }
             } else {
                 Row(
@@ -358,7 +356,6 @@ fun CockpitRootScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!gamepadConnected) {
                         TouchControlStick(
                             stickSize,
                             palette,
@@ -372,7 +369,6 @@ fun CockpitRootScreen(
                             }
                             pushTouch()
                         }
-                    }
                     Car3DViewport(
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         palette = palette,
@@ -380,7 +376,6 @@ fun CockpitRootScreen(
                         activeMode = activeMode,
                         gear = gear
                     )
-                    if (!gamepadConnected) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -414,7 +409,6 @@ fun CockpitRootScreen(
                                 pushTouch()
                             }
                         }
-                    }
                 }
             }
 
