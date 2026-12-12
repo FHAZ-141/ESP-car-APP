@@ -752,9 +752,13 @@ private fun LightingDrawerTab(
         fontSize = 9.sp,
         lineHeight = 11.sp
     )
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        DrawerChip("应用推荐灯效", false, palette, onClick = onApplyRecommendedLighting)
-        DrawerChip("保存为默认灯效", false, palette, onClick = onSaveLightingAsDefault)
+    // 用户 2026-12-12：窄卡片里两个 chip 各占一行太吃高度，改成并排各占一半。
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        DrawerChip("应用推荐灯效", false, palette, minWidth = 108.dp, onClick = onApplyRecommendedLighting)
+        DrawerChip("保存为默认灯效", false, palette, minWidth = 108.dp, onClick = onSaveLightingAsDefault)
     }
 
     // v2.3.1：三个模式的灯效绑定（点一下在 0..7 里循环，同时写入 App 本地与车端 NVS）
