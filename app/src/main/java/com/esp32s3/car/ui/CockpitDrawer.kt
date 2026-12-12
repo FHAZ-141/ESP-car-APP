@@ -35,10 +35,12 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.audio.BuzzerTextParser
 import com.esp32s3.car.protocol.AppUpdateManager
@@ -140,7 +142,12 @@ fun RightControlDrawer(
     onStartCachedFirmwareOta: () -> Unit,
     onOpenNetworkSettings: () -> Unit,
     onUseCachedFirmware: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    // ---- D3.3 11 状态预览输入：由根屏传入真实本机状态（默认值兼容其它调用点）----
+    turnMode: Int = 0,
+    touchBrake: Boolean = false,
+    touchHandbrake: Boolean = false,
+    estopActive: Boolean = false
 ) {
     // [P1-8] 表头固定、内容自滚。
     // T-003 第 2 批：三顶 tab 换成「左侧 120dp 段轴 + 右侧单卡片」。
@@ -284,6 +291,19 @@ fun RightControlDrawer(
                 onEnterDetail = { drawerScope.launch { contentScroll.scrollTo(0) } },
                 modePalettes = modePalettes,
                 onModePalette = onModePalette,
+                // D3.3 11 状态预览：以下值均取自本调用点作用域已有的 telemetry / 参数。
+                vbat = telemetry.vbat,
+                yawRate = telemetry.yawRateDps,
+                slipAngle = telemetry.slipEstDeg,
+                // 轮速均值由作用域已有的 telemetry.wheelRpm 推导（不是伪造值）
+                avgWheelRpm = telemetry.wheelRpm.average().toFloat(),
+                // armed 由作用域已有的 telemetry.safetyState == ARMED 推导（不是伪造值）
+                armed = telemetry.safetyState == SafetyState.ARMED,
+                // D3.3 11 状态预览：本机转向/脚刹/手刹/急停由根屏透传
+                turnMode = turnMode,
+                touchBrake = touchBrake,
+                touchHandbrake = touchHandbrake,
+                estopActive = estopActive,
                 onMatrixPreset = onMatrixPreset,
                 onMatrixToggleCell = onMatrixToggleCell,
                 onMatrixApplyCustom = onMatrixApplyCustom,
@@ -655,7 +675,7 @@ private fun LightingDrawerTab(
     palette: CockpitPalette,
     showLighting: Boolean = true,
     showMatrix: Boolean = true,
-    simLayer: Int,
+    @Suppress("unused") simLayer: Int,
     lightMode: Int,
     lightBright: Int,
     customColorHex: String,
@@ -665,7 +685,7 @@ private fun LightingDrawerTab(
     matrixColorHex: String,
     matrixEnabled: Boolean,
     safetyState: SafetyState,
-    onSimLayerSelect: (Int) -> Unit,
+    @Suppress("unused") onSimLayerSelect: (Int) -> Unit,
     onLightChange: (Int?, Int, String, Int, Int) -> Unit,
     onApplyRecommendedLighting: () -> Unit,
     onSaveLightingAsDefault: () -> Unit,
@@ -676,7 +696,17 @@ private fun LightingDrawerTab(
     onModePalette: (Int?, String?, String?, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
-    onMatrixApplyCustom: (Boolean, String, List<String>) -> Unit
+    onMatrixApplyCustom: (Boolean, String, List<String>) -> Unit,
+    // ---- D3.3 11 状态预览输入（全部给默认值：老调用点不改也能编译）----
+    vbat: Float = 0f,
+    turnMode: Int = 0,
+    touchBrake: Boolean = false,
+    touchHandbrake: Boolean = false,
+    avgWheelRpm: Float = 0f,
+    yawRate: Float = 0f,
+    slipAngle: Float = 0f,
+    armed: Boolean = false,
+    estopActive: Boolean = false
 ) {
     // 规格 D3：null = 灯效列表页，非 null = 对应编号的二级页。
     // 切 tab / 关抽屉时本 composable 被移出组合，remember 状态自动清零；
@@ -748,25 +778,68 @@ private fun LightingDrawerTab(
         )
     }
 
-    // 规格 D3.3 的 11 状态映射预览还没实现，所以旧的「L0–L7 模拟 + 三区点阵」先保留：
-    // 它现在是唯一能看到「车端此刻灯怎么亮」的入口，直接删掉等于功能丢失。
-    // 等 D3.3 做完再一起替换（含 TriZoneLedPreview 的 11 状态改造）。
-    DrawerSectionTitle("车端状态模拟 (L0–L7) · 三区点阵预览", palette)
-    val simLabels = listOf("L0行驶", "L1侧滑", "L2倒车", "L3转向", "L4软刹", "L5锁车", "L6低电", "L7故障")
+    // 规格 D3.3：11 状态映射预览。自动层按优先级实时判定；
+    // 点 chip 进入手动查看，3 秒无操作或再点「当前」回到自动；切换/再次点击 chip 都重启计时。
+    // simLayer / onSimLayerSelect 保留兼容根屏调用，但不再参与这里的预览判定。
+    var manualPreview by remember { mutableStateOf<LightPreviewState?>(null) }
+    var manualSeq by remember { mutableIntStateOf(0) }
+    val autoPreview = resolveLightPreviewState(
+        safetyState = safetyState,
+        estopActive = estopActive,
+        vbat = vbat,
+        turnMode = turnMode,
+        touchBrake = touchBrake,
+        touchHandbrake = touchHandbrake,
+        avgWheelRpm = avgWheelRpm,
+        yawRate = yawRate,
+        slipAngle = slipAngle,
+        armed = armed
+    )
+    LaunchedEffect(manualPreview, manualSeq) {
+        if (manualPreview != null) {
+            delay(3000)
+            manualPreview = null
+        }
+    }
+    val previewState = manualPreview ?: autoPreview
+    DrawerSectionTitle("车端状态映射 (D3.3 · 11 状态) · 三区点阵预览", palette)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        simLabels.forEachIndexed { i, lbl ->
-            DrawerChip(lbl, simLayer == i, palette) { onSimLayerSelect(i) }
+        DrawerChip("当前", manualPreview == null, palette, minWidth = MinTouchTarget) {
+            manualPreview = null
+        }
+        LightPreviewState.values().forEach { s ->
+            DrawerChip(s.label, manualPreview == s, palette, minWidth = MinTouchTarget) {
+                manualPreview = s
+                manualSeq++
+            }
         }
     }
+    // 三色取当前灯效的固件配色/内置表；解析失败时分别回落到枚举里集中的默认色。
+    val previewHexes = modePalettes[lightMode]
+        ?: modeColorsFor(lightMode, customColorHex).let { c ->
+            // modeColorsFor 的序是 [主, 辅, 底]，本预览与固件 palette 都按 [底, 主, 辅]
+            if (lightMode == 4) listOf(c[2], c[0], c[1]) else c
+        }
+    val previewBg = parseHexColor(previewHexes.getOrNull(0) ?: "", LightPreviewState.STANDBY.color)
+    val previewPri = parseHexColor(previewHexes.getOrNull(1) ?: "", LightPreviewState.FORWARD.color)
+    val previewSec = parseHexColor(previewHexes.getOrNull(2) ?: "", LightPreviewState.FORWARD.color)
     TriZoneLedPreview(
         palette = palette,
-        simLayer = simLayer,
-        matrixEnabled = matrixEnabled,
-        matrixRows = matrixRows,
-        matrixColorHex = matrixColorHex
+        state = previewState,
+        // 手动查看「双闪/转向」而车端 turnMode==0 时按双闪双侧画，避免整屏全灭。
+        turnMode = if (previewState == LightPreviewState.TURN && turnMode == 0) 3 else turnMode,
+        bgColor = previewBg,
+        primaryColor = previewPri,
+        secondaryColor = previewSec
+    )
+    val previewSource = if (manualPreview != null) "手动查看" else "自动判定"
+    Text(
+        text = "$previewSource · ${previewState.label}：${previewState.note}",
+        color = palette.textMuted,
+        fontSize = 10.sp
     )
 
     // 2. 灯效列表（规格 D3.1 / D5）：8 项整行可点、单列、每项 ≥56dp；点一项立即切换并进二级页
@@ -852,60 +925,176 @@ private fun LightingDrawerTab(
     }
 }
 
+/**
+ * 规格 D3.3：11 个预览状态，声明顺序即判定优先级。
+ * 颜色集中在本枚举，组件内不再散落 Color(0xFF…) 字面量；能复用语义色的直接复用 LightingStateColors。
+ */
+private enum class LightPreviewState(val label: String, val color: Color, val note: String) {
+    FAULT("故障", Color(0xFFE23B4A), "车端安全态/急停，全车红静态亮相，确定性映射"),
+    LOCKED("锁定", LightingStateColors.locked, "车端安全态，冷蓝灰呼吸取中间亮度，确定性映射"),
+    LOW_BATTERY("低电", LightingStateColors.lowBattery, "车端电压 < 10.6V，四角红，确定性映射"),
+    TURN("双闪/转向", LightingStateColors.turn, "按本机输入预览，车端未回传；双闪双侧、转向单侧外侧"),
+    SOFT_BRAKE("软刹", LightingStateColors.brake, "车端安全态，后排大红、外侧让位转向，确定性映射"),
+    BRAKE("刹车", LightingStateColors.brake, "按本机刹车输入预览，车端未回传；后排大红"),
+    HANDBRAKE("手刹", LightingStateColors.handbrake, "按本机手刹输入预览，车端未回传；后排中下琥珀"),
+    REVERSE("倒车", LightingStateColors.reverse, "按车端轮速均值近似（< -20rpm），后排两块冷白"),
+    SLIP("打滑", LightingStateColors.slip, "按车端遥测近似（|yaw| > 25 或 |slip| > 8），后排箭阵"),
+    FORWARD("前进", Color(0xFFC4A574), "按车端轮速近似（> 20rpm），取当前灯效主色；无自定义时用 #C4A574"),
+    STANDBY("待机", Color(0xFF8A8378), "按 ARMED 与轮速近似（|rpm| <= 20），弱基灯");
+}
+
+/** D3.3 自动选中：按优先级取当前能判定的最高层；都没命中时按待机弱基灯兜底。 */
+private fun resolveLightPreviewState(
+    safetyState: SafetyState,
+    estopActive: Boolean,
+    vbat: Float,
+    turnMode: Int,
+    touchBrake: Boolean,
+    touchHandbrake: Boolean,
+    avgWheelRpm: Float,
+    yawRate: Float,
+    slipAngle: Float,
+    armed: Boolean
+): LightPreviewState = when {
+    safetyState == SafetyState.FAULT_LATCHED || estopActive -> LightPreviewState.FAULT
+    safetyState == SafetyState.LOCKED -> LightPreviewState.LOCKED
+    // 与 CarProtocolConfig.VBAT_WARN_TRIGGER 对齐（10.20 触发 / 10.60 恢复）
+    vbat < 10.2f -> LightPreviewState.LOW_BATTERY
+    turnMode == 3 || turnMode == 1 || turnMode == 2 -> LightPreviewState.TURN
+    safetyState == SafetyState.SOFT_BRAKE -> LightPreviewState.SOFT_BRAKE
+    touchBrake -> LightPreviewState.BRAKE
+    touchHandbrake -> LightPreviewState.HANDBRAKE
+    avgWheelRpm < -20f -> LightPreviewState.REVERSE
+    abs(yawRate) > 25f || abs(slipAngle) > 8f -> LightPreviewState.SLIP
+    avgWheelRpm > 20f -> LightPreviewState.FORWARD
+    armed && abs(avgWheelRpm) <= 20f -> LightPreviewState.STANDBY
+    else -> LightPreviewState.STANDBY
+}
+
+/** D3.3 三区点阵：按状态点亮不同格，未点亮格统一用 palette.previewCellOff。 */
 @Composable
 private fun TriZoneLedPreview(
     palette: CockpitPalette,
-    simLayer: Int,
-    matrixEnabled: Boolean,
-    matrixRows: List<String>,
-    matrixColorHex: String
+    state: LightPreviewState,
+    turnMode: Int,
+    bgColor: Color,
+    primaryColor: Color,
+    secondaryColor: Color
 ) {
-    val baseColor = when (simLayer) {
-        7 -> LightingStateColors.fault // L7 故障红闪
-        5 -> palette.accent.copy(alpha = 0.55f) // L5 锁车态（抑制运动层，保留 L0/L0.5/L3）
-        4 -> LightingStateColors.brake // L4 软刹红灯
-        3 -> LightingStateColors.turn // L3 转向琥珀
-        2 -> LightingStateColors.reverse // L2 倒车冷白
-        1 -> LightingStateColors.slip // L1 侧滑箭头橙红
-        else -> palette.accent
+    val off = palette.previewCellOff
+    val front = Array(16) { off }
+    val sideTop = Array(16) { off }
+    val sideBottom = Array(16) { off }
+    val tail = Array(4) { Array(18) { off } }
+
+    fun fillAll(color: Color) {
+        for (i in front.indices) {
+            front[i] = color
+            sideTop[i] = color
+            sideBottom[i] = color
+        }
+        for (r in tail.indices) for (c in tail[r].indices) tail[r][c] = color
     }
-    val matColor = parseHexColor(matrixColorHex, Color(0xFFFFD600))
+
+    when (state) {
+        LightPreviewState.FAULT -> fillAll(state.color) // 全车红，静态亮相
+        LightPreviewState.LOCKED -> fillAll(state.color.copy(alpha = 0.5f)) // 暗呼吸取中间亮度
+        LightPreviewState.LOW_BATTERY -> {
+            // 四角红：前灯条两端 + 尾灯四角，中间不亮
+            for (i in listOf(0, 1, 14, 15)) {
+                front[i] = state.color
+                sideTop[i] = state.color
+                sideBottom[i] = state.color
+            }
+            for (r in listOf(0, 3)) for (c in listOf(0, 1, 16, 17)) tail[r][c] = state.color
+        }
+        LightPreviewState.TURN -> {
+            // 双闪=左右外侧同亮；转向=单侧外侧
+            val left = turnMode == 1 || turnMode == 3
+            val right = turnMode == 2 || turnMode == 3
+            if (left) {
+                for (i in 0 until 4) {
+                    front[i] = state.color
+                    sideTop[i] = state.color
+                    sideBottom[i] = state.color
+                }
+                for (r in 0 until 4) for (c in 0 until 4) tail[r][c] = state.color
+            }
+            if (right) {
+                for (i in 12 until 16) {
+                    front[i] = state.color
+                    sideTop[i] = state.color
+                    sideBottom[i] = state.color
+                }
+                for (r in 0 until 4) for (c in 14 until 18) tail[r][c] = state.color
+            }
+        }
+        LightPreviewState.SOFT_BRAKE -> {
+            // 后排大红，外侧让位转向灯
+            for (r in 0 until 4) for (c in 3..14) tail[r][c] = state.color
+        }
+        LightPreviewState.BRAKE -> {
+            // 脚刹：后排整片大红
+            for (r in 0 until 4) for (c in 0 until 18) tail[r][c] = state.color
+        }
+        LightPreviewState.HANDBRAKE -> {
+            // 手刹：后排中下琥珀
+            for (r in 2..3) for (c in 5..12) tail[r][c] = state.color
+        }
+        LightPreviewState.REVERSE -> {
+            // 后排左右两块冷白
+            for (r in 0 until 4) {
+                for (c in 2..7) tail[r][c] = state.color
+                for (c in 10..15) tail[r][c] = state.color
+            }
+        }
+        LightPreviewState.SLIP -> {
+            // 后排箭阵：三组左右指向的箭头
+            for (r in 0 until 4) for (k in 0 until 3) {
+                val left = 2 + k * 5 + r
+                val right = 15 - k * 5 - r
+                if (left in 0 until 18) tail[r][left] = state.color
+                if (right in 0 until 18) tail[r][right] = state.color
+            }
+        }
+        LightPreviewState.FORWARD -> {
+            // 当前灯效行驶态：前=主色，上侧=辅色，下侧=底色，尾=主色降亮
+            for (i in front.indices) {
+                front[i] = primaryColor
+                sideTop[i] = secondaryColor
+                sideBottom[i] = bgColor
+            }
+            for (r in 0 until 4) for (c in 0 until 18) tail[r][c] = primaryColor.copy(alpha = 0.85f)
+        }
+        LightPreviewState.STANDBY -> fillAll(state.color.copy(alpha = 0.22f)) // 弱基灯
+    }
+
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(74.dp)
             .clip(RoundedCornerShape(palette.cornerRadius))
-            .background(Color(0xFF0A0D14))
+            .background(palette.previewWell)
             .border(1.dp, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
             .padding(6.dp)
     ) {
         // 1×16 前灯条
         val frontStep = size.width / 16f
         for (i in 0 until 16) {
-            val c = if (simLayer == 6 && (i < 2 || i >= 14)) palette.danger else baseColor
-            drawRect(c, topLeft = Offset(i * frontStep + 1f, 2f), size = Size(frontStep - 2f, 6f))
+            drawRect(front[i], topLeft = Offset(i * frontStep + 1f, 2f), size = Size(frontStep - 2f, 6f))
         }
         // 2×16 左右底盘灯条
         for (i in 0 until 16) {
-            drawRect(baseColor.copy(alpha = 0.65f), topLeft = Offset(i * frontStep + 1f, 14f), size = Size(frontStep - 2f, 4f))
-            drawRect(baseColor.copy(alpha = 0.65f), topLeft = Offset(i * frontStep + 1f, 21f), size = Size(frontStep - 2f, 4f))
+            drawRect(sideTop[i], topLeft = Offset(i * frontStep + 1f, 14f), size = Size(frontStep - 2f, 4f))
+            drawRect(sideBottom[i], topLeft = Offset(i * frontStep + 1f, 21f), size = Size(frontStep - 2f, 4f))
         }
         // 4×18 尾灯点阵
         val cellW = size.width / 18f
         val cellH = (size.height - 30f) / 4f
         for (r in 0 until 4) {
-            val line = matrixRows.getOrElse(r) { "" }
             for (c in 0 until 18) {
-                val cellCol = when {
-                    simLayer == 7 -> palette.danger
-                    simLayer == 3 && (c < 4 || c >= 14) -> Color(0xFFFF8A00)
-                    simLayer == 4 -> Color(0xFFFF1E2D)
-                    matrixEnabled && line.getOrNull(c) == '1' -> matColor
-                    matrixEnabled -> Color(0xFF1A202B)
-                    else -> baseColor.copy(alpha = 0.85f)
-                }
                 drawRect(
-                    color = cellCol,
+                    color = tail[r][c],
                     topLeft = Offset(c * cellW + 1f, 30f + r * cellH + 1f),
                     size = Size(cellW - 2f, cellH - 2f)
                 )
@@ -1556,6 +1745,7 @@ private fun DrawerChip(
     active: Boolean,
     palette: CockpitPalette,
     enabled: Boolean = true,
+    minWidth: Dp? = null,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(palette.cornerRadius)
@@ -1580,6 +1770,7 @@ private fun DrawerChip(
     Box(
         modifier = Modifier
             .heightIn(min = MinTouchTarget)
+            .then(if (minWidth != null) Modifier.widthIn(min = minWidth) else Modifier)
             .clip(shape)
             .background(bg)
             .then(border)
