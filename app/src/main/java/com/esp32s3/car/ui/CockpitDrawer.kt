@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -241,6 +242,11 @@ fun RightControlDrawer(
                         palette.panelBorder,
                         RoundedCornerShape(palette.cornerRadius)
                     )
+                    // 卡片自身消费点击：否则点卡片留白会穿透到下层遮罩，把抽屉误关
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { }
             ) {
                 Column(
                     modifier = Modifier
@@ -610,7 +616,8 @@ private fun TriZoneLedPreview(
 ) {
     val baseColor = when (simLayer) {
         7 -> LightingStateColors.fault // L7 故障红闪
-        5 -> palette.accent.copy(alpha = 0.55f) // L5 锁车态（抑制运动层，保留 L0/L0.5/L3）        4 -> LightingStateColors.brake // L4 软刹红灯
+        5 -> palette.accent.copy(alpha = 0.55f) // L5 锁车态（抑制运动层，保留 L0/L0.5/L3）
+        4 -> LightingStateColors.brake // L4 软刹红灯
         3 -> LightingStateColors.turn // L3 转向琥珀
         2 -> LightingStateColors.reverse // L2 倒车冷白
         1 -> LightingStateColors.slip // L1 侧滑箭头橙红
@@ -1422,8 +1429,8 @@ private fun DrawerSegmentRail(
                     .background(if (on) palette.accentSoft else Color.Transparent)
                     .clickable(role = Role.Button) { onSelect(idx) }
                     .semantics {
-                        role = Role.Button
-                        if (on) { this.selected = true }
+                        role = Role.Tab
+                        this.selected = on
                     },
                 verticalAlignment = Alignment.CenterVertically
             ) {

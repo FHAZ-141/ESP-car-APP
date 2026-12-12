@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -61,6 +62,9 @@ import kotlin.math.sin
 private const val StickTravelRatio = 0.32f
 private const val KnobDiameterRatio = 0.36f
 
+
+/** 顶栏（HudPill/MinCriticalTouchTarget + 8dp 内外距）保留高度：遮罩与抽屉都从这条线往下开始 */
+private val TopHudReservedHeight = 72.dp
 
 @Composable
 fun CockpitRootScreen(
@@ -312,7 +316,8 @@ fun CockpitRootScreen(
                             stickSize,
                             palette,
                             if (activeMode.isMecanum) "左右平移" else "左右打方向",
-                            if (activeMode.isMecanum) "左摇杆：控制左右平移" else "左摇杆：控制车轮左右打方向"
+                            if (activeMode.isMecanum) "左摇杆：控制左右平移" else "左摇杆：控制车轮左右打方向",
+                                enabled = !gamepadConnected
                         ) { x, _ ->
                             if (activeMode.isMecanum) {
                                 touchStrafe = (x * 1000).toInt()
@@ -322,7 +327,7 @@ fun CockpitRootScreen(
                             pushTouch()
                         }
                         if (!activeMode.isMecanum) {
-                            HandbrakeHoldButton(palette = palette, active = touchHandbrake) { pressed ->
+                            HandbrakeHoldButton(palette = palette, active = touchHandbrake, enabled = !gamepadConnected) { pressed ->
                                 touchHandbrake = pressed
                                 pushTouch()
                             }
@@ -335,7 +340,8 @@ fun CockpitRootScreen(
                                 activeMode == DriveModePreset.DRIFT_FORZA -> "油门/刹车"
                                 else -> "油门/倒车"
                             },
-                            "右摇杆：控制油门、刹车与倒车"
+                            "右摇杆：控制油门、刹车与倒车",
+                                enabled = !gamepadConnected
                         ) { x, y ->
                             if (activeMode.isMecanum) {
                                 touchThrottle = (y * 1000).toInt()
@@ -360,7 +366,8 @@ fun CockpitRootScreen(
                             stickSize,
                             palette,
                             if (activeMode.isMecanum) "左右平移" else "左右打方向",
-                            if (activeMode.isMecanum) "左摇杆：控制左右平移" else "左摇杆：控制车轮左右打方向"
+                            if (activeMode.isMecanum) "左摇杆：控制左右平移" else "左摇杆：控制车轮左右打方向",
+                                enabled = !gamepadConnected
                         ) { x, _ ->
                             if (activeMode.isMecanum) {
                                 touchStrafe = (x * 1000).toInt()
@@ -381,7 +388,7 @@ fun CockpitRootScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (!activeMode.isMecanum) {
-                                HandbrakeHoldButton(palette = palette, active = touchHandbrake) { pressed ->
+                                HandbrakeHoldButton(palette = palette, active = touchHandbrake, enabled = !gamepadConnected) { pressed ->
                                     touchHandbrake = pressed
                                     pushTouch()
                                 }
@@ -394,7 +401,8 @@ fun CockpitRootScreen(
                                     activeMode == DriveModePreset.DRIFT_FORZA -> "油门/刹车"
                                     else -> "油门/倒车"
                                 },
-                                "右摇杆：控制油门、刹车与倒车"
+                                "右摇杆：控制油门、刹车与倒车",
+                                enabled = !gamepadConnected
                             ) { x, y ->
                                 if (activeMode.isMecanum) {
                                     touchThrottle = (y * 1000).toInt()
@@ -453,7 +461,7 @@ fun CockpitRootScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 72.dp)
+                    .padding(top = TopHudReservedHeight)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -471,7 +479,7 @@ fun CockpitRootScreen(
                     // 让出的 12% 不足 TopHudBar 高度，抽屉仍会压住 ESTOP。改成固定顶部内距，
                     // 与屏幕高度无关。TopHudBar 内最高子项是 56dp 的 ESTOP，加外层 8dp
                     // 纵向内距约 64dp，这里给 72dp 保留余量。
-                    .padding(top = 72.dp)
+                    .padding(top = TopHudReservedHeight)
                     .width(drawerWidth),
                 palette = palette,
                 telemetry = telemetry,
@@ -919,12 +927,25 @@ private fun CockpitStatusBanner(
         }
     }
 
-    // 2) 次要信息（电流/功率/延迟、输入回中、手柄状态）仅在未解锁、故障、解锁失败或展开状态详情时显示
-    val showSecondaryDetails = statusDetailsExpanded || !telFresh || telemetry.safetyState != SafetyState.ARMED || hasCarFault || hasUnlockMsg
-
-    if (bannerText == null && !showSecondaryDetails) return
+    // 2) 次要信息（电流/功率/延迟、输入态）：只有用户点顶栏「▾」展开时才出现，默认不占版面
+    if (bannerText == null && !statusDetailsExpanded) return
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (statusDetailsExpanded) {
+            val metrics = if (telFresh) {
+                "${String.format(Locale.US, "%.1f", telemetry.curr)}A · ${String.format(Locale.US, "%.1f", telemetry.pwr)}W · ${telemetry.latUs}µs"
+            } else {
+                "--A · --W · 过期"
+            }
+            val inputLabel = if (inputsCentered) "输入回中" else "输入未回中"
+            val gpLabel = if (gamepadConnected) "手柄在线(400ms)" else "触控模式 · 锁车=安静断电 / ESTOP=故障红闪"
+            Text(
+                text = "$metrics  |  $inputLabel  |  $gpLabel",
+                color = if (telFresh && telemetry.currSat) palette.danger else palette.textMuted,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
         if (bannerText != null && bannerColor != null) {
             val shape = RoundedCornerShape(palette.cornerRadius)
             Row(
@@ -1040,11 +1061,13 @@ private fun BatteryHudPill(
 private fun HandbrakeHoldButton(
     palette: CockpitPalette,
     active: Boolean,
+    enabled: Boolean = true,
     onHoldChange: (Boolean) -> Unit
 ) {
     val shape = RoundedCornerShape(palette.cornerRadius)
     Box(
         modifier = Modifier
+            .alpha(if (enabled) 1f else 0.42f)
             .clip(shape)
             .background(if (active) palette.danger else palette.panelBg)
             .border(1.5.dp, if (active) Color.White else palette.danger, shape)
@@ -1358,6 +1381,7 @@ private fun TouchControlStick(
     palette: CockpitPalette,
     label: String,
     contentDesc: String,
+    enabled: Boolean = true,
     onMove: (Float, Float) -> Unit
 ) {
     var knob by remember { mutableStateOf(Offset.Zero) }
@@ -1370,6 +1394,9 @@ private fun TouchControlStick(
         Box(
             modifier = Modifier
                 .size(size)
+                // 手柄在线时触控摇杆不参与控制（MainActivity 优先取手柄轴），视觉上压暗，
+                // 避免「看得见、推得动、车不动」的误导。
+                .alpha(if (enabled) 1f else 0.42f)
                 .clip(shape)
                 .background(palette.panelBg)
                 .border(2.dp, palette.panelBorderStrong, shape)
