@@ -282,6 +282,7 @@ fun CockpitRootScreen(
                     if (drawerOpen) onMacroOpenChange(false)
                 },
                 onEstop = onEstop
+                drawerOpen = drawerOpen
             )
 
             // 1.5 单告警优先级全宽条（EdgeTX 优先级：断连 > 故障 > 租约 > 解锁反馈 > 输入未回中）+ 按需次要详情
@@ -585,7 +586,8 @@ private fun TopHudBar(
     onUnlockHint: (String) -> Unit,
     onUnlockProgress: (Int) -> Unit,
     onToggleDrawer: () -> Unit,
-    onEstop: () -> Unit
+    onEstop: () -> Unit,
+    drawerOpen: Boolean = false
 ) {
     val telFresh = telemetry.connected && !telemetry.telemetryStale
     val batColor = when {
@@ -744,8 +746,10 @@ private fun TopHudBar(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             HudPill(
                 text = "外设抽屉",
-                borderColor = palette.panelBorder,
-                textColor = palette.textPrimary,
+                // [B-013] 抽屉开着时按钮自己也要亮：描边与字色都提成强调色，
+                // 否则在整屏金色元素里看不出「当前正处于抽屉页」
+                borderColor = if (drawerOpen) palette.accent else palette.panelBorder,
+                textColor = if (drawerOpen) palette.accent else palette.textPrimary,
                 palette = palette,
                 onClick = onToggleDrawer
             )
@@ -827,6 +831,16 @@ private fun TopHudBar(
                 contentAlignment = Alignment.Center
             ) {
                 Text(toggleLabel, color = toggleColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                // [B-012] 长按进度条：3dp 贴在按钮底边，比整块底色变亮更容易读出「还差多少」
+                if (holdingUnlockProgress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth(holdingUnlockProgress)
+                            .height(3.dp)
+                            .background(toggleColor)
+                    )
+                }
             }
             Spacer(Modifier.width(6.dp))
             Box(
