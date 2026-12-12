@@ -1,4 +1,7 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package com.esp32s3.car.ui
+
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -6,6 +9,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -132,27 +137,63 @@ fun RightControlDrawer(
     onUseCachedFirmware: () -> Unit,
     onClose: () -> Unit
 ) {
-    // [P1-8] 表头原来和内容一起滚动：往下翻到 OTA 段落时，三颗 tab 和关闭键全都滚出屏幕，
-    // 想切页或关抽屉只能先把内容滚回顶部 —— 在一个密集抽屉里非常难受。
-    // 拆成外层 Column（不滚）＝固定表头 + 弹性内容区（自己滚）。
+    // [P1-8] 表头固定、内容自滚。
+    // T-003 第 2 批：三顶 tab 换成「左侧 120dp 段轴 + 右侧单卡片」。
+    // 段轴四段：light=灯效/配色、matrix=尾灯灯语、tune=外设/调校、check=诊断/OTA。
+    // activeTab 对外仍是 0/1/2，light|matrix 共用 0，不逼改 CockpitRootScreen。
+    var segment by remember {
+        mutableIntStateOf(
+            when (activeTab) {
+                1 -> 2
+                2 -> 3
+                else -> 0
+            }
+        )
+    }
+    // 外部 activeTab 变化（如「故障明细」直接打开维护页）→ 段轴跟随；
+    // light/matrix 之间切换时 activeTab 仍是 0，不会把用户拽回第一段。
+    LaunchedEffect(activeTab) {
+        val target = when (activeTab) {
+            0 -> if (segment == 1) 1 else 0
+            1 -> 2
+            else -> 3
+        }
+        if (target != segment) segment = target
+    }
+    val segmentLabels = listOf(
+        "灯怎么亮更好看" to "灯效 / 配色",
+        "尾灯想说什么" to "4×18 灯语",
+        "这台车怎么调" to "外设 / 调校",
+        "给它检查一下" to "诊断 / OTA"
+    )
+    val contentScroll = rememberScrollState()
+    LaunchedEffect(segment) { contentScroll.scrollTo(0) }
+
     Column(
         modifier = modifier
-            .background(palette.panelBg)
-            // [P1-9] 边框原来是直角，而子面板都是 RoundedCornerShape —— 只能在"面板"上补圆角
-            .border(1.5.dp, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
-            .padding(12.dp)
+            .background(palette.panelBgElevated)
+            .border(
+                CockpitTokens.strokeEmphasis,
+                palette.panelBorder,
+                RoundedCornerShape(palette.cornerRadius)
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("灯效/灯语", "外设/调校", "维护/OTA").forEachIndexed { i, title ->
-                    DrawerChip(title, activeTab == i, palette) { onTabSelect(i) }
-                }
+            Column {
+                Text(
+                    segmentLabels[segment].first,
+                    color = palette.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text("外设抽屉", color = palette.textMuted, fontSize = 9.sp)
             }
-            // 关闭键从 18sp 裸 Text（可点区约 26dp）换成 48dp 命中区，语义上明确是「关闭」
+            // 关闭键保持 48dp 命中区
             Box(
                 modifier = Modifier
                     .size(MinTouchTarget)
@@ -161,24 +202,52 @@ fun RightControlDrawer(
                     .semantics { contentDescription = "关闭控制抽屉" },
                 contentAlignment = Alignment.Center
             ) {
-                Text("×", color = palette.textPrimary, fontSize = 20.sp)
+                Text("×", color = palette.textMuted, fontSize = 20.sp)
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
 
-        // [P1-8] 切 tab 时把内容滚回顶部：三个 tab 高度差很大（维护页最长），
-        // 在维护页翻到底再切到灯效页，会停在一个诡异的中间位置、甚至看起来"空白"。
-        val contentScroll = rememberScrollState()
-        LaunchedEffect(activeTab) { contentScroll.scrollTo(0) }
-
-        Column(
+        Row(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(contentScroll),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-
+            DrawerSegmentRail(
+                labels = segmentLabels,
+                selected = segment,
+                palette = palette
+            ) { idx ->
+                segment = idx
+                onTabSelect(
+                    when (idx) {
+                        0, 1 -> 0
+                        2 -> 1
+                        else -> 2
+                    }
+                )
+            }
+            // 右侧单卡片：卡片自己滚动，段轴不动
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(palette.cornerRadius))
+                    .background(palette.panelBg)
+                    .border(
+                        CockpitTokens.hairline,
+                        palette.panelBorder,
+                        RoundedCornerShape(palette.cornerRadius)
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(contentScroll)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
         when (activeTab) {
             0 -> LightingDrawerTab(
                 palette = palette,
@@ -202,7 +271,9 @@ fun RightControlDrawer(
                 onModePalette = onModePalette,
                 onMatrixPreset = onMatrixPreset,
                 onMatrixToggleCell = onMatrixToggleCell,
-                onMatrixApplyCustom = onMatrixApplyCustom
+                onMatrixApplyCustom = onMatrixApplyCustom,
+                showLighting = segment == 0,
+                showMatrix = segment == 1
             )
             1 -> PeripheralsDrawerTab(
                 palette = palette,
@@ -261,6 +332,8 @@ fun RightControlDrawer(
                 onUseCachedFirmware = onUseCachedFirmware
             )
         }
+                }
+            }
         }
     }
 }
@@ -268,6 +341,8 @@ fun RightControlDrawer(
 @Composable
 private fun LightingDrawerTab(
     palette: CockpitPalette,
+    showLighting: Boolean = true,
+    showMatrix: Boolean = true,
     simLayer: Int,
     lightMode: Int,
     lightBright: Int,
@@ -290,6 +365,7 @@ private fun LightingDrawerTab(
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (Boolean, String, List<String>) -> Unit
 ) {
+    if (showLighting) {
     // 批次 5：安全覆盖提示（只读）。LOCKED / FAULT_LATCHED 期间灯效被 L5b/L7 接管，
     // 下面的滑条与灯效按钮改的是"已保存的设定"，解锁或解除故障后才生效；
     // 覆盖层绝不回写车端 NVS，也不会被这里的改动改写。
@@ -319,7 +395,7 @@ private fun LightingDrawerTab(
         color = palette.textMuted,
         fontSize = 10.sp
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("应用推荐灯效", false, palette, onClick = onApplyRecommendedLighting)
         DrawerChip("保存为默认灯效", false, palette, onClick = onSaveLightingAsDefault)
     }
@@ -350,14 +426,12 @@ private fun LightingDrawerTab(
     Text("车端状态模拟 (L0–L7) · 三区点阵预览", color = palette.textMuted, fontSize = 11.sp)
     val simLabels = listOf("L0行驶", "L1侧滑", "L2倒车", "L3转向", "L4软刹", "L5锁车", "L6低电", "L7故障")
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            simLabels.take(4).forEachIndexed { i, lbl ->
-                DrawerChip(lbl, simLayer == i, palette) { onSimLayerSelect(i) }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            simLabels.drop(4).forEachIndexed { idx, lbl ->
-                val i = idx + 4
+        // T-003：卡片内宽 168dp，8 个 chip 放不进两行 4 列（≈228dp），交给 FlowRow 自然换行
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            simLabels.forEachIndexed { i, lbl ->
                 DrawerChip(lbl, simLayer == i, palette) { onSimLayerSelect(i) }
             }
         }
@@ -396,7 +470,7 @@ private fun LightingDrawerTab(
 
     if (lightMode == 4) {
         Text("自定义灯效：颜色 / 图案(0..3) / 速度($customSpeed)", color = palette.textMuted, fontSize = 11.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("#00D4FF" to "青", "#FFD600" to "黄", "#FF3366" to "红", "#00FF88" to "绿", "#FFFFFF" to "白")
                 .forEach { (hex, name) ->
                     DrawerChip(name, customColorHex.equals(hex, ignoreCase = true), palette) {
@@ -404,7 +478,7 @@ private fun LightingDrawerTab(
                     }
                 }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("常亮", "呼吸", "流水", "彩虹").forEachIndexed { p, lbl ->
                 DrawerChip(lbl, customPattern == p, palette) {
                     onLightChange(null, lightBright, customColorHex, p, customSpeed)
@@ -432,68 +506,80 @@ private fun LightingDrawerTab(
         Text("灯效 $lightMode 配色（底色 / 主色 / 辅色）", color = palette.textMuted, fontSize = 11.sp)
         val palForMode = modePalettes[lightMode] ?: listOf("#000000", "#00D4FF", "#000000")
         listOf("底色", "主色", "辅色").forEachIndexed { idx, name ->
+            // T-003：168dp 放不下「标签 + 10 色点」（≈198dp），按设计稿拆两排、每排 5 个
             Row(
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text(name, color = palette.textPrimary, fontSize = 10.sp, modifier = Modifier.width(24.dp))
-                listOf(
-                    "#00D4FF", "#0066FF", "#22C8FF", "#00DC78", "#FF4600",
-                    "#FF0008", "#EC00B2", "#9A5CFF", "#FFD600", "#FFFFFF"
-                ).forEach { hex ->
-                    val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
-                    Box(
-                        modifier = Modifier
-                            .size(if (on) 18.dp else 14.dp)
-                            .clip(CircleShape)
-                            .background(parseHexColor(hex, palette.accent))
-                            .border(
-                                if (on) 2.dp else 1.dp,
-                                if (on) palette.textPrimary else palette.panelBorder,
-                                CircleShape
-                            )
-                            .clickable {
-                                val bg = if (idx == 0) hex else palForMode.getOrElse(0) { "#000000" }
-                                val pri = if (idx == 1) hex else palForMode.getOrElse(1) { "#00D4FF" }
-                                val sec = if (idx == 2) hex else palForMode.getOrElse(2) { "#000000" }
-                                onModePalette(lightMode, bg, pri, sec, false)
+                Text(
+                    name,
+                    color = palette.textPrimary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.width(24.dp).padding(top = 3.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    LightSwatches.chunked(5).forEach { chunk ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            chunk.forEach { hex ->
+                                val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (on) 18.dp else 14.dp)
+                                        .clip(CircleShape)
+                                        .background(parseHexColor(hex, palette.accent))
+                                        .border(
+                                            if (on) 2.dp else 1.dp,
+                                            if (on) palette.textPrimary else palette.panelBorder,
+                                            CircleShape
+                                        )
+                                        .clickable {
+                                            val bg = if (idx == 0) hex else palForMode.getOrElse(0) { "#000000" }
+                                            val pri = if (idx == 1) hex else palForMode.getOrElse(1) { "#00D4FF" }
+                                            val sec = if (idx == 2) hex else palForMode.getOrElse(2) { "#000000" }
+                                            onModePalette(lightMode, bg, pri, sec, false)
+                                        }
+                                )
                             }
-                    )
+                        }
+                    }
                 }
             }
         }
         DrawerChip("恢复该灯效出厂色", false, palette) { onModePalette(lightMode, null, null, null, true) }
     }
+    }
 
+    if (showMatrix) {
     // 4. 尾灯 4×18 像素灯语（预设 + 可点击手绘画板）
     Text("尾灯 4×18 像素灯语（预设 + 点击格点手绘）", color = palette.textMuted, fontSize = 11.sp)
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         MatrixPresets.PRESETS.keys.forEach { sign ->
             DrawerChip(sign, false, palette) { onMatrixPreset(sign) }
         }
     }
     val matColor = parseHexColor(matrixColorHex, palette.accent)
+    // T-003：卡片内宽只有 168dp，18 列等比缩放会把每格压到 ~6.8dp（≈1.8mm），
+    // 而这是全站唯一「逐格点选」的控件。改成定尺寸格点 + 整板横向滚动：
+    // 一次可见约 10 格，手感与改动前（15dp）一致，交互语义不变。
+    val matrixScroll = rememberScrollState()
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(palette.cornerRadius))
             .background(Color(0xFF090C12))
             .border(1.dp, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
-            .padding(6.dp),
+            .padding(6.dp)
+            .horizontalScroll(matrixScroll),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         for (r in 0 until MatrixPresets.ROWS) {
             val line = matrixRows.getOrElse(r) { "0".repeat(MatrixPresets.COLS) }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 for (c in 0 until MatrixPresets.COLS) {
                     val lit = line.getOrNull(c) == '1'
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .aspectRatio(1f)
+                            .size(14.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(if (lit) matColor else Color(0xFF1D2430))
                             .clickable { onMatrixToggleCell(r, c) }
@@ -502,13 +588,14 @@ private fun LightingDrawerTab(
             }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         DrawerChip("下发手绘灯语", matrixEnabled, palette) {
             onMatrixApplyCustom(true, matrixColorHex, matrixRows)
         }
         DrawerChip("关闭灯语", !matrixEnabled, palette) {
             onMatrixApplyCustom(false, matrixColorHex, MatrixPresets.EMPTY)
         }
+    }
     }
 }
 
@@ -521,12 +608,11 @@ private fun TriZoneLedPreview(
     matrixColorHex: String
 ) {
     val baseColor = when (simLayer) {
-        7 -> palette.danger // L7 故障红闪
-        5 -> palette.accent.copy(alpha = 0.55f) // L5 锁车态（抑制运动层，保留 L0/L0.5/L3）
-        4 -> Color(0xFFFF1E2D) // L4 软刹红灯
-        3 -> Color(0xFFFF8A00) // L3 转向琥珀
-        2 -> Color(0xFFD2F0FF) // L2 倒车冷白
-        1 -> Color(0xFFFF6E24) // L1 侧滑箭头橙红
+        7 -> LightingStateColors.fault // L7 故障红闪
+        5 -> palette.accent.copy(alpha = 0.55f) // L5 锁车态（抑制运动层，保留 L0/L0.5/L3）        4 -> LightingStateColors.brake // L4 软刹红灯
+        3 -> LightingStateColors.turn // L3 转向琥珀
+        2 -> LightingStateColors.reverse // L2 倒车冷白
+        1 -> LightingStateColors.slip // L1 侧滑箭头橙红
         else -> palette.accent
     }
     val matColor = parseHexColor(matrixColorHex, Color(0xFFFFD600))
@@ -680,13 +766,13 @@ private fun PeripheralsDrawerTab(
         color = palette.textMuted,
         fontSize = 9.sp
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("短鸣", false, palette, onClick = onHornShort)
         DrawerChip("长鸣", false, palette, onClick = onHornLong)
         DrawerChip("双鸣", false, palette, onClick = onHornWarn)
         DrawerChip("《春日影》", true, palette, onClick = onPlaySong)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip(if (buzzerImport.busy) "解析中…" else "导入 .mid", false, palette) {
             if (!buzzerImport.busy) onImportMidi()
         }
@@ -761,7 +847,7 @@ private fun PeripheralsDrawerTab(
         maxLines = 6,
         modifier = Modifier.fillMaxWidth()
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("下发到车（自动分段/流式）", true, palette) {
             parseText(customSeqText) { notes -> onSendBuzzerStream(notes) }
         }
@@ -811,7 +897,7 @@ private fun PeripheralsDrawerTab(
             singleLine = true
         )
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("存到槽位", false, palette) {
             val slot = songSlotText.toIntOrNull()
             if (slot == null || slot < 1 || slot > 6) {
@@ -1034,7 +1120,7 @@ private fun MaintenanceDrawerTab(
         color = palette.textPrimary,
         fontSize = 10.sp
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("检查更新 (App+固件)", true, palette, onClick = onCheckAppUpdate)
         DrawerChip(if (useUpdateMirror) "镜像加速:开" else "镜像加速:关", useUpdateMirror, palette) {
             onToggleUpdateMirror(!useUpdateMirror)
@@ -1049,7 +1135,7 @@ private fun MaintenanceDrawerTab(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             DrawerChip("恢复默认 GitHub 源", false, palette) {
                 onManifestUrlChange(AppUpdateManager.DEFAULT_MANIFEST_URL)
             }
@@ -1070,12 +1156,12 @@ private fun MaintenanceDrawerTab(
         Text(appLine, color = if (hasNewApp) palette.ok else palette.textMuted, fontSize = 10.sp)
         Text(fwLine, color = if (hasNewRemoteFw) palette.ok else palette.textMuted, fontSize = 10.sp)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         DrawerChip("下载并安装 APK", hasNewApp, palette, onClick = onInstallAppUpdate)
         DrawerChip("缓存固件到本地", hasValidRemoteFw, palette, onClick = onCacheFirmware)
     }
     // 3.4b 车热点无外网时的两条可执行出路（v2.3.0）
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         DrawerChip("打开网络设置", false, palette, onClick = onOpenNetworkSettings)
         DrawerChip("使用已缓存固件", cachedFirmware != null, palette, onClick = onUseCachedFirmware)
     }
@@ -1147,7 +1233,7 @@ private fun MaintenanceDrawerTab(
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DrawerChip("选择固件 (.bin)", false, palette, onClick = onSelectFirmwareBin)
         DrawerChip("选择签名 (.json)", false, palette, onClick = onSelectFirmwareMeta)
     }
@@ -1211,12 +1297,12 @@ private fun DrawerChip(
     // 8 个灯效 chip + 3 个 tab + 若干档位同时亮金会退化成旧版的亮黄铺满。
     // 改为：深底 + 1dp 香槟描边 + 香槟字，选中信息完整但只占一层薄边。
     val bg = when {
-        !enabled -> palette.panelBorder.copy(alpha = 0.18f)
+        !enabled -> palette.disabled.copy(alpha = 0.18f)
         active -> palette.accent.copy(alpha = 0.12f)
-        else -> Color(0x14FFFFFF)
+        else -> palette.chipIdleBg
     }
     val fg = when {
-        !enabled -> palette.textMuted.copy(alpha = 0.55f)
+        !enabled -> palette.disabled
         active -> palette.accent
         else -> palette.textMuted
     }
@@ -1305,3 +1391,68 @@ private fun parseHexColor(hex: String, fallback: Color): Color = runCatching {
     val rgb = clean.toLong(16)
     Color((0xFF000000L or rgb).toInt())
 }.getOrDefault(fallback)
+
+/**
+ * 抽屉左侧段轴（T-003 第 2 批）：120dp 固定宽、四段竖排。
+ * 选中态 = accent 字 + 左侧 3×22dp 香槟短竖线 + accentSoft 底；
+ * 未选中 = textMuted 字、透明底。每项 ≥48dp，标签横排不截断。
+ */
+@Composable
+private fun DrawerSegmentRail(
+    labels: List<Pair<String, String>>,
+    selected: Int,
+    palette: CockpitPalette,
+    onSelect: (Int) -> Unit
+) {
+    val railShape = RoundedCornerShape(6.dp)
+    Column(
+        modifier = Modifier
+            .width(120.dp)
+            .fillMaxHeight(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        labels.forEachIndexed { idx, (title, sub) ->
+            val on = idx == selected
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = MinTouchTarget)
+                    .clip(railShape)
+                    .background(if (on) palette.accentSoft else Color.Transparent)
+                    .clickable(role = Role.Button) { onSelect(idx) }
+                    .semantics {
+                        role = Role.Button
+                        if (on) selected = true
+                    },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .size(width = 3.dp, height = 22.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (on) palette.accent else Color.Transparent)
+                )
+                Column(
+                    modifier = Modifier
+                        .padding(start = 7.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                        .weight(1f)
+                ) {
+                    Text(
+                        title,
+                        color = if (on) palette.accent else palette.textMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 15.sp
+                    )
+                    Text(
+                        sub,
+                        color = palette.textMuted,
+                        fontSize = 9.sp,
+                        lineHeight = 11.sp
+                    )
+                }
+            }
+        }
+    }
+}

@@ -3,6 +3,7 @@ package com.esp32s3.car.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
  * 定稿双主题视觉系统：
@@ -27,8 +28,59 @@ data class CockpitPalette(
     val ok: Color,
     val warn: Color,
     val danger: Color,
+    // ---- T-003 第 2 批（石墨香槟定稿）新增 token ----
+    // 取值与设计稿 demo 的 CSS 变量一一对应（--accentSoft / --chipIdle / --disabled /
+    // --previewWell / --previewCellOff / 面板 elevated 底 / 投影 / 强调底上的字）。
+    val accentSoft: Color = Color(0x24C6B89A),
+    val disabled: Color = Color(0xFF5C5852),
+    val shadow: Color = Color(0x66000000),
+    val panelBgElevated: Color = Color(0xFF202227),
+    val onAccent: Color = Color(0xFF14120E),
+    val chipIdleBg: Color = Color(0x14FFFFFF),
+    val previewWell: Color = Color(0xFF101114),
+    val previewCellOff: Color = Color(0xFF2A2C30),
     val cornerRadius: Dp,
     val isArcade: Boolean
+)
+
+/**
+ * 间距 / 线宽 / 字阶。只收「跨组件反复出现的同一数字」，
+ * 各组件内部的一次性数值仍就近写，避免为了统一把布局改薄。
+ */
+object CockpitTokens {
+    val hairline = 1.dp
+    val strokeEmphasis = 1.5.dp
+    val spaceXs = 4.dp
+    val spaceSm = 8.dp
+    val spaceMd = 12.dp
+    val typeCaption = 10.sp
+    val typeBody = 12.sp
+    val typeHud = 14.sp
+    val typeCritical = 15.sp
+}
+
+/**
+ * 灯光语义色：与灯的「含义」绑定，不跟主题变。
+ * 故障红/刹车红即使换成香槟皮肤也必须保持红，否则安全语义丢失。
+ */
+object LightingStateColors {
+    val brake = Color(0xFFFF1E2D)
+    val handbrake = Color(0xFFD4893A)
+    val turn = Color(0xFFFF8A00)
+    val reverse = Color(0xFFD2F0FF)
+    val slip = Color(0xFFFF6E24)
+    val fault = Color(0xFFFF2A4B)
+    val locked = Color(0xFF6E8BA8)
+    val lowBattery = Color(0xFFFF4D5E)
+}
+
+/**
+ * 灯光自定义色板的 10 个预设色点（设计决定：每排 5 个，排两排）。
+ * 顺序即视觉顺序，改顺序等于改用户肌肉记忆，不要随意重排。
+ */
+val LightSwatches = listOf(
+    Color(0xFF00D4FF), Color(0xFF0066FF), Color(0xFF22C8FF), Color(0xFF00DC78), Color(0xFFFF4600),
+    Color(0xFFFF0008), Color(0xFFEC00B2), Color(0xFF9A5CFF), Color(0xFFFFD600), Color(0xFFFFFFFF)
 )
 
 object CockpitThemes {
