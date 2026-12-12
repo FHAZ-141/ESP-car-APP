@@ -1522,6 +1522,13 @@ private fun BottomQuickBar(
                 QuickChip(preset.displayName, activeMode == preset, palette) { onSelectMode(preset) }
             }
         }
+        // [B-010] 三组之间加 1dp 竖分隔，demo 里靠这条线把「模式 | 挡位 | 灯光」切开
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(22.dp)
+                .background(palette.panelBorder)
+        )
         Row(
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1529,6 +1536,13 @@ private fun BottomQuickBar(
         ) {
             (1..4).forEach { g -> QuickChip("${g}挡", gear == g, palette) { onSelectGear(g) } }
         }
+        // [B-010] 三组之间加 1dp 竖分隔，demo 里靠这条线把「模式 | 挡位 | 灯光」切开
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(22.dp)
+                .background(palette.panelBorder)
+        )
         Row(
             modifier = Modifier.weight(1.6f),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
