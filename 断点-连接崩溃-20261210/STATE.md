@@ -61,7 +61,7 @@
 | 固件版本 | `FW_VERSION_CODE 232` / `2.3.2-rc2`（HEAD 提交 `8202831`） |
 | git 状态 | HEAD `8202831`；工作区 `M esp32s3_car_fw/src/net_ota.cpp`（=探针）、`M esp32s3_car_fw/dependencies.lock`（构建产生，可 checkout） |
 | 回滚 | `git checkout -- esp32s3_car_fw/src/net_ota.cpp` 即回到无探针原版（=`net_ota.cpp.head`） |
-| 网络参数 | SoftAP `ESP32-RC-Car-DEV` / `REDACTED-000!`；WS 81、HTTP 80、UDP 4210；PIN 默认 `202608`（NVS `car_auth/pin` 可覆盖） |
+| 网络参数 | SoftAP `ESP32-RC-Car-DEV` / `<REDACTED-ROTATE-ME>`；WS 81、HTTP 80、UDP 4210；PIN 默认 `202608`（NVS `car_auth/pin` 可覆盖） |
 
 ---
 

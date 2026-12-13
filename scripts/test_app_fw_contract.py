@@ -240,10 +240,15 @@ check(('?: %s' % (_fw_code_m.group(1) if _fw_code_m else '')) in app_gradle
       and ('"%s"' % (_fw_str_m.group(1) if _fw_str_m else '')) in app_gradle,
       'app versionCode/versionName fallbacks track firmware code/string')
 rel_yml = read(os.path.join(ROOT, r'.github\workflows\release.yml'))
-check('FW_MIN_CODE=231' in rel_yml,
-      'release workflow minimum firmware code raised to 231')
-check("PUBLISHED_FW_CODE_FLOOR: '231'" in rel_yml,
-      'release floor raised to 231 after v2.3.1 published (defensive gate)')
+_floor_m = re.search(r"PUBLISHED_FW_CODE_FLOOR:\s*'(\d+)'", rel_yml)
+_min_m = re.search(r'FW_MIN_CODE=(\d+)', rel_yml)
+_floor_v = int(_floor_m.group(1)) if _floor_m else -1
+_min_v = int(_min_m.group(1)) if _min_m else -1
+fw_code = int(_fw_code_m.group(1)) if _fw_code_m else 0
+check(_floor_m is not None and _min_m is not None
+      and 0 < _floor_v <= _min_v <= fw_code,
+      'release 0 < floor(%d) <= min_code(%d) <= fw_code(%d)（动态断言，不许硬编码旧值）'
+      % (_floor_v, _min_v, fw_code))
 check('test_app_fw_contract.py' in rel_yml,
       'release workflow runs this contract gate before building')
 

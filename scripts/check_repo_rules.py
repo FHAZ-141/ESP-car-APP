@@ -144,14 +144,17 @@ def rule_r4_version_consistency() -> None:
     m_code = re.search(r"FW_VERSION_CODE\s+(\d+)", h)
     g = read(gradle)
     m_gver = re.search(r'versionName\s*=\s*System\.getenv\([^)]*\)\s*\?:\s*"([^"]+)"', g)
-    m_gcode = re.search(r"versionCode\s*=\s*System\.getenv\([^)]*\)\s*\.toIntOrNull\(\)\s*\?:\s*(\d+)", g)
+    m_gcode = re.search(r"versionCode\s*=\s*System\.getenv\([^)]*\)\s*\??\s*\.toIntOrNull\(\)\s*\?:\s*(\d+)", g)
     if not (m_ver and m_code):
         bad("R4", "car_config.h 里没找到 FW_VERSION_STR/FW_VERSION_CODE")
         return
+    if not (m_gver and m_gcode):
+        bad("R4", "App versionName/versionCode 兜底正则未命中，禁止视为通过")
+        return
     problems = []
-    if m_gver and m_gver.group(1) != m_ver.group(1):
+    if m_gver.group(1) != m_ver.group(1):
         problems.append(f"版本 固件={m_ver.group(1)} App={m_gver.group(1)}")
-    if m_gcode and m_gcode.group(1) != m_code.group(1):
+    if m_gcode.group(1) != m_code.group(1):
         problems.append(f"编码 固件={m_code.group(1)} App={m_gcode.group(1)}")
     if problems:
         bad("R4", "版本不一致：" + "; ".join(problems))
