@@ -43,7 +43,9 @@ object CarProtocolConfig {
 
     // 6. 摇杆与手柄参数
     const val STICK_DEADZONE = 0.08f
-    val GEAR_SPEED_RATIOS = floatArrayOf(0.35f, 0.58f, 0.80f, 1.00f)
+    // [T-013] 与固件 ControlParams::gearScale 对齐（G1..G4 = 0.45/0.65/0.85/1.00）。
+    // 旧值 0.35/0.58/0.80 是固件里从未生效的那一套，导致转速条基准偏低。
+    val GEAR_SPEED_RATIOS = floatArrayOf(0.45f, 0.65f, 0.85f, 1.00f)
 
     // 7. 蜂鸣器默认参数
     const val HORN_SHORT_FREQ = 1400

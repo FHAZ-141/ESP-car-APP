@@ -1513,6 +1513,39 @@ int main() {
   endSection();
 
   // -------------------------------------------------------------------------
+  //  [19] ControlParams 单一真源（构造函数不得与结构默认值分叉）
+  // -------------------------------------------------------------------------
+  section("[19] ControlParams single source of truth");
+  {
+    MotionSafetyEngine e;
+    const ControlParams p = e.getParams();
+    CHECK(fabsf(p.pidKp - 0.45f) < 1e-4f);
+    CHECK(fabsf(p.pidKi - 1.20f) < 1e-4f);
+    CHECK(fabsf(p.pidKd - 0.01f) < 1e-4f);
+    CHECK(fabsf(p.tsmKp - 0.90f) < 1e-4f);
+    CHECK(fabsf(p.tsmKd - 0.05f) < 1e-4f);
+    CHECK(fabsf(p.tsmMaxDiffRpm - 140.0f) < 1e-4f);
+    const float wantGear[4] = {0.45f, 0.65f, 0.85f, 1.00f};
+    for (int i = 0; i < 4; i++) CHECK(fabsf(p.gearScale[i] - wantGear[i]) < 1e-4f);
+
+    // 构造函数必须等价于 setParams(ControlParams{})
+    ControlParams dflt;
+    CHECK(fabsf(dflt.pidKp - p.pidKp) < 1e-4f);
+    CHECK(fabsf(dflt.pidKi - p.pidKi) < 1e-4f);
+    CHECK(fabsf(dflt.pidKd - p.pidKd) < 1e-4f);
+    CHECK(fabsf(dflt.tsmKp - p.tsmKp) < 1e-4f);
+    CHECK(fabsf(dflt.tsmKd - p.tsmKd) < 1e-4f);
+    for (int i = 0; i < 4; i++) CHECK(fabsf(dflt.gearScale[i] - p.gearScale[i]) < 1e-4f);
+
+    // setParams 必须真的生效（此前是死接口）
+    ControlParams custom;
+    custom.gearScale[3] = 0.90f;
+    e.setParams(custom);
+    CHECK(fabsf(e.getParams().gearScale[3] - 0.90f) < 1e-4f);
+  }
+  endSection();
+
+  // -------------------------------------------------------------------------
   std::cout << "\n============================================================\n";
   std::cout << "checks executed : " << g_checks << "\n";
   std::cout << "checks failed   : " << g_failures << "\n";

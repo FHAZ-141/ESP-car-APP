@@ -75,14 +75,20 @@ struct MotorCommand {
   MotorBridgeMode bridgeMode[4];
 };
 
+// [T-013] 参数唯一真源：这里的默认值就是上车生效值。
+// 历史问题：构造函数曾另外写死一套（0.45/1.20/0.01、gearScale 0.45..1.00），
+// 而 setParams() 全仓没有任何调用点，导致本结构里的 0.52/0.18/0.015、
+// gearScale 0.35..1.00 以及 App 的 GEAR_SPEED_RATIOS 全部是「看着有、实际不生效」。
+// 现在构造函数改为 setParams(ControlParams{})，调参只改这里；
+// 主机单测 [19] 会锁住这组数值，分叉即失败。
 struct ControlParams {
-  float pidKp = 0.52f;
-  float pidKi = 0.18f;
-  float pidKd = 0.015f;
-  float tsmKp = 0.85f;
-  float tsmKd = 0.06f;
+  float pidKp = 0.45f;
+  float pidKi = 1.20f;
+  float pidKd = 0.01f;
+  float tsmKp = 0.90f;
+  float tsmKd = 0.05f;
   float tsmMaxDiffRpm = 140.0f;
-  float gearScale[4] = {0.35f, 0.58f, 0.80f, 1.00f};
+  float gearScale[4] = {0.45f, 0.65f, 0.85f, 1.00f};
 };
 
 struct CarTelemetry {

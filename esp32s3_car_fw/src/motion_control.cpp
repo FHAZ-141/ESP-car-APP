@@ -50,16 +50,9 @@ void MotionSafetyEngine::unlockState() const {
 }
 
 MotionSafetyEngine::MotionSafetyEngine() {
-  params_.pidKp = 0.45f;
-  params_.pidKi = 1.20f;
-  params_.pidKd = 0.01f;
-  params_.tsmKp = 0.90f;
-  params_.tsmKd = 0.05f;
-  params_.tsmMaxDiffRpm = 140.0f;
-  params_.gearScale[0] = 0.45f;
-  params_.gearScale[1] = 0.65f;
-  params_.gearScale[2] = 0.85f;
-  params_.gearScale[3] = 1.00f;
+  // [T-013] 参数只从 ControlParams 默认值来，避免构造函数与结构体两套数字分叉；
+  // 同时让 setParams() 真正被执行（此前它从未被调用，等于死接口）。
+  setParams(ControlParams{});
   profile_ = PROFILE_MECANUM;
   tempSensorPresent_ = false;
   reset();
