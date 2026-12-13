@@ -75,6 +75,34 @@ object CockpitTokens {
 }
 
 /**
+ * T-001「每灯效独立配色面板」的尺寸 token。
+ *
+ * 为什么单列一组：这套面板有三层嵌套（槽行 → 色板网格 → 饱和/明度双滑条），
+ * 全部挤在抽屉卡片 168dp 内容宽里，任何一处手写 dp 都会在别的形态下把行撑破。
+ * 集中在这里，调一处就能整体收放；色值仍走 [CockpitPalette]，不在此处新增颜色。
+ *
+ * - rowMinHeight：一个颜色槽行的最小高（含可点区域，≥ [MinTouchTarget]）
+ * - swatchCell：色板单个点击格；点 34dp、可见圆点 17dp，两者分开是为了
+ *   「触摸目标够大、视觉不臃肿」（与灯效行三色点的做法一致）
+ * - swatchDot：色板可见圆点直径
+ * - slotChip：槽行右侧当前颜色方块边长
+ * - sliderHeight：饱和/明度滑条的拇指轨道高度，车载颠簸下要明显大于 4dp
+ * - labelWidth：槽行左侧文字列宽（「背景」「主色」「副色」三个词等宽对齐）
+ * - expandIndent：展开区相对槽行文字列的左缩进
+ */
+object LightPaletteTokens {
+    val rowMinHeight = MinTouchTarget
+    val swatchCell = 34.dp
+    val swatchDot = 17.dp
+    val slotChip = 20.dp
+    val sliderHeight = 24.dp
+    val labelWidth = 40.dp
+    val expandIndent = 4.dp
+    val badgeWidth = 18.dp
+    val swatchRing = 2.dp
+}
+
+/**
  * 灯光语义色：与灯的「含义」绑定，不跟主题变。
  * 故障红/刹车红即使换成香槟皮肤也必须保持红，否则安全语义丢失。
  */
@@ -92,6 +120,9 @@ object LightingStateColors {
 /**
  * 灯光自定义色板的 10 个预设色点（设计决定：每排 5 个，排两排）。
  * 顺序即视觉顺序，改顺序等于改用户肌肉记忆，不要随意重排。
+ *
+ * T-001 起面板改用 [PaletteSwatchHexes]（16 色，多 6 个暗底/香槟系），
+ * 本表保留给旧调用点与「每排 5 个」的既有布局，不再扩展。
  */
 val LightSwatchHexes = listOf(
     "#00D4FF", "#0066FF", "#22C8FF", "#00DC78", "#FF4600",
