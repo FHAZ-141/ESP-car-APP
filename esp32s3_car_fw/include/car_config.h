@@ -7,10 +7,10 @@
 // brake/handbrake lighting, MCPWM buzzer and the dome/comet/night-flame redraw.
 // The Android app gates session-theme sending on FW_VERSION_CODE >= 230.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "2.3.2-rc27"
+#define FW_VERSION_STR "2.3.2-rc28"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 250U
+#define FW_VERSION_CODE 251U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
@@ -148,6 +148,14 @@ constexpr uint32_t ENCODER_RETRY_RESTART_MS     = 2000;   // 用尽重试后的�
 #ifndef DEFAULT_AP_PASS
 #define DEFAULT_AP_PASS  "REDACTED-000!"
 #endif
+// v2.3.2 现场诊断：SoftAP 原来写死信道 6，而实验环境 2437MHz 上挤着 6+ 个
+// imnu-wlan 热点（-66..-78dBm）。同信道干扰让 AP 的速率控制掉到 1Mbps，
+// 平板侧测得 AP→平板 Rx Link speed = 1Mbps、RTT 均值 478ms（App 关闭时仅 21ms），
+// 直接表现为遥测过期/UDP 超时/反复重连。改到 11 信道（现场 -79dBm，最干净）。
+#ifndef DEFAULT_AP_CHANNEL
+#define DEFAULT_AP_CHANNEL 11
+#endif
+
 #ifndef DEFAULT_PAIR_PIN
 #define DEFAULT_PAIR_PIN "202608"
 #endif

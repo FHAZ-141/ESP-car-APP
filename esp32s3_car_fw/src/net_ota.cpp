@@ -1257,7 +1257,12 @@ void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYP
   loadUiCfgFromNvs();
 
   WiFi.mode(WIFI_AP);
-  apStarted = WiFi.softAP(DEFAULT_AP_SSID, activeApPass.c_str(), 6, 0, 2);
+  // 2026-12-13：AP 端关掉 WiFi 省电（默认 MODEM 型会在 beacon 间隙睡），
+  // 并把发射功率拉满——现场同信道热点密集，功率/省电策略会直接放大 RTT 抖动。
+  WiFi.setSleep(false);
+  apStarted = WiFi.softAP(DEFAULT_AP_SSID, activeApPass.c_str(),
+                          DEFAULT_AP_CHANNEL, 0, 2);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
   udp.begin(UDP_CTRL_PORT);
   ws.begin();
   ws.onEvent(handleWsEvent);
@@ -1347,7 +1352,11 @@ void netOtaLoop() {
     uiCfgDirty = false;
     saveUiCfgToNvs();
   }
-  if (sessionActive && (now - lastTelBroadcastMs >= 50)) {
+  // 2026-12-13 现场诊断：原来 20Hz 推 ~1KB 的整包遥测（含 fw/matrixEn/tempOk 等静态字段），
+  // 平板侧实测「App 关闭 RTT 21ms / App 打开 RTT 478ms、900B ping 丢 27%」——
+  // ws.sendTXT 在 TCP 发送窗口满时会阻塞主循环，WiFi/ICMP 一起被拖住，
+  // 表现为遥测过期、UDP 1.5s 硬锁存、反复重连。先降到 10Hz 观察。
+  if (sessionActive && (now - lastTelBroadcastMs >= 100)) {
     lastTelBroadcastMs = now;
     CarTelemetry snap;
     portENTER_CRITICAL(gMux);
