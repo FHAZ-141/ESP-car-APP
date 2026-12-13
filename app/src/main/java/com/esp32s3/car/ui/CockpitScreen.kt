@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -1031,27 +1032,32 @@ private fun CockpitStatusBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
                     .clip(shape)
                     .background(palette.panelBgElevated)
+                    // [C6] 抬升底之上再叠一层淡色：整条仍是「有色」的，
+                    // 余光里一眼能认出是告警，而不是一块普通面板。
+                    .background(bannerColor.copy(alpha = 0.12f))
                     .border(CockpitTokens.hairline, bannerColor.copy(alpha = 0.55f), shape)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    // [C6] 左侧 3dp 竖色条用 drawBehind 画，不再依赖 IntrinsicSize：
+                    // IntrinsicSize 下的是精确高度，Row 估少一行就会把多行文案直接裁掉（没有省略号）。
+                    .drawBehind {
+                        drawRoundRect(
+                            color = bannerColor,
+                            topLeft = Offset.Zero,
+                            size = Size(3.dp.toPx(), size.height),
+                            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                        )
+                    }
+                    .padding(start = 13.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 // 10dp：两个相邻的 48dp 药丸之间留出可辨识的间隙（原来 8dp，配合 25dp 高度极易误触）
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // [C6] 圆点换成左侧 3dp 竖色条：告警条整块改成浅面板底，
-                // 色条承担颜色语义；7dp 圆点在高 DPI 上远看几乎消失。
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(bannerColor)
-                )
                 Text(
                     text = bannerText,
-                    color = bannerColor,
+                    // [C6] 正文不再用告警色：danger #FF2A4B 在抬升底上只有 4.31:1，
+                    // 颜色语义交给 3dp 色条 + 描边 + 淡底，正文用主文字色保证可读。
+                    color = palette.textPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
@@ -1615,7 +1621,7 @@ private fun BottomQuickBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             DriveModePreset.VISIBLE_MODES.forEach { preset ->
-                QuickChip(preset.displayName, activeMode == preset, palette) { onSelectMode(preset) }
+                QuickChip(preset.displayName, activeMode == preset, palette, emphasize = true) { onSelectMode(preset) }
             }
         }
         // [B-010] 三组之间加 1dp 竖分隔，demo 里靠这条线把「模式 | 挡位 | 灯光」切开
@@ -1654,20 +1660,39 @@ private fun BottomQuickBar(
 }
 
 @Composable
-private fun QuickChip(text: String, active: Boolean, palette: CockpitPalette, onClick: () -> Unit) {
+private fun QuickChip(
+    text: String,
+    active: Boolean,
+    palette: CockpitPalette,
+    // [C11] 只有「模式」组传 solid 样式；挡位/转向/动作预设同时点亮会让底栏变成一排金块
+    emphasize: Boolean = false,
+    onClick: () -> Unit
+) {
     val shape = RoundedCornerShape(palette.cornerRadius)
     // T-003 第 2 批：与抽屉 DrawerChip 统一为「透底 + 描边 + 强调字」，
     // 不再用实心 accent 底（底部快捷条会退化成一片亮金）。
-    // [C11] 选中态改实心强调色 + onAccent 深字：12% 透明底在浅色面板上几乎看不出
-    // 「当前是哪个模式」，实心块一眼可辨；未选中仍用 chipIdleBg 弱化。
-    val bg = if (active) palette.accent else palette.chipIdleBg
-    val fg = if (active) palette.onAccent else palette.textMuted
+    // [C11] 选中态：模式组实心强调 + onAccent 深字（一眼可辨当前模式）；
+    // 其余组用 accentSoft 底 + accent 字，保留色语义但不吃亮度预算。
+    val solid = active && emphasize
+    val bg = when {
+        solid -> palette.accent
+        active -> palette.accentSoft
+        else -> palette.chipIdleBg
+    }
+    val fg = when {
+        solid -> palette.onAccent
+        active -> palette.accent
+        else -> palette.textMuted
+    }
     Box(
         modifier = Modifier
             .heightIn(min = MinTouchTarget)
             .clip(shape)
             .background(bg)
-            .then(if (active) Modifier.border(CockpitTokens.hairline, palette.accent, shape) else Modifier)
+            .then(
+                if (active && !solid) Modifier.border(CockpitTokens.hairline, palette.accent.copy(alpha = 0.45f), shape)
+                else Modifier
+            )
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         // [P1-3] 原来只有 heightIn 没有居中，加上最小高度后文字会顶在上边
