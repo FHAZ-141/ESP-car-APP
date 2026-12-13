@@ -229,7 +229,10 @@ fun CockpitRootScreen(
             .background(Brush.verticalGradient(listOf(palette.bgTop, palette.bgBottom)))
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        val form = classifyFormFactor(maxWidth.value, maxHeight.value)
+        // [T-008] 形态判定带迟滞：宽高比贴着阈值抖动时不再在两种形态间闪跳。
+        var lastForm by remember { mutableStateOf(classifyFormFactor(maxWidth.value, maxHeight.value)) }
+        val form = classifyFormFactorStable(maxWidth.value, maxHeight.value, lastForm)
+        LaunchedEffect(form) { lastForm = form }
         // [D5 评审] 短标签按可用宽度而非形态判定：1.35–1.44 的窄 WIDE_TABLET 也受益。
         // 注意必须在 BoxWithConstraints 直接作用域里算好，底栏调用点在更深一层 lambda，
         // 那里 maxWidth 不在作用域（rc29 首版直接内联写导致编译失败）。
