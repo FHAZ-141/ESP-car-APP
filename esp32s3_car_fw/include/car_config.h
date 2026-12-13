@@ -96,17 +96,47 @@ constexpr float    WHEEL_MEC_DIAM_M         = 0.068f;
 constexpr float    WHEEL_DRIFT_DIAM_M       = 0.065f;
 constexpr float    MOTOR_MAX_RPM_NOM        = 407.0f;
 constexpr float    ENC_PPR_NOM              = 828.0f;
-// Street mode (MODE_DRIFT_STREET) virtual bicycle-model parameters:
-// 注意：以下轴距/轮距/转角/增益初值未经实车标定，务必待实车标定后按实测微调！
-constexpr float    STREET_WHEELBASE_M           = 0.145f; // [待实车标定] 虚拟轴距 L (m)
-constexpr float    STREET_TRACK_WIDTH_M         = 0.125f; // [待实车标定] 左右轮距 W (m)
-constexpr float    STREET_MAX_STEER_DEG         = 30.0f;  // [待实车标定] 温和虚拟前轮最大转角 (±25..35 deg)
-constexpr float    STREET_YAW_GAIN              = 2.0f;   // [待实车标定][首选旋钮] 开环差速增益，解决普通模式转不动
-constexpr float    STREET_MAX_DIFF_FRAC         = 0.75f;  // [待实车标定] 最大差速占纵向参考转速比例（防内轮反转坦克自旋）
-constexpr float    STREET_REAR_DIFF_RATIO       = 1.12f;  // [待实车标定] 温和后轴差速系数（由 1.04 调至 1.12，仍远小于 Forza）
-constexpr float    STREET_HIGH_SPEED_FADE_START = 0.60f;  // [待实车标定] 仅高速段(speedFrac > 0.60)开始轻微衰减
-constexpr float    STREET_HIGH_SPEED_FADE_AMT   = 0.25f;  // [待实车标定] 极速段最大衰减比例 (25%)
-constexpr float    STREET_TSM_GAIN_SCALE        = 0.0f;   // 普通模式保持关闭 TSM，避免伪 SLIP 把直行纠歪
+// Street mode (MODE_DRIFT_STREET): 仿舵机公路循迹（虚拟阿克曼前馈 + 专属 IMU 偏航闭环）
+// 底盘几何已按实车卷尺实测更新（2026-12-13：轴距 12.5 cm、左右轮中心距 16.5 cm）；
+// 其余闭环与动态参数仍标注 [待实车标定]，首次上车请按《DSH_EXECUTION_GUIDE.md》先抬空轮子核验符号再调参。
+constexpr float    STREET_WHEELBASE_M           = 0.125f; // [实车已测] 前后轴距 L = 12.5 cm
+constexpr float    STREET_TRACK_WIDTH_M         = 0.165f; // [实车已测] 左右轮中心距 W = 16.5 cm
+constexpr float    STREET_MAX_STEER_DEG         = 32.0f;  // [待实车标定] 虚拟前轮最大转角（L=0.125m 下理论最小半径约 20cm）
+constexpr float    STREET_STEER_DEADBAND        = 0.015f; // [待实车标定] Street 转向中位死区（防轻微漂移）
+constexpr float    STREET_STEER_EXPO            = 0.30f;  // [待实车标定] 转向柔和指数混合：(1-e)*s + e*s^3
+constexpr float    STREET_SERVO_RATE            = 8.0f;   // [待实车标定] 虚拟舵机满行程爬坡速率 (1/s，8.0 ≈ 125ms 满舵)
+constexpr float    STREET_COAST_RETAIN          = 0.80f;  // [待实车标定] 带速收油滑行打舵时的纵向转速保留系数
+constexpr float    STREET_YAW_GAIN              = 1.6f;   // [待实车标定] 阿克曼差速前馈增益（与闭环协同，防过冲）
+constexpr float    STREET_MAX_YAW_DPS           = 240.0f; // [待实车标定] 虚拟自行车期望横摆角速度硬限 (deg/s)
+constexpr float    STREET_YAW_KP                = 0.85f;  // [待实车标定][首选旋钮] Street 专属偏航角速度闭环 Kp (RPM/(deg/s))
+constexpr float    STREET_YAW_KI                = 2.20f;  // [待实车标定] Street 偏航积分增益，消除 PVC 硬胎稳态推头
+constexpr float    STREET_YAW_KD                = 0.025f; // [待实车标定] Street 偏航微分阻尼（输出限幅 ±35 RPM 防抖）
+constexpr float    STREET_YAW_INTEG_MAX         = 25.0f;  // [待实车标定] Street 偏航积分限幅 (deg，约 ±55 RPM 上限)
+constexpr float    STREET_MAX_DIFF_FRAC         = 0.95f;  // [待实车标定] 差速上限占纵向参考转速比例（放宽至 0.95 保留内轮不反转）
+constexpr float    STREET_REAR_DIFF_RATIO       = 1.00f;  // [待实车标定] 前后轴对称差速（消除原 1.12 带来的多余甩尾）
+constexpr float    STREET_HIGH_SPEED_FADE_START = 0.50f;  // [待实车标定] 高速转角衰减起点 speedFrac
+constexpr float    STREET_HIGH_SPEED_FADE_AMT   = 0.40f;  // [待实车标定] 极速段虚拟转角最大衰减 40%（同时作用于前馈与闭环目标）
+constexpr float    STREET_TSM_GAIN_SCALE        = 0.0f;   // 保持与漂移 TSM 滑块解耦；Street 使用上方独立 STREET_YAW_* 闭环
+
+// Normal Drift (MODE_DRIFT_NORMAL): 主力自动漂移（吸收原 Forza 后驱超速思路，改用前轴动态卸载避开 gearCap 削平）
+constexpr float    DRIFT_FRONT_UNLOAD_MAX       = 0.22f;  // [待实车标定] 满舵时前轴纵向基准降幅 22%（1..4 挡全程有效，不被 gearCap 吃掉）
+constexpr float    DRIFT_STEER_DIFF_SCALE       = 0.42f;  // [待实车标定] 基础差速转向权限（×maxRpm）
+constexpr float    DRIFT_FRONT_STEER_RATIO      = 0.65f;  // [待实车标定] 前轴差速系数（拉住车头循弧）
+constexpr float    DRIFT_REAR_STEER_RATIO       = 1.15f;  // [待实车标定] 后轴差速系数（主动甩尾起漂）
+
+// AVCS Heading-Hold Drift (复用 MODE_DRIFT_FORZA=3 槽位): 航向锁角漂移（松舵锁死当前车头朝向）
+constexpr float    AVCS_STEER_DEADBAND          = 0.03f;  // [待实车标定] 低于此舵量进入「航向锁死」段
+constexpr float    AVCS_HOLD_DEADBAND_DEG       = 0.8f;   // [待实车标定] 锁角死区 (deg)，抑制静止/直行微幅高频蜂鸣
+constexpr float    AVCS_MAX_YAW_RATE_DPS        = 240.0f; // [待实车标定] 满舵目标航向变化率基准 (deg/s)
+constexpr float    AVCS_SPEED_YAW_REDUCE_DPS    = 80.0f;  // [待实车标定] 极速段航向变化率衰减量 (240 -> 160 deg/s)
+constexpr float    AVCS_MAX_HEADING_ERR_DEG     = 45.0f;  // [安全护栏] 目标航向相对实测航向最大超前角（防顶墙积分暴走）
+constexpr float    AVCS_HEADING_KP              = 3.20f;  // [待实车标定][首选旋钮] 航向角比例刚度 (RPM/deg)
+constexpr float    AVCS_RATE_KD                 = 0.65f;  // [待实车标定] 横摆角速度阻尼 (RPM/(deg/s))，无微分噪声
+constexpr float    AVCS_MAX_DIFF_RPM            = 175.0f; // [待实车标定] AVCS 闭环差速修正上限 (RPM)
+constexpr float    AVCS_STEER_DIFF_SCALE        = 0.38f;  // [待实车标定] 主动打舵时的前馈差速系数（IMU 离线时自动退化为此项）
+constexpr float    AVCS_FRONT_UNLOAD_MAX        = 0.25f;  // [待实车标定] 打舵/锁角纠偏时前轴纵向最大卸载 25%
+constexpr float    AVCS_FRONT_STEER_RATIO       = 0.70f;  // [待实车标定] AVCS 前轴差速系数
+constexpr float    AVCS_REAR_STEER_RATIO        = 1.15f;  // [待实车标定] AVCS 后轴差速系数
 
 // Low-speed encoder closed-loop & stiction breakaway parameters (Core1 100Hz PID):
 // 1 = gearScale 作为 |tgt| 上限帽（低档低油门也有足够目标转速）；0 = 传统线性缩放 thr*maxRpm*gearScale

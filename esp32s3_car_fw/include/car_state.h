@@ -210,6 +210,7 @@ private:
 
   // Body implementations; caller must already hold the state lock.
   void resetLocked();
+  void resetDriftControllersLocked();
   void triggerFaultLocked(uint16_t faultBit);
   void onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint32_t nowMs);
   MotorCommand stepControlLocked(uint32_t nowMs, float dtSec,
@@ -265,6 +266,14 @@ private:
   uint8_t encRetryCount_[4] = {0, 0, 0, 0};
   float prevYawErr_ = 0.0f;
   float slipEstDeg_ = 0.0f;
+
+  // Street 仿舵机内部状态（虚拟舵机转角 + 偏航闭环积分器）
+  float streetSteerFilt_ = 0.0f;
+  float streetYawInteg_ = 0.0f;
+  // AVCS（复用 MODE_DRIFT_FORZA=3 槽位）航向锁角内部状态
+  bool  avcsTargetInit_ = false;
+  bool  avcsWasSteering_ = false;
+  float avcsTargetYawDeg_ = 0.0f;
 
 #if CAR_STATE_USE_FREERTOS_LOCK
   mutable portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;

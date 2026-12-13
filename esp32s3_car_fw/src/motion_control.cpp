@@ -10,6 +10,14 @@ static inline float clampf(float v, float lo, float hi) {
   return (v < lo) ? lo : (v > hi ? hi : v);
 }
 
+// Wrap angle difference cleanly to [-180, +180) without loops (safe for huge or NaN inputs).
+static inline float wrapAngleDeg(float deg) {
+  if (!isfinite(deg)) return 0.0f;
+  float a = fmodf(deg + 180.0f, 360.0f);
+  if (a < 0.0f) a += 360.0f;
+  return a - 180.0f;
+}
+
 // v2.3.1 摇杆油门整形（真机反馈「推少了不动、用力一点就窜」）：
 //   1) 3% 死区，避免摇杆机械漂移造成蠕行；
 //   2) |x| 取 x^0.75（<1 的指数把低行程抬高），满行程仍为 1.0，极速不受影响。
@@ -90,10 +98,19 @@ void MotionSafetyEngine::resetLocked() {
     encRetryCount_[i] = 0;
     encRetryCooldownMs_[i] = 0;
   }
-  prevYawErr_ = 0.0f;
+  resetDriftControllersLocked();
   slipEstDeg_ = 0.0f;
   // tempSensorPresent_ intentionally survives reset(): it models fitted
   // hardware, not a latched fault.
+}
+
+void MotionSafetyEngine::resetDriftControllersLocked() {
+  prevYawErr_ = 0.0f;
+  streetSteerFilt_ = 0.0f;
+  streetYawInteg_ = 0.0f;
+  avcsTargetInit_ = false;
+  avcsWasSteering_ = false;
+  avcsTargetYawDeg_ = 0.0f;
 }
 
 void MotionSafetyEngine::setProfile(TireProfile prof) {
@@ -102,7 +119,7 @@ void MotionSafetyEngine::setProfile(TireProfile prof) {
   if (state_ == STATE_LOCKED || state_ == STATE_FAULT_LATCHED) {
     profile_ = prof;
     mode_ = (prof == PROFILE_MECANUM) ? MODE_MECANUM_STD : MODE_DRIFT_STREET;
-    prevYawErr_ = 0.0f;
+    resetDriftControllersLocked();
     slipEstDeg_ = 0.0f;
   }
 }
@@ -155,6 +172,7 @@ void MotionSafetyEngine::triggerFaultLocked(uint16_t bit) {
     encRetryCount_[i] = 0;
     encRetryCooldownMs_[i] = 0;
   }
+  resetDriftControllersLocked();
 }
 
 // ============================================================================
@@ -216,6 +234,7 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
     encRetryCount_[i] = 0;
     encRetryCooldownMs_[i] = 0;
   }
+    resetDriftControllersLocked();
     prevUnlockBit_ = (pkt.flags & FLAG_UNLOCK_REQ) != 0;
     return;
   }
@@ -226,7 +245,7 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
       const TireProfile newProfile = static_cast<TireProfile>(pkt.profile);
       if (newProfile != profile_) {
         profile_ = newProfile;
-        prevYawErr_ = 0.0f;
+        resetDriftControllersLocked();
       }
     }
   }
@@ -250,7 +269,7 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
     encRetryCount_[i] = 0;
     encRetryCooldownMs_[i] = 0;
   }
-      prevYawErr_ = 0.0f;
+      resetDriftControllersLocked();
       handbrakeActive_ = false;
     }
   }
@@ -278,7 +297,12 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
       newMode = MODE_DRIFT_STREET;
     }
     const uint8_t newGear = (pkt.gear >= 1 && pkt.gear <= 4) ? pkt.gear : 2;
-    if (newMode != mode_ || newGear != gear_) prevYawErr_ = 0.0f; // no D-kick
+    if (newMode != mode_) {
+      // 切模式时清零虚拟舵机/偏航积分/AVCS 锁角基准，防止切入新模式瞬跳
+      resetDriftControllersLocked();
+    } else if (newGear != gear_) {
+      prevYawErr_ = 0.0f; // no D-kick
+    }
     mode_ = newMode;
     gear_ = newGear;
   }
@@ -395,6 +419,7 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       encRetryCount_[i] = 0;
       encRetryCooldownMs_[i] = 0;
     }
+    resetDriftControllersLocked();
     faultMask_ &= ~FAULT_ENCODER_STALL;
     return cmd;
   }
@@ -408,6 +433,7 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
   if (state_ == STATE_SOFT_BRAKE) {
     // Controlled smooth deceleration ramp (NO immediate AT8236 hard short brake).
     softDecelActive = true;
+    resetDriftControllersLocked();
     for (int i = 0; i < 4; i++) {
       tgt[i] = (fabsf(measRpm[i]) > 30.0f) ? (measRpm[i] * 0.45f) : 0.0f;
     }
@@ -418,6 +444,7 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
     if (!inaOk) maxRpm *= 0.50f; // Current-blind protection when INA226 is offline
 
     if (activeMacroId_ != 0) {
+      resetDriftControllersLocked();
       if (macroStartYawDeg_ > 1e8f) macroStartYawDeg_ = yawEstDeg;
       const uint32_t mElapsed = (nowMs >= macroStartMs_) ? (nowMs - macroStartMs_) : 0u;
       const float yawDelta = fabsf(yawEstDeg - macroStartYawDeg_);
@@ -441,6 +468,9 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
       // Priority rule: brake > 50 overrides BOTH forward throttle AND reverse.
       if (lastPkt_.brake > 50) {
         thr = 0.0f;
+        streetYawInteg_ = 0.0f;
+        avcsTargetInit_ = false;
+        avcsWasSteering_ = false;
         if (brk > 0.85f) {
           useAllBrake = true; // Full panic brake -> AT8236 dynamic brake
         } else {
@@ -456,6 +486,7 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
         if (profile_ == PROFILE_MECANUM) {
           // Clear drift yaw-tracking error when leaving drift profile so no stale value lingers.
           slipEstDeg_ = 0.0f;
+          resetDriftControllersLocked();
           // ---- Mecanum inverse kinematics (v2.4) -------------------------
           //  fl = vx + vy - w*wF     fr = vx - vy + w*wF
           //  rl = vx - vy - w*wR     rr = vx + vy + w*wR
@@ -497,11 +528,13 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
           if (thr < -0.05f && vEstMs > 0.10f) {
             thr = 0.0f;
             softDecelActive = true;
+            streetYawInteg_ = 0.0f;
+            avcsTargetInit_ = false;
+            avcsWasSteering_ = false;
             for (int i = 0; i < 4; i++) tgt[i] = measRpm[i] * 0.35f;
           } else {
             const float gScale = params_.gearScale[(gear_ >= 1 && gear_ <= 4) ? (gear_ - 1) : 1];
-            // Gear speed limit also bounds the Forza "front follows" term so
-            // G1..G4 stays an absolute longitudinal cap.
+            // Gear speed limit keeps G1..G4 as an absolute longitudinal cap.
             const float gearCap = maxRpm * gScale;
 #if GEAR_SCALE_AS_CAP
             // gearScale 作为 |tgt| 上限帽：低档低行程也能获得足够目标转速，同时保持 G1..G4 极速上限；设 GEAR_SCALE_AS_CAP=0 可切回线性乘算
@@ -511,82 +544,228 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
 #endif
 
             const float speedFrac = clampf(fabsf(vEstMs) / 1.38f, 0.0f, 1.0f);
-            const float wMaxDps = 220.0f - 90.0f * speedFrac;
-            const float omegaTarget = (mode_ == MODE_DRIFT_STREET)
-                ? 0.0f
-                : (wMaxDps * str);
+            float omegaTargetForSlip = 0.0f;
+            float slipExtraDeg = 0.0f;
 
-            // TSM yaw-rate closed loop (disabled in STREET mode to avoid pulling straight driving off-line).
-            const float baseTsmScale = imuOk ? clampf(lastPkt_.tsmGain / 100.0f, 0.0f, 1.0f) : 0.0f;
-            const float tsmScale = (mode_ == MODE_DRIFT_STREET)
-                ? (baseTsmScale * STREET_TSM_GAIN_SCALE)
-                : baseTsmScale;
-            const float errYaw = omegaTarget - yawRateDps;
-            const float dErrYaw = (dtSec > 0.001f) ? (errYaw - prevYawErr_) / dtSec : 0.0f;
-            prevYawErr_ = errYaw;
-            const float tsmDiff = (tsmScale > 0.001f)
-                ? clampf(tsmScale * (params_.tsmKp * errYaw + params_.tsmKd * dErrYaw),
-                         -params_.tsmMaxDiffRpm, params_.tsmMaxDiffRpm)
-                : 0.0f;
+            if (mode_ == MODE_DRIFT_STREET) {
+              // ---- Street (4): 仿舵机公路循迹（虚拟阿克曼前馈 + 专属 IMU 偏航闭环）----
+              // 1) 虚拟舵机动态：中位柔和 expo + 爬坡速率限幅，消除摇杆拨动发贼
+              float strTarget = 0.0f;
+              if (fabsf(str) > STREET_STEER_DEADBAND) {
+                const float sn = clampf((fabsf(str) - STREET_STEER_DEADBAND) /
+                                        (1.0f - STREET_STEER_DEADBAND), 0.0f, 1.0f);
+                const float shaped = (1.0f - STREET_STEER_EXPO) * sn +
+                                     STREET_STEER_EXPO * (sn * sn * sn);
+                strTarget = (str < 0.0f) ? -shaped : shaped;
+              }
+              if (dtSec > 0.0f) {
+                const float maxStep = STREET_SERVO_RATE * dtSec;
+                streetSteerFilt_ += clampf(strTarget - streetSteerFilt_, -maxStep, maxStep);
+              } else {
+                streetSteerFilt_ = strTarget;
+              }
+
+              // 2) 有符号车速基准：停车不自旋，倒车自动反转目标角速度，滑行打舵保持纵向衰减基准
+              const float rpmPerMs = 60.0f / (3.1415926f * WHEEL_DRIFT_DIAM_M);
+              const float vCmdMs = baseRpm / rpmPerMs;
+              const bool thrIdle = (fabsf(thr) < 0.03f);
+              const bool steerIdle = (fabsf(streetSteerFilt_) <= 0.02f);
+              const bool nearlyStopped = thrIdle && (fabsf(vEstMs) < 0.05f);
+              const bool cleanCoast = nearlyStopped || (thrIdle && steerIdle);
+
+              if (cleanCoast) {
+                // 静止或双杆回中滑行：干净进 COAST，清零偏航积分防残留偏拉
+                streetYawInteg_ = 0.0f;
+                prevYawErr_ = 0.0f;
+                for (int i = 0; i < 4; i++) tgt[i] = 0.0f;
+              } else {
+                const float vEffMs = (fabsf(vCmdMs) >= fabsf(vEstMs)) ? vCmdMs : vEstMs;
+                const float longBaseRpm = thrIdle ? (avgFwdRpm * STREET_COAST_RETAIN) : baseRpm;
+
+                // 3) 随速衰减作用于虚拟前轮转角 -> 前馈与闭环目标保持同一条转弯半径曲线
+                const float hsExcess = (speedFrac > STREET_HIGH_SPEED_FADE_START)
+                    ? ((speedFrac - STREET_HIGH_SPEED_FADE_START) / (1.0f - STREET_HIGH_SPEED_FADE_START))
+                    : 0.0f;
+                const float highSpeedFade = 1.0f - STREET_HIGH_SPEED_FADE_AMT * clampf(hsExcess, 0.0f, 1.0f);
+                const float deltaRad = streetSteerFilt_ * (STREET_MAX_STEER_DEG * 0.01745329f) * highSpeedFade;
+                const float omegaDesRadRaw = (STREET_WHEELBASE_M > 0.02f)
+                    ? (vEffMs * tanf(deltaRad) / STREET_WHEELBASE_M)
+                    : 0.0f;
+                const float omegaDesDps = clampf(omegaDesRadRaw * 57.2957795f,
+                                                 -STREET_MAX_YAW_DPS, STREET_MAX_YAW_DPS);
+                const float omegaDesRad = omegaDesDps * 0.01745329f;
+                omegaTargetForSlip = omegaDesDps;
+
+                // 4) 阿克曼差速前馈 + 专属 IMU PI+D 闭环（IMU 离线自动降级为纯前馈）
+                const float dvMs = 0.5f * omegaDesRad * STREET_TRACK_WIDTH_M;
+                const float ffDiffRpm = dvMs * rpmPerMs * STREET_YAW_GAIN;
+
+                // 以实际纵向输出基准 longBaseRpm 约束差速上限，数学上保证无论加速、巡航、
+                // 倒车还是收油带速滑行过弯，内侧轮始终与纵向同号（绝不反转为坦克自旋）。
+                const float maxDiffRpm = fminf(fabsf(longBaseRpm) * STREET_MAX_DIFF_FRAC, maxRpm);
+
+                float rawDiffRpm = ffDiffRpm;
+                if (imuOk) {
+                  const float errYaw = omegaDesDps - yawRateDps;
+                  const float dErrYaw = (dtSec > 0.001f) ? (errYaw - prevYawErr_) / dtSec : 0.0f;
+                  prevYawErr_ = errYaw;
+                  const float dTerm = clampf(STREET_YAW_KD * dErrYaw, -35.0f, 35.0f);
+
+                  // 反号快速泄放：出弯回正或反打时立刻消掉旧弯道积分，防甩头过冲
+                  if (errYaw * streetYawInteg_ < 0.0f) {
+                    streetYawInteg_ *= 0.85f;
+                  }
+                  const float candInteg = clampf(streetYawInteg_ + errYaw * dtSec,
+                                                 -STREET_YAW_INTEG_MAX, STREET_YAW_INTEG_MAX);
+                  const float rawCand = ffDiffRpm + STREET_YAW_KP * errYaw +
+                                        STREET_YAW_KI * candInteg + dTerm;
+                  const bool yawWindUp = (rawCand > maxDiffRpm && errYaw > 0.0f) ||
+                                         (rawCand < -maxDiffRpm && errYaw < 0.0f);
+                  if (!yawWindUp) streetYawInteg_ = candInteg;
+
+                  rawDiffRpm = ffDiffRpm + STREET_YAW_KP * errYaw +
+                               STREET_YAW_KI * streetYawInteg_ + dTerm;
+                } else {
+                  streetYawInteg_ = 0.0f;
+                  prevYawErr_ = 0.0f;
+                }
+
+                const float steerDiff = clampf(rawDiffRpm, -maxDiffRpm, maxDiffRpm);
+                tgt[0] = clampf(longBaseRpm - steerDiff, -maxRpm, maxRpm);
+                tgt[1] = clampf(longBaseRpm + steerDiff, -maxRpm, maxRpm);
+                tgt[2] = clampf(longBaseRpm - steerDiff * STREET_REAR_DIFF_RATIO, -maxRpm, maxRpm);
+                tgt[3] = clampf(longBaseRpm + steerDiff * STREET_REAR_DIFF_RATIO, -maxRpm, maxRpm);
+              }
+            } else if (mode_ == MODE_DRIFT_FORZA) {
+              // ---- AVCS 航向锁角漂移（复用 MODE_DRIFT_FORZA=3 槽位）----
+              // 打舵时按目标角速度推进目标航向（超前角限幅 ±AVCS_MAX_HEADING_ERR_DEG 防顶墙暴走）；
+              // 松舵瞬间锁死当前车头朝向，靠角度比例 + 陀螺速度阻尼稳住侧滑夹角或直线弹射。
+              const bool thrIdle = (fabsf(thr) < 0.03f);
+              const bool steeringNow = (fabsf(str) > AVCS_STEER_DEADBAND);
+              const float wMaxDps = AVCS_MAX_YAW_RATE_DPS - AVCS_SPEED_YAW_REDUCE_DPS * speedFrac;
+              const float omegaCmdDps = steeringNow ? (wMaxDps * str) : 0.0f;
+              omegaTargetForSlip = omegaCmdDps;
+
+              // 复用 App 的 tsmGain(0..100%) 作为 AVCS 锁角刚度旋钮：
+              //   0% -> 0.0（纯开环，方便抬轮/调参基准）；50% -> 1.0（标准刚度）；100% -> 1.5（硬锁）。
+              const float tsmNorm = clampf(lastPkt_.tsmGain / 100.0f, 0.0f, 1.0f);
+              const float avcsGainScale = (tsmNorm <= 0.5f)
+                  ? (tsmNorm * 2.0f)
+                  : (1.0f + (tsmNorm - 0.5f));
+
+              if (thrIdle && !steeringNow) {
+                // 停稳或松油松舵：同步目标航向到当前机身朝向并干净进 COAST，
+                // 避免「武装状态下用手拿起转车身导致四轮突然狂转」的经典 AVCS 隐患。
+                avcsTargetYawDeg_ = wrapAngleDeg(yawEstDeg);
+                avcsTargetInit_ = imuOk;
+                avcsWasSteering_ = false;
+                prevYawErr_ = 0.0f;
+                for (int i = 0; i < 4; i++) tgt[i] = 0.0f;
+              } else {
+                float avcsDiff = 0.0f;
+                float avcsErrDeg = 0.0f;
+                if (imuOk && avcsGainScale > 0.001f) {
+                  if (!avcsTargetInit_) {
+                    avcsTargetYawDeg_ = wrapAngleDeg(yawEstDeg);
+                    avcsTargetInit_ = true;
+                    avcsWasSteering_ = false;
+                  }
+                  if (steeringNow) {
+                    avcsTargetYawDeg_ = wrapAngleDeg(avcsTargetYawDeg_ + omegaCmdDps * dtSec);
+                    avcsErrDeg = clampf(wrapAngleDeg(avcsTargetYawDeg_ - yawEstDeg),
+                                        -AVCS_MAX_HEADING_ERR_DEG, AVCS_MAX_HEADING_ERR_DEG);
+                    // 反写限幅后的目标航向，防止顶墙/悬空时目标角无限超前
+                    avcsTargetYawDeg_ = wrapAngleDeg(yawEstDeg + avcsErrDeg);
+                    avcsWasSteering_ = true;
+                    const float rawHold = avcsGainScale *
+                        (AVCS_HEADING_KP * avcsErrDeg + AVCS_RATE_KD * (omegaCmdDps - yawRateDps));
+                    avcsDiff = clampf(rawHold, -AVCS_MAX_DIFF_RPM, AVCS_MAX_DIFF_RPM);
+                  } else {
+                    // 松舵沿：立刻把当前车头朝向锁为目标角（甩尾后松手稳住当前夹角）
+                    if (avcsWasSteering_) {
+                      avcsTargetYawDeg_ = wrapAngleDeg(yawEstDeg);
+                      avcsWasSteering_ = false;
+                    }
+                    avcsErrDeg = clampf(wrapAngleDeg(avcsTargetYawDeg_ - yawEstDeg),
+                                        -AVCS_MAX_HEADING_ERR_DEG, AVCS_MAX_HEADING_ERR_DEG);
+                    float effErrDeg = 0.0f;
+                    if (avcsErrDeg > AVCS_HOLD_DEADBAND_DEG) {
+                      effErrDeg = avcsErrDeg - AVCS_HOLD_DEADBAND_DEG;
+                    } else if (avcsErrDeg < -AVCS_HOLD_DEADBAND_DEG) {
+                      effErrDeg = avcsErrDeg + AVCS_HOLD_DEADBAND_DEG;
+                    }
+                    // 无微分噪声：直接用陀螺仪实测 yawRateDps 提供阻尼抑制摆尾
+                    const float rawHold = avcsGainScale *
+                        (AVCS_HEADING_KP * effErrDeg - AVCS_RATE_KD * yawRateDps);
+                    avcsDiff = clampf(rawHold, -AVCS_MAX_DIFF_RPM, AVCS_MAX_DIFF_RPM);
+                  }
+                  slipExtraDeg = avcsErrDeg * 0.45f;
+                } else {
+                  avcsTargetInit_ = false;
+                  avcsWasSteering_ = false;
+                }
+
+                const float unloadFrac = fmaxf(fabsf(str), clampf(fabsf(avcsErrDeg) / 30.0f, 0.0f, 1.0f));
+                const float steerDiff = str * maxRpm * AVCS_STEER_DIFF_SCALE + avcsDiff;
+                // 饱和一致性分配：先算后轴可达转速，再按实际后轴均速与差速比例分配前轴，
+                // 避免满油门(G4)外侧后轮顶到 ±maxRpm 时前轴反向追平后轴。
+                const float rearDiff = steerDiff * AVCS_REAR_STEER_RATIO;
+                const float rl = clampf(baseRpm - rearDiff, -maxRpm, maxRpm);
+                const float rr = clampf(baseRpm + rearDiff, -maxRpm, maxRpm);
+                const float effRearAvg = 0.5f * (rl + rr);
+                const float actualRearHalfDiff = 0.5f * (rr - rl);
+                const float frontBase = effRearAvg * (1.0f - AVCS_FRONT_UNLOAD_MAX * unloadFrac);
+                const float frontDiff = actualRearHalfDiff * (AVCS_FRONT_STEER_RATIO / AVCS_REAR_STEER_RATIO);
+                tgt[0] = clampf(frontBase - frontDiff, -maxRpm, maxRpm);
+                tgt[1] = clampf(frontBase + frontDiff, -maxRpm, maxRpm);
+                tgt[2] = rl;
+                tgt[3] = rr;
+              }
+            } else {
+              // ---- Normal Drift (2): 主力自动漂移（前轴动态卸载 + 后轴高差速 + TSM）----
+              const float wMaxDps = 220.0f - 90.0f * speedFrac;
+              const float omegaTarget = wMaxDps * str;
+              omegaTargetForSlip = omegaTarget;
+
+              const float tsmScale = imuOk ? clampf(lastPkt_.tsmGain / 100.0f, 0.0f, 1.0f) : 0.0f;
+              const float errYaw = omegaTarget - yawRateDps;
+              const float dErrYaw = (dtSec > 0.001f) ? (errYaw - prevYawErr_) / dtSec : 0.0f;
+              prevYawErr_ = errYaw;
+              const float tsmDiff = (tsmScale > 0.001f)
+                  ? clampf(tsmScale * (params_.tsmKp * errYaw + params_.tsmKd * dErrYaw),
+                           -params_.tsmMaxDiffRpm, params_.tsmMaxDiffRpm)
+                  : 0.0f;
+
+              // 直行时前轴 100% 出力不降速；打舵时采用饱和一致性分配：
+              // 先算后轴可达转速，再基于实际后轴均速动态卸载前轴并按同比例缩窄前轴差速，
+              // 确保 1..4 挡哪怕满油门撞到 ±maxRpm 顶棚，仍能稳定维持后驱超速与后轴主导甩尾。
+              const float steerDiff = str * maxRpm * DRIFT_STEER_DIFF_SCALE + tsmDiff;
+              const float rearDiff = steerDiff * DRIFT_REAR_STEER_RATIO;
+              const float rl = clampf(baseRpm - rearDiff, -maxRpm, maxRpm);
+              const float rr = clampf(baseRpm + rearDiff, -maxRpm, maxRpm);
+              const float effRearAvg = 0.5f * (rl + rr);
+              const float actualRearHalfDiff = 0.5f * (rr - rl);
+              const float frontBase = effRearAvg * (1.0f - DRIFT_FRONT_UNLOAD_MAX * fabsf(str));
+              const float frontDiff = actualRearHalfDiff * (DRIFT_FRONT_STEER_RATIO / DRIFT_REAR_STEER_RATIO);
+              tgt[0] = clampf(frontBase - frontDiff, -maxRpm, maxRpm);
+              tgt[1] = clampf(frontBase + frontDiff, -maxRpm, maxRpm);
+              tgt[2] = rl;
+              tgt[3] = rr;
+            }
 
             // Yaw tracking error (NOT true tire slip angle; never triggers faults):
             // Suppress false spikes when driving straight (|str| < 0.08 & |yawRate| < 12 dps) + light LPF.
             float rawSlip = 0.0f;
             if (imuOk) {
-              const bool straightDriving = (fabsf(str) < 0.08f) && (fabsf(yawRateDps) < 12.0f);
+              const bool straightDriving = (fabsf(str) < 0.08f) && (fabsf(yawRateDps) < 12.0f) &&
+                                           (fabsf(slipExtraDeg) < 1.5f);
               if (!straightDriving) {
-                rawSlip = clampf((omegaTarget - yawRateDps) * 0.18f, -60.0f, 60.0f);
+                rawSlip = clampf((omegaTargetForSlip - yawRateDps) * 0.18f + slipExtraDeg, -60.0f, 60.0f);
               }
             }
             slipEstDeg_ += (rawSlip - slipEstDeg_) * 0.25f;
 
-            if (mode_ == MODE_DRIFT_STREET) {
-              // ---- Ordinary RC car feel (no servo, bicycle virtual steer) ----
-              // omega_des = v * tan(delta) / L; when speed ~ 0, omega_des = 0 (no zero-speed tank spin).
-              const float vCmdMs = baseRpm * (3.1415926f * WHEEL_DRIFT_DIAM_M / 60.0f);
-              const bool nearlyStopped = (fabsf(thr) < 0.03f) && (fabsf(vEstMs) < 0.05f);
-              const float vEffMs = nearlyStopped
-                  ? 0.0f
-                  : ((fabsf(vCmdMs) >= fabsf(vEstMs)) ? vCmdMs : vEstMs);
-              const float deltaRad = str * (STREET_MAX_STEER_DEG * 0.01745329f);
-              const float omegaDesRad = (STREET_WHEELBASE_M > 0.02f)
-                  ? (vEffMs * tanf(deltaRad) / STREET_WHEELBASE_M)
-                  : 0.0f;
-              const float dvMs = 0.5f * omegaDesRad * STREET_TRACK_WIDTH_M;
-              // High-speed gentle fade only when speedFrac > STREET_HIGH_SPEED_FADE_START (mid-speed untouched)
-              const float hsExcess = (speedFrac > STREET_HIGH_SPEED_FADE_START)
-                  ? ((speedFrac - STREET_HIGH_SPEED_FADE_START) / (1.0f - STREET_HIGH_SPEED_FADE_START))
-                  : 0.0f;
-              const float highSpeedFade = 1.0f - STREET_HIGH_SPEED_FADE_AMT * clampf(hsExcess, 0.0f, 1.0f);
-              const float rawDiffRpm =
-                  dvMs * (60.0f / (3.1415926f * WHEEL_DRIFT_DIAM_M)) * STREET_YAW_GAIN * highSpeedFade;
-              // Allow coasting-turn inertia via longRefRpm = max(|baseRpm|, |vEstRpm|), while
-              // capping strictly below STREET_MAX_DIFF_FRAC so inner wheels do not reverse into tank spin.
-              const float vEstRpm = fabsf(vEstMs) * (60.0f / (3.1415926f * WHEEL_DRIFT_DIAM_M));
-              const float longRefRpm = fmaxf(fabsf(baseRpm), vEstRpm);
-              const float maxDiffRpm = nearlyStopped ? 0.0f : (longRefRpm * STREET_MAX_DIFF_FRAC);
-              const float steerDiff = clampf(rawDiffRpm, -maxDiffRpm, maxDiffRpm);
-              tgt[0] = clampf(baseRpm - steerDiff, -maxRpm, maxRpm);
-              tgt[1] = clampf(baseRpm + steerDiff, -maxRpm, maxRpm);
-              tgt[2] = clampf(baseRpm - steerDiff * STREET_REAR_DIFF_RATIO, -maxRpm, maxRpm);
-              tgt[3] = clampf(baseRpm + steerDiff * STREET_REAR_DIFF_RATIO, -maxRpm, maxRpm);
-            } else if (mode_ == MODE_DRIFT_FORZA) {
-              const float frontBase = clampf(avgFwdRpm + thr * 60.0f, -gearCap, gearCap);
-              const float rearBase  = clampf(baseRpm * 1.18f, -gearCap, gearCap);
-              const float steerDiff = str * maxRpm * 0.35f + tsmDiff;
-              tgt[0] = clampf(frontBase - steerDiff * 0.55f, -maxRpm, maxRpm);
-              tgt[1] = clampf(frontBase + steerDiff * 0.55f, -maxRpm, maxRpm);
-              tgt[2] = clampf(rearBase  - steerDiff * 1.10f, -maxRpm, maxRpm);
-              tgt[3] = clampf(rearBase  + steerDiff * 1.10f, -maxRpm, maxRpm);
-            } else {
-              const float steerDiff = str * maxRpm * 0.40f + tsmDiff;
-              tgt[0] = clampf(baseRpm - steerDiff, -maxRpm, maxRpm);
-              tgt[1] = clampf(baseRpm + steerDiff, -maxRpm, maxRpm);
-              tgt[2] = clampf(baseRpm - steerDiff * 0.85f, -maxRpm, maxRpm);
-              tgt[3] = clampf(baseRpm + steerDiff * 0.85f, -maxRpm, maxRpm);
-            }
-
-            // Continuous handbrake hold (Street / Normal / Forza):
+            // Continuous handbrake hold (Street / Normal / AVCS):
             // - While FLAG_HANDBRAKE is held within HANDBRAKE_MAX_HOLD_MS: rear wheels
             //   hold BRIDGE_BRAKE and front wheels cut drive (tgt=0 -> BRIDGE_COAST).
             // - After HANDBRAKE_MAX_HOLD_MS thermal guard: release rear dynamic brake
@@ -600,6 +779,10 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
               handbrakeActive_ = false;
             }
             if (handbrakeActive_) {
+              // 手刹甩尾期间清空 Street 偏航积分与 AVCS 旧锁角；松开手刹后 AVCS 自动锁住新的漂移角
+              streetYawInteg_ = 0.0f;
+              avcsTargetInit_ = false;
+              avcsWasSteering_ = false;
               if ((nowMs - handbrakeStartMs_) <= HANDBRAKE_MAX_HOLD_MS) {
                 useRearBrake = true;
                 tgt[0] = 0.0f;
