@@ -158,6 +158,7 @@ void loop() {
     hwBuzzerEmergencySilence();
   }
   hwBuzzerTick();
+  hwSetVehicleLocked(gEngine.getSafetyState() == STATE_LOCKED);
   // Fan policy: a locked / latched car must not keep blowing. Force 0 % in LOCKED and
   // FAULT_LATCHED; only ARMED / SOFT_BRAKE pass the UI duty through. No deep sleep here,
   // so the SoftAP stays reachable for wake-up.

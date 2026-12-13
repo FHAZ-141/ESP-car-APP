@@ -55,4 +55,5 @@ uint16_t hwBuzzerStreamBuffered();                            // notes still que
 uint32_t hwBuzzerStreamPlayed();                              // monotonic consumed-note counter
 void hwBuzzerEmergencySilence();                              // ESTOP hook: abort stream on next tick
 
+void hwSetVehicleLocked(bool locked);
 void hwRunUsbBenchSelfTest(char cmd);

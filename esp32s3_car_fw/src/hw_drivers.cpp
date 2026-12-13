@@ -27,6 +27,8 @@ constexpr pcnt_unit_t PCNT_UNITS[4] = {
 };
 
 int32_t encAccum[4] = {0, 0, 0, 0};
+// [T-015] 由 main 循环每拍同步：true=LOCKED。bench 自检据此拒绝在 ARMED 下阻塞采样。
+static bool gVehicleLocked = true;
 bool    imuPresent  = false;
 bool    inaPresent  = false;
 float   gyroZBiasDps = 0.0f;
@@ -910,6 +912,8 @@ void hwBuzzerTick() {
   }
 }
 
+void hwSetVehicleLocked(bool locked) { gVehicleLocked = locked; }
+
 void hwRunUsbBenchSelfTest(char cmd) {
   if (cmd == 'i') {
     Serial.printf("[BENCH] I2C MPU6050=%s(link=%d,fail=%u) INA226=%s(link=%d,fail=%u)\n",
@@ -919,28 +923,32 @@ void hwRunUsbBenchSelfTest(char cmd) {
     Serial.printf("[BENCH] 4x Enc Counts: FL=%ld FR=%ld RL=%ld RR=%ld\n",
                   (long)encAccum[0], (long)encAccum[1], (long)encAccum[2], (long)encAccum[3]);
     // [T-015] 四轮符号自检：采样 2 s，期间手推车前进（或后退）。
-    // 判定：>=2 轮在动才算有效样本；全部同号 = PASS，混号 = FAIL（ENC_DIR_SIGN 或 A/B 线序反了）。
-    int32_t startCnt[4] = {encAccum[0], encAccum[1], encAccum[2], encAccum[3]};
-    Serial.println(F("[BENCH] Sign check: push the car FORWARD/BACKWARD now (2.0s)..."));
-    const uint32_t scT0 = millis();
-    while ((millis() - scT0) < 2000u) delay(20);
-    int32_t d[4];
-    uint8_t pos = 0, neg = 0, moving = 0;
-    for (int i = 0; i < 4; i++) {
-      d[i] = encAccum[i] - startCnt[i];
-      if (d[i] >= 3) { ++pos; ++moving; }
-      else if (d[i] <= -3) { ++neg; ++moving; }
-    }
-    Serial.printf("[BENCH] delta FL=%ld FR=%ld RL=%ld RR=%ld\n",
-                  (long)d[0], (long)d[1], (long)d[2], (long)d[3]);
-    if (moving < 2) {
-      Serial.println(F("[BENCH] Sign check: IDLE (need >=2 wheels turning, push harder)"));
-    } else if (pos == 0 || neg == 0) {
-      Serial.printf("[BENCH] Sign check: PASS (moving=%u, all %s)\n",
-                    (unsigned)moving, pos ? "forward(+)" : "backward(-)");
+    // 只在 LOCKED 下采样：这 2 s 会阻塞 USB 任务，ARMED 状态下等于主动制造 UDP 断流。
+    if (!gVehicleLocked) {
+      Serial.println(F("[BENCH] Sign check skipped (vehicle not LOCKED - press x to lock first)"));
     } else {
-      Serial.printf("[BENCH] Sign check: FAIL (pos=%u neg=%u) -> check ENC_DIR_SIGN / A-B wiring\n",
-                    (unsigned)pos, (unsigned)neg);
+      int32_t startCnt[4] = {encAccum[0], encAccum[1], encAccum[2], encAccum[3]};
+      Serial.println(F("[BENCH] Sign check: push the car FORWARD/BACKWARD now (2.0s)..."));
+      const uint32_t scT0 = millis();
+      while ((millis() - scT0) < 2000u) delay(20);
+      int32_t d[4];
+      uint8_t pos = 0, neg = 0, moving = 0;
+      for (int i = 0; i < 4; i++) {
+        d[i] = encAccum[i] - startCnt[i];
+        if (d[i] >= 3) { ++pos; ++moving; }
+        else if (d[i] <= -3) { ++neg; ++moving; }
+      }
+      Serial.printf("[BENCH] delta FL=%ld FR=%ld RL=%ld RR=%ld\n",
+                    (long)d[0], (long)d[1], (long)d[2], (long)d[3]);
+      if (moving < 2) {
+        Serial.println(F("[BENCH] Sign check: IDLE (need >=2 wheels turning, push harder)"));
+      } else if (pos == 0 || neg == 0) {
+        Serial.printf("[BENCH] Sign check: PASS (moving=%u, all %s)\n",
+                      (unsigned)moving, pos ? "forward(+)" : "backward(-)");
+      } else {
+        Serial.printf("[BENCH] Sign check: FAIL (pos=%u neg=%u) -> check ENC_DIR_SIGN / A-B wiring\n",
+                      (unsigned)pos, (unsigned)neg);
+      }
     }
   } else if (cmd == 't') {
     Serial.printf("[BENCH] Temp=%.1fC (fixed, DS18B20 disabled) Fan=%u%% Lv.%u FanTimer=%d\n",
