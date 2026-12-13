@@ -21,6 +21,7 @@
 #include "lighting_engine.h"
 #include "lighting_matrix.h"
 #include "light_persist.h"
+#include "imu_zupt.h"
 
 #if defined(CAR_TEST_THREADS)
 #include <thread>
@@ -1440,6 +1441,62 @@ int main() {
         }
       }
       CHECK(changed);
+    }
+  }
+  endSection();
+
+  // -------------------------------------------------------------------------
+  //  [18] ZUPT 零偏自适应与抗饱和（include/imu_zupt.h）
+  // -------------------------------------------------------------------------
+  section("[18] ZUPT bias adaptation");
+  {
+    const float dt = 0.01f;
+
+    // 18a 静止收敛：零偏 0.35 deg/s，30 s 内收敛，且静止不产生积分航向
+    {
+      car::ImuZuptState st;
+      float yaw = 0.0f;
+      for (int i = 0; i < 3000; i++) yaw += car::imuZuptApply(st, 0.35f) * dt;
+      CHECK(fabsf(st.biasDps - 0.35f) < 0.02f);
+      CHECK(fabsf(yaw) < 0.01f);
+    }
+
+    // 18b 慢起转不得把偏置推饱和（评审 P0 场景）：0.16 Hz、峰值 20 deg/s、20 s
+    {
+      car::ImuZuptState st;
+      float peak = 0.0f;
+      for (int i = 0; i < 2000; i++) {
+        const float t = i * dt;
+        const float w = 20.0f * sinf(2.0f * 3.14159265f * 0.16f * t);
+        car::imuZuptApply(st, 0.35f + w);
+        if (fabsf(st.biasDps) > peak) peak = fabsf(st.biasDps);
+      }
+      CHECK(peak < 1.2f);
+      for (int i = 0; i < 2000; i++) car::imuZuptApply(st, 0.35f);
+      CHECK(fabsf(st.biasDps - 0.35f) < 0.05f);
+    }
+
+    // 18c 死区边界抖动不得 bang-bang（原 |yawRateFilt|<1.0 写法每帧翻转）
+    {
+      car::ImuZuptState st;
+      st.biasDps = 0.35f;
+      int flips = 0;
+      float last = 0.0f;
+      for (int i = 0; i < 2000; i++) {
+        const float g = 0.35f + ((i & 1) ? 1.02f : 0.98f);
+        const float r = car::imuZuptApply(st, g);
+        if (last != 0.0f && r != 0.0f && ((r > 0.0f) != (last > 0.0f))) ++flips;
+        last = r;
+      }
+      CHECK(flips < 50);
+    }
+
+    // 18d 抗饱和回漏：偏置贴上限且残差反向时必须往回漏
+    {
+      car::ImuZuptState st;
+      st.biasDps = 4.98f;
+      for (int i = 0; i < 100; i++) car::imuZuptApply(st, -0.5f);
+      CHECK(st.biasDps < 4.0f);
     }
   }
   endSection();

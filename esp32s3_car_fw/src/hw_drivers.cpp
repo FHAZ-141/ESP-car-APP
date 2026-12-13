@@ -1,5 +1,6 @@
 #include "hw_drivers.h"
 #include "car_config.h"
+#include "imu_zupt.h"
 #include <Arduino.h>
 #include <Wire.h>
 #include "driver/pcnt.h"
@@ -29,6 +30,7 @@ int32_t encAccum[4] = {0, 0, 0, 0};
 bool    imuPresent  = false;
 bool    inaPresent  = false;
 float   gyroZBiasDps = 0.0f;
+static car::ImuZuptState gZuptState;  // 零偏估计与静止归零（imu_zupt.h）
 float   yawRateFilt  = 0.0f;
 float   yawEstAccum  = 0.0f;
 float   refGx        = 0.0f;
@@ -445,6 +447,7 @@ void hwCalibrateImuZero() {
   }
   if (valid > 20) {
     gyroZBiasDps = sumGz / static_cast<float>(valid);
+  gZuptState.biasDps = gyroZBiasDps;
     yawEstAccum = 0.0f;
     float gx = sumAx / static_cast<float>(valid);
     float gy = sumAy / static_cast<float>(valid);
@@ -494,31 +497,11 @@ void hwReadImu(float dtSec, float& yawRateDps, float& yawEstDeg, float& tiltDeg,
   imuFailStreak = 0;
   imuLinkOk = true;
 
-  float gzDps = (gz / 32.8f) - gyroZBiasDps;
-  yawRateFilt += 0.35f * (gzDps - yawRateFilt);
-  yawRateDps = yawRateFilt;
-
-  // 2026-12-13 现场：车静止一分钟，App 上车模歪了约 18°（航向读数仍在 0°/s）。
-  // 根因是 boot 期 0.5s 采样的零偏只在开机时标定，MPU6050 随温度漂移后残差
-  // 0.2~0.5°/s 会一直积分成假航向。这里做静止零速修正（ZUPT）：
-  // 滤波后角速率足够小时，认为「没在转」，把残差慢慢吃进零偏、并且不积分。
-    // ZUPT：判据用「未滤波的 gzDps」，而不是滤波后的 yawRateFilt。
-  // 原先写 |yawRateFilt| < 1.0 等价于 |gzDps| < 2.857（静止时 yawRateFilt 被清零，
-  // 下一帧恒为 0.35*gzDps），死区被放大 2.86 倍，且边界是 0 <-> 1.0°/s 的 bang-bang 跳变。
-  constexpr float ZUPT_DEADBAND_DPS = 1.0f;    // 对 gzDps 判据
-  constexpr float ZUPT_BIAS_GAIN = 0.002f;     // 100 Hz 下 tau ≈ 5 s（原 0.01 -> tau ≈ 1 s，会跟踪真实慢转）
-  if (fabsf(gzDps) < ZUPT_DEADBAND_DPS) {
-    gyroZBiasDps = constrain(gyroZBiasDps + ZUPT_BIAS_GAIN * gzDps, -5.0f, 5.0f);
-    yawRateFilt = 0.0f;
-    yawRateDps = 0.0f;
-  } else {
-    // 抗积分饱和：偏置顶到限幅、且残差与偏置反号时把偏置往回漏。
-    // 否则 gzDps 永远 ≥ 死区，偏置再也进不了静止分支，航向会以 ±5°/s 永久漂移。
-    if (fabsf(gyroZBiasDps) > 4.9f && (gzDps * gyroZBiasDps) < 0.0f) {
-      gyroZBiasDps *= 0.98f;
-    }
-    yawEstAccum += yawRateDps * dtSec;
-  }
+  // 零偏自适应 + 静止归零：实现与理由见 include/imu_zupt.h（主机单测 [18]）
+  yawRateDps = car::imuZuptApply(gZuptState, gz / 32.8f);
+  gyroZBiasDps = gZuptState.biasDps;
+  yawRateFilt  = gZuptState.rateFiltDps;
+  yawEstAccum += yawRateDps * dtSec;
   yawEstDeg = yawEstAccum;
 
   float axf = ax / 16384.0f, ayf = ay / 16384.0f, azf = az / 16384.0f;
