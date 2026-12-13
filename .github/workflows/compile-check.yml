@@ -36,9 +36,12 @@ jobs:
           status=$?
           tail -n 40 unit-test.log
           if [ $status -ne 0 ]; then
-            grep -E "FAILED|expected|AssertionError|> There were failing tests" unit-test.log | head -n 20 | while IFS= read -r line; do
+            # 断言详情：Gradle 的 testLogging 会打印 "expected:<x> but was:<y>"
+            grep -E "expected:|AssertionError|IllegalArgumentException|java.lang" unit-test.log | head -n 15 | while IFS= read -r line; do
               echo "::error title=unit-test::${line}"
             done
+            echo "---- 失败用例明细 ----"
+            grep -B1 -A6 "FAILED" unit-test.log | head -n 120
           fi
           exit $status
       - name: Upload unit test log
