@@ -6,6 +6,7 @@ name: Compile Check (App debug APK, no release)
 on:
   push:
     branches:
+      - 'master'
       - 'ui/**'
       - 'ci/**'
   workflow_dispatch:
