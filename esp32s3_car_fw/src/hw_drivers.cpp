@@ -502,12 +502,21 @@ void hwReadImu(float dtSec, float& yawRateDps, float& yawEstDeg, float& tiltDeg,
   // 根因是 boot 期 0.5s 采样的零偏只在开机时标定，MPU6050 随温度漂移后残差
   // 0.2~0.5°/s 会一直积分成假航向。这里做静止零速修正（ZUPT）：
   // 滤波后角速率足够小时，认为「没在转」，把残差慢慢吃进零偏、并且不积分。
-  // 真车原地转向的角速率远大于 1°/s，不会误伤。
-  if (fabsf(yawRateFilt) < 1.0f) {
-    gyroZBiasDps = constrain(gyroZBiasDps + 0.01f * gzDps, -5.0f, 5.0f);
+    // ZUPT：判据用「未滤波的 gzDps」，而不是滤波后的 yawRateFilt。
+  // 原先写 |yawRateFilt| < 1.0 等价于 |gzDps| < 2.857（静止时 yawRateFilt 被清零，
+  // 下一帧恒为 0.35*gzDps），死区被放大 2.86 倍，且边界是 0 <-> 1.0°/s 的 bang-bang 跳变。
+  constexpr float ZUPT_DEADBAND_DPS = 1.0f;    // 对 gzDps 判据
+  constexpr float ZUPT_BIAS_GAIN = 0.002f;     // 100 Hz 下 tau ≈ 5 s（原 0.01 -> tau ≈ 1 s，会跟踪真实慢转）
+  if (fabsf(gzDps) < ZUPT_DEADBAND_DPS) {
+    gyroZBiasDps = constrain(gyroZBiasDps + ZUPT_BIAS_GAIN * gzDps, -5.0f, 5.0f);
     yawRateFilt = 0.0f;
     yawRateDps = 0.0f;
   } else {
+    // 抗积分饱和：偏置顶到限幅、且残差与偏置反号时把偏置往回漏。
+    // 否则 gzDps 永远 ≥ 死区，偏置再也进不了静止分支，航向会以 ±5°/s 永久漂移。
+    if (fabsf(gyroZBiasDps) > 4.9f && (gzDps * gyroZBiasDps) < 0.0f) {
+      gyroZBiasDps *= 0.98f;
+    }
     yawEstAccum += yawRateDps * dtSec;
   }
   yawEstDeg = yawEstAccum;
