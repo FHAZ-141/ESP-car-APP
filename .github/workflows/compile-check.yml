@@ -18,6 +18,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # 开发规范 §2：仓库规则门禁（测试夹具/版本一致性/临界区 IO/截断回归）
+      - name: Repo rules (开发规范 §7)
+        shell: bash
+        run: |
+          set -e
+          python3 scripts/check_repo_rules.py
+          python3 scripts/test_app_fw_contract.py
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
