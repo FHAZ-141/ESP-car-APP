@@ -1896,6 +1896,9 @@ private fun DrawerSegmentRail(
         modifier = Modifier
             .width(120.dp)
             .fillMaxHeight()
+            // [评审C] 横屏 360dp 高时 4 项刚好卡在边缘，300dp 分屏下第 3、4 项直接被裁且
+            // 段轴自身不可滚。右侧内容卡早就有 verticalScroll，这里补齐。
+            .verticalScroll(rememberScrollState())
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null

@@ -70,7 +70,8 @@ private const val KnobDiameterRatio = 0.36f
 
 
 /** 顶栏（HudPill/MinCriticalTouchTarget + 8dp 内外距）保留高度：遮罩与抽屉都从这条线往下开始 */
-private val TopHudReservedHeight = 72.dp
+// [评审B] 这里原来有一个零引用的 `TopHudReservedHeight = 72.dp` 副本，已删除：
+// 顶栏让位高度的单一来源是 CockpitTheme.kt 的 TopHudBarReserve。
 
 /** 状态条（含重连/强制接管/故障明细三个 48dp 胶囊）保留高度：遮罩要让它保持可点 */
 private val StatusBannerReservedHeight = 52.dp
