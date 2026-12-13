@@ -33,8 +33,16 @@ data class CockpitPalette(
     // --previewWell / --previewCellOff / 面板 elevated 底 / 投影 / 强调底上的字）。
     val accentSoft: Color = Color(0x24C6B89A),
     val disabled: Color = Color(0xFF5C5852),
+    // [B-021] 暗底上纯黑投影不可见（#000000@40% 叠在 #0B0B0D 上差 0.1:1）。
+    // 浮层高度改用「比 panelBorder 更亮一圈的中性描边 + 极淡外发光」表达，
+    // shadow 保留给将来的浅色主题，不再作为暗色主题的层次手段。
     val shadow: Color = Color(0x66000000),
-    val panelBgElevated: Color = Color(0xFF202227),
+    // 浮层（抽屉 / 动作预设 / 菜单）专用描边：比 panelBorder(12% 白) 亮，弱于 accent 米金，
+    // 让"悬浮"在近黑底上有可辨认的边界。
+    val panelEdgeFloating: Color = Color(0x40FFFFFF),
+    // [B-019] 原 #202227 与 panelBg #1C1E22 只差 1.05:1，抽屉/告警条/底栏浮在主面板上
+    // 几乎看不出层次（评审实测值）。抬到 #262A31 后 1.16:1，仍保持"近黑分层"不跳。
+    val panelBgElevated: Color = Color(0xFF262A31),
     val onAccent: Color = Color(0xFF14120E),
     val chipIdleBg: Color = Color(0x14FFFFFF),
     val previewWell: Color = Color(0xFF101114),
@@ -96,7 +104,8 @@ object CockpitThemes {
         accent = Color(0xFFC6B89A),
         lockedState = Color(0xFF6E8BA8),
         textPrimary = Color(0xFFE9E6DF),
-        textMuted = Color(0xFF8C8A85),
+        // [B-020] #8C8A85 在 elevated 底上只有 4.18:1，低于 AA 4.5:1；提亮到 #A7A39A
+    textMuted = Color(0xFFA7A39A),
         ok = Color(0xFF2EE59D),
         warn = Color(0xFFE0A256),
         danger = Color(0xFFFF2A4B),
@@ -113,7 +122,8 @@ object CockpitThemes {
         accent = Color(0xFFC6B89A),
         lockedState = Color(0xFF6E8BA8),
         textPrimary = Color(0xFFE9E6DF),
-        textMuted = Color(0xFF8C8A85),
+        // [B-020] #8C8A85 在 elevated 底上只有 4.18:1，低于 AA 4.5:1；提亮到 #A7A39A
+    textMuted = Color(0xFFA7A39A),
         ok = Color(0xFF2EE59D),
         warn = Color(0xFFE0A256),
         danger = Color(0xFFFF2A4B),

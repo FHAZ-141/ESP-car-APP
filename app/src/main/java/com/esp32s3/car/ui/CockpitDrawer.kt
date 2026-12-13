@@ -188,7 +188,8 @@ fun RightControlDrawer(
             .background(palette.panelBgElevated)
             .border(
                 CockpitTokens.strokeEmphasis,
-                palette.panelBorder,
+                // [B-021] 抽屉是浮层，描边要比普通面板亮一档，否则暗底上看不出"浮在上面"
+                palette.panelEdgeFloating,
                 RoundedCornerShape(palette.cornerRadius)
             )
             .padding(horizontal = 4.dp, vertical = 6.dp)
