@@ -86,7 +86,6 @@ object CockpitTokens {
  *   「触摸目标够大、视觉不臃肿」（与灯效行三色点的做法一致）
  * - swatchDot：色板可见圆点直径
  * - slotChip：槽行右侧当前颜色方块边长
- * - sliderHeight：饱和/明度滑条的拇指轨道高度，车载颠簸下要明显大于 4dp
  * - labelWidth：槽行左侧文字列宽（「背景」「主色」「副色」三个词等宽对齐）
  * - expandIndent：展开区相对槽行文字列的左缩进
  */
@@ -95,7 +94,6 @@ object LightPaletteTokens {
     val swatchCell = 34.dp
     val swatchDot = 17.dp
     val slotChip = 20.dp
-    val sliderHeight = 24.dp
     val labelWidth = 40.dp
     val expandIndent = 4.dp
     val badgeWidth = 18.dp

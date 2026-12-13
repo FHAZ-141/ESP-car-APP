@@ -2162,7 +2162,7 @@ int main() {
   endSection();
 
   // ---------------------------------------------------------------------------
-  section("T-002: overlay never writes NVS / mode / global setter state");
+  section("T-002: overlay never touches global setter state / palette");
   {
     CarTelemetry tel{};
     tel.safetyState = STATE_ARMED;

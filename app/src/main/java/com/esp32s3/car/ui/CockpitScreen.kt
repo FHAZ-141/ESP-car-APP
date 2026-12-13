@@ -372,7 +372,7 @@ fun CockpitRootScreen(
                             palette,
                             when {
                                 activeMode.isMecanum -> "油门/原地转向"
-                                activeMode == DriveModePreset.DRIFT_FORZA -> "油门/刹车"
+                                activeMode == DriveModePreset.DRIFT_AVCS -> "油门/刹车（AVCS）"
                                 else -> "油门/倒车"
                             },
                             "右摇杆：控制油门、刹车与倒车",
@@ -381,7 +381,7 @@ fun CockpitRootScreen(
                             if (activeMode.isMecanum) {
                                 touchThrottle = (y * 1000).toInt()
                                 touchSteer = (-x * 1000).toInt()
-                            } else if (activeMode == DriveModePreset.DRIFT_FORZA && y < 0f) {
+                            } else if (activeMode == DriveModePreset.DRIFT_AVCS && y < 0f) {
                                 touchThrottle = 0
                                 touchBrake = (-y * 1000).toInt()
                             } else {
@@ -446,7 +446,7 @@ fun CockpitRootScreen(
                                 palette,
                                 when {
                                     activeMode.isMecanum -> "油门/原地转向"
-                                    activeMode == DriveModePreset.DRIFT_FORZA -> "油门/刹车"
+                                    activeMode == DriveModePreset.DRIFT_AVCS -> "油门/刹车（AVCS）"
                                     else -> "油门/倒车"
                                 },
                                 "右摇杆：控制油门、刹车与倒车",
@@ -455,7 +455,7 @@ fun CockpitRootScreen(
                                 if (activeMode.isMecanum) {
                                     touchThrottle = (y * 1000).toInt()
                                     touchSteer = (-x * 1000).toInt()
-                                } else if (activeMode == DriveModePreset.DRIFT_FORZA && y < 0f) {
+                                } else if (activeMode == DriveModePreset.DRIFT_AVCS && y < 0f) {
                                     touchThrottle = 0
                                     touchBrake = (-y * 1000).toInt()
                                 } else {
@@ -473,7 +473,7 @@ fun CockpitRootScreen(
                 GamepadHintStrip(palette = palette, mode = activeMode)
             }
 
-            // 4. 底部高频快捷条（普通/漂移正常/Forza + 1-4挡 + 转向/双闪 + 喇叭 + 动作预设）
+            // 4. 底部高频快捷条（普通/漂移正常/AVCS 锁角 + 1-4挡 + 转向/双闪 + 喇叭 + 动作预设）
             BottomQuickBar(
                 palette = palette,
                 // [D5] 方形内屏底栏最窄，三组标签要换短版（见 BottomQuickBar 注释）
@@ -1607,8 +1607,8 @@ private fun GamepadHintStrip(palette: CockpitPalette, mode: DriveModePreset) {
     val hintText = when (mode) {
         DriveModePreset.MECANUM_HEADED, DriveModePreset.MECANUM_HEADLESS ->
             "[LS←→ 平移]  [RS←→ 转向]  [LT/RT 倒车/前进]  [SELECT 旋转中心]  [A 手刹]  [B 锁车/解锁]  [Y 解锁]  (故障后长按1.5s)"
-        DriveModePreset.DRIFT_FORZA ->
-            "[LS←→ 转向]  [LT 刹车 / RT 油门]  [A 按住手刹]  [LB/RB 挡位]  [B 锁车/解锁]  [Y 解锁]  (故障/ESTOP后长按1.5s)"
+        DriveModePreset.DRIFT_AVCS ->
+            "[AVCS 锁角]  [LS←→ 转向]  [RT 油门 / LT 刹车]  [A 按住手刹]  [LB/RB 挡位]  [B 锁车/解锁]  [Y 解锁]  (故障/ESTOP后长按1.5s)"
         DriveModePreset.DRIFT_STREET, DriveModePreset.DRIFT_NORMAL ->
             "[LS←→ 转向]  [LT/RT 倒车/前进]  [A 按住手刹]  [LB/RB 挡位]  [B 锁车/解锁]  [Y 解锁]  (故障/ESTOP后长按1.5s)"
     }
@@ -1706,7 +1706,7 @@ private fun shortModeLabel(preset: DriveModePreset): String = when (preset) {
     DriveModePreset.MECANUM_HEADLESS -> "轴轮车身"
     DriveModePreset.DRIFT_NORMAL -> "漂移"
     DriveModePreset.DRIFT_STREET -> "街道"
-    DriveModePreset.DRIFT_FORZA -> "Forza"
+    DriveModePreset.DRIFT_AVCS -> "锁角"
 }
 
 @Composable

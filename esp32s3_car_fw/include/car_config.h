@@ -14,17 +14,6 @@
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
-// Per-device credentials (copy include/car_secrets.h.example -> include/car_secrets.h; gitignored!)
-#if defined(__has_include)
-#  if __has_include("car_secrets.h")
-#    include "car_secrets.h"
-#  endif
-#endif
-
-#if defined(PRODUCTION_BUILD) && !defined(CAR_SECRETS_PROVIDED)
-#  error "PRODUCTION_BUILD requires per-device credentials in include/car_secrets.h (do not ship default credentials)"
-#endif
-
 // ================= 1. Verified GPIO Pinout (Zero Conflict, Avoids GPIO 26-37) =================
 // Motor Drivers: 2x MD-AT8236 V1.0 (VCC strictly 3.3V!)
 constexpr int PIN_M1_IN1 = 6;   // FL (D1 AIN1)
@@ -185,6 +174,11 @@ constexpr uint32_t ENCODER_RETRY_RESTART_MS     = 2000;   // 用尽重试后的�
 #  elif __has_include("secrets.h")
 #    include "secrets.h"
 #  endif
+#endif
+// 守卫必须放在完整优先级链之后：car_secrets.h（CI）与 secrets.h（本机）都算
+// 「提供了凭据」。放在链前会误报本地 PRODUCTION_BUILD 构建。
+#if defined(PRODUCTION_BUILD) && !defined(CAR_SECRETS_PROVIDED)
+#  error "PRODUCTION_BUILD requires per-device credentials (include/car_secrets.h or include/secrets.h)"
 #endif
 #ifndef DEFAULT_AP_SSID
 #define DEFAULT_AP_SSID  "ESP32-RC-Car-DEV"

@@ -2,7 +2,7 @@
 """stress_test_v3.py
 
 只读压测/契约核验脚本（不修改任何 .kt / .cpp / .h / .env）：
-1. 手柄油门语义：左摇杆 Y 绝不控油门；麦轮/正常差速用 RT-LT，Forza 才用 RT/LT。
+1. 手柄油门语义：左摇杆 Y 绝不控油门；麦轮/正常差速用 RT-LT，AVCS 锁角才用 RT/LT。
 2. ViewModel / WS / 面板：模式切换三条入口同步 sync；0..7 八套灯效；亮度防抖+感知曲线。
 3. WifiNetworkBinder：无外网 Wi-Fi 监听无条件 removeCapability；VPN 检测与本地网卡兜底。
 4. 固件静态：bounded phase（无 gTimeSec / millis()%）；net_ota 的 gUiCfgMux 与 0..7 范围。
@@ -174,9 +174,9 @@ def main():
     R.check("gamepad", "ly" not in mode2 and "ly" not in forza, "漂移两子分支均未引用 ly")
     R.check("gamepad", "toMilli(rt)" in forza and "toMilli(lt)" in forza and
             "emitAxes(event.deviceId, toMilli(rt), toMilli(lt), steerVal, 0)" in forza,
-            "仅 Forza：RT=油门 / LT=刹车")
+            "仅 AVCS 锁角：RT=油门 / LT=刹车")
     R.check("gamepad", motion.count("toMilli(lt)") == 1,
-            "LT 刹车在全文件仅 Forza 分支出现一次（无旁路）")
+            "LT 刹车在全文件仅 AVCS 分支出现一次（无旁路）")
     R.check("gamepad", "driveMode = if (profile == 0) 1 else m.coerceIn(2, 3)" in gp,
             "setProfileAndMode 把 profile==0 锁定 driveMode=1")
 

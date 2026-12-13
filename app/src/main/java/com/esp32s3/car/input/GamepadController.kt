@@ -149,7 +149,9 @@ class GamepadController(
                 throttleVal = ((axes.rt - axes.lt) * 1000f).toInt()
                 brakeVal = 0
             }
-            DriveModePreset.DRIFT_FORZA -> {
+            DriveModePreset.DRIFT_AVCS -> {
+                // AVCS 锁角：RT=油门 / LT=刹车（刹车走固件 brk>50 优先逻辑，
+                // 不会被闭环锁角抢走）；其余两档漂移仍是 RT-LT 单轴。
                 strafeVal = 0
                 steerVal = (-axes.lx * 1000f).toInt()
                 throttleVal = (axes.rt * 1000f).toInt()

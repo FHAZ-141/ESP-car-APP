@@ -869,7 +869,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 显式「应用推荐灯效」：只换 mode（街车→0、漂移正常→1、Forza→2），
+     * 显式「应用推荐灯效」：只换 mode（街车→0、漂移正常→1、AVCS→2），
      * 保留用户当前亮度 / turn / 自定义参数，并 `persist = true` 写入车端 `car_ui`。
      */
     private fun applyRecommendedLighting() {
