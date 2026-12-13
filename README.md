@@ -24,3 +24,8 @@
    keytool -genkey -v -keystore esp32s3_car_android/app/esp32car_release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias esp32car
    ```
 3. åœ¨ GitHub Secrets é…ç½® `ANDROID_KEYSTORE_B64`ã€`ANDROID_KEYSTORE_PASS`ã€`ANDROID_KEY_ALIAS`ã€`ANDROID_KEY_PASS`ã€`OTA_ECDSA_PRIV_PEM`ã€`CAR_AP_SSID`ã€`CAR_AP_PASS`ã€`CAR_PAIR_PIN`ï¼Œæ¨é€ `v1.2.0` Tag å³å¯è‡ªåŠ¨æ„å»ºå¸¦ Bootloader å›æ»šä¿æŠ¤çš„ç­¾åå›ºä»¶ä¸ APKã€‚
+
+## ¿ª·¢¹æ·¶£¨±Ø¶Á£©
+
+ËùÓĞ¸Ä¶¯¶¼±ØĞë×ñÊØ [¿ª·¢¹æ·¶.md](¿ª·¢¹æ·¶.md)£ºÌá½»Ç°ÅÜ `scripts/check_repo_rules.py` Óë `scripts/test_app_fw_contract.py`£¬²âÊÔ¼Ğ¾ßÓÉ `scripts/gen_midi_fixtures.py` Éú³É£¬½ûÖ¹ÊÖĞ´¶ş½øÖÆ×ÖÃæÁ¿¡£
+
