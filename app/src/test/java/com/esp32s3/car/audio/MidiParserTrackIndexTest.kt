@@ -39,6 +39,7 @@ class MidiParserTrackIndexTest {
     private fun noteTrack(name: String, notes: List<Pair<Int, Int>>): ByteArray {
         val body = ByteArrayOutputStream()
         val nameBytes = name.toByteArray(Charsets.UTF_8)
+        body.write(vlq(0))                       // 每个事件都必须以 delta-time 开头
         body.write(byteArrayOf(0xFF.toByte(), 0x03))
         body.write(vlq(nameBytes.size))
         body.write(nameBytes)
