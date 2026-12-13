@@ -7,10 +7,10 @@
 // brake/handbrake lighting, MCPWM buzzer and the dome/comet/night-flame redraw.
 // The Android app gates session-theme sending on FW_VERSION_CODE >= 230.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "2.3.2-rc20"
+#define FW_VERSION_STR "2.3.2-rc21"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 243U
+#define FW_VERSION_CODE 244U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 

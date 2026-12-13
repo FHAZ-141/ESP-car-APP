@@ -37,8 +37,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -1311,7 +1313,12 @@ private fun Car3DViewport(
             Text(
                 "YAW ${String.format(Locale.US, "%.1f", telemetry.yawRateDps)}°/s · 偏航误差 ${String.format(Locale.US, "%.1f", telemetry.slipEstDeg)}° · TILT ${String.format(Locale.US, "%.1f", telemetry.tiltDeg)}°",
                 color = if (tiltWarn) palette.danger else palette.textMuted,
-                fontSize = 10.sp
+                fontSize = 10.sp,
+                // [C9] 限一行 + 省略：底衬是 fillMaxWidth，标签一旦换行会把底衬撑高、
+                // 直接压住下面的车模画布（Canvas 只让出 18dp）。
+                modifier = Modifier.weight(1f, fill = false),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -1693,6 +1700,8 @@ private fun QuickChip(
                 if (active && !solid) Modifier.border(CockpitTokens.hairline, palette.accent.copy(alpha = 0.45f), shape)
                 else Modifier
             )
+            // [C11] 选中态除了颜色再给一条读屏通道
+            .semantics { selected = active }
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         // [P1-3] 原来只有 heightIn 没有居中，加上最小高度后文字会顶在上边
