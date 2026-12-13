@@ -492,6 +492,10 @@ fun CockpitRootScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    // [D0-1] 遮罩不再盖住顶栏：ESTOP 必须在抽屉打开时也能按到。
+                    // 2026-12-12 曾按用户要求整屏覆盖，2026-12-13 用户实测反馈「抽屉盖住
+                    // 遥测/等遥测/ESTOP」，恢复为顶栏以下才拦截。
+                    .padding(top = TopHudBarReserve)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -512,9 +516,10 @@ fun CockpitRootScreen(
                     // 让出的 12% 不足 TopHudBar 高度，抽屉仍会压住 ESTOP。改成固定顶部内距，
                     // 与屏幕高度无关。TopHudBar 内最高子项是 56dp 的 ESTOP，加外层 8dp
                     // 纵向内距约 64dp，这里给 72dp 保留余量。
-                    // 用户 2026-12-12：抽屉直接盖住顶栏（含 ESTOP），调试时不需要急停按钮，
-                    // 让右侧竖列从顶到底占满；关闭抽屉后 ESTOP 照旧可点。
-                    .padding(top = 6.dp, end = 6.dp, bottom = 6.dp)
+                    // [D0-1] 抽屉从顶栏下沿开始：2026-12-12 曾按「调试时不需要急停」的要求
+                    // 让右侧竖列从顶到底占满，2026-12-13 用户实测否决——抽屉压住遥测/等遥测/ESTOP，
+                    // 锁车态下等于断了唯一急停入口。改为固定让出 TopHudBar 高度。
+                    .padding(top = TopHudBarReserve, end = 6.dp, bottom = 6.dp)
                     .width(drawerWidth),
                 palette = palette,
                 telemetry = telemetry,

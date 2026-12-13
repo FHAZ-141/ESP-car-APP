@@ -151,6 +151,16 @@ val MinTouchTarget = 48.dp
 val MinCriticalTouchTarget = 56.dp
 
 /**
+ * 顶栏（TopHudBar）的实际占高预留。
+ *
+ * 抽屉与抽屉遮罩都从这条线以下开始，保证「遥测 / 等遥测 / 外设抽屉 / ESTOP」在任何
+ * 屏幕形态、任何抽屉状态下都可见可点。56dp 的 ESTOP + 上下 6dp 内距 + 系统状态栏
+ * 实测约 64~68dp，取 72dp 留 4dp 余量，不随屏幕高度变化（旧实现按 12% 屏高让位，
+ * 小屏/分屏时不够）。
+ */
+val TopHudBarReserve = 72.dp
+
+/**
  * 按形态给出字号放大系数。
  *
  * 原来全站字号是绝对 sp（9–14sp），在 1456dp 宽的平板上与手机一模一样小。
