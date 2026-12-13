@@ -229,11 +229,20 @@ fun CockpitRootScreen(
             .background(Brush.verticalGradient(listOf(palette.bgTop, palette.bgBottom)))
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        val form = classifyFormFactor(maxWidth.value, maxHeight.value)
+        // [T-008] 形态判定带迟滞：宽高比贴着 1.35 / 1.75 抖动时不再在两种形态间闪跳。
+        var lastForm by remember { mutableStateOf(classifyFormFactor(maxWidth.value, maxHeight.value)) }
+        val form = classifyFormFactorStable(maxWidth.value, maxHeight.value, lastForm)
+        if (form != lastForm) lastForm = form
         // [D5 评审] 短标签按可用宽度而非形态判定：1.35–1.44 的窄 WIDE_TABLET 也受益。
         // 注意必须在 BoxWithConstraints 直接作用域里算好，底栏调用点在更深一层 lambda，
         // 那里 maxWidth 不在作用域（rc29 首版直接内联写导致编译失败）。
-        val compactLabels = maxWidth < 820.dp
+        // [D5 短标签] 判定随字号系数放大：决定长标签会不会被截的是「它实际占多宽」，不是物理宽。
+        // 另加 ±16dp 回落带，避免分屏拖动时在阈值上反复切换标签集合。
+        val hudFontScale = minOf(LocalDensity.current.fontScale * fontScaleFor(form), 1.6f)
+        val compactLimit = 820.dp * hudFontScale
+        var lastCompact by remember { mutableStateOf(maxWidth < compactLimit) }
+        val compactLabels = if (lastCompact) maxWidth < compactLimit + 16.dp else maxWidth < compactLimit - 16.dp
+        if (compactLabels != lastCompact) lastCompact = compactLabels
         val stickSize = when (form) {
             // [B-007] 横屏手机中区净高约 163dp：摇杆 136 + 间距 4 + 标签 16 = 156，
             // 再叠加底栏外边距就把「左右打方向」裁掉一半。收到 122 留出标签行。
@@ -400,7 +409,7 @@ fun CockpitRootScreen(
                     Car3DViewport(
                         // [D5 评审] 视口原来只有 weight，矮屏下会被压到 0 且无守卫；
                         // 加最小高度保证车模始终可见（超出时宁可轻微溢出）。
-                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 140.dp),
+                        modifier = Modifier.weight(1f).fillMaxHeight().requiredHeightIn(min = 140.dp),
                         palette = palette,
                         telemetry = telemetry,
                         activeMode = activeMode,
