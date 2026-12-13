@@ -32,15 +32,19 @@ class MidiParserTrackIndexTest {
     }
 
     @Test
-    fun fiveTrackFixtureHasAnEmptyTempoTrackFirst() {
+    fun fiveTrackFixtureKeepsEmptyTempoTrackAsPositionInNotesByTrack() {
         val song = fiveTracks()
-        assertEquals("5 条 MTrk 都应出现在 tracks 里", 5, song.tracks.size)
-        assertEquals("空轨也占一个位置", 5, song.notesByTrack.size)
+        // 语义要点（MidiParser.kt:170-208）：
+        //  · notesByTrack 以「原始轨号」为下标，空轨也占位 → 长度 = 文件轨数 = 5
+        //  · tracks（TrackInfo 列表）只列**有音符**的轨 → 长度 = 4，index 为原始轨号
+        assertEquals("notesByTrack 必须按原始轨号占位", 5, song.notesByTrack.size)
+        assertEquals("UI 列表只列有音符的轨", 4, song.tracks.size)
         assertTrue("第 0 轨（tempo）应为空", song.notesByTrack[0].isEmpty())
         assertEquals(2, song.notesByTrack[1].size)
         assertEquals(2, song.notesByTrack[2].size)
         assertEquals(1, song.notesByTrack[3].size)
         assertEquals(3, song.notesByTrack[4].size)
+        assertEquals("TrackInfo 的 index 必须是原始轨号", listOf(1, 2, 3, 4), song.tracks.map { it.index })
     }
 
     @Test
@@ -77,9 +81,12 @@ class MidiParserTrackIndexTest {
         val song = requireNotNull(MidiParser.parse(fixture("many300.mid"))) {
             "夹具 many300.mid 应能被解析"
         }
-        assertEquals(2, song.tracks.size)
+        assertEquals("夹具是 2 轨：空 tempo + 300 音；TrackInfo 只列有音符的那条", 1, song.tracks.size)
+        assertEquals("notesByTrack 按原始轨号占位", 2, song.notesByTrack.size)
+        assertEquals("空轨仍为空", 0, song.notesByTrack[0].size)
         assertEquals("解析层不应把 300 音截断", 300, song.notesByTrack[1].size)
-        assertEquals(300, song.tracks[1].noteCount)
+        assertEquals(1, song.tracks[0].index)
+        assertEquals(300, song.tracks[0].noteCount)
         assertEquals(300, MidiParser.selectMelody(song, 1, 0, 1.0f).size)
     }
 

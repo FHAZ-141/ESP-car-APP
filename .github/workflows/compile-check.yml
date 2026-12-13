@@ -58,6 +58,21 @@ jobs:
           name: unit-test-log
           path: unit-test.log
           if-no-files-found: ignore
+      # 公开仓库的 artifact 下载需要鉴权；把失败日志推到分支上的 ci-logs/，
+      # 本机 `git fetch && git show origin/<branch>:ci-logs/unit-test.log` 即可读。
+      - name: Publish failure log to branch
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          mkdir -p ci-logs
+          cp -f unit-test.log ci-logs/unit-test.log 2>/dev/null
+          cp -f build.log ci-logs/build.log 2>/dev/null
+          git config user.name "ci-log-bot"
+          git config user.email "ci-log-bot@users.noreply.github.com"
+          git add ci-logs
+          git commit -m "ci: 失败日志 ${GITHUB_SHA::7} [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
       - name: Assemble Debug
         shell: bash
         run: |
