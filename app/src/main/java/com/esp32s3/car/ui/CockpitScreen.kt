@@ -458,6 +458,8 @@ fun CockpitRootScreen(
             // 4. 底部高频快捷条（普通/漂移正常/Forza + 1-4挡 + 转向/双闪 + 喇叭 + 动作预设）
             BottomQuickBar(
                 palette = palette,
+                // [D5] 方形内屏底栏最窄，三组标签要换短版（见 BottomQuickBar 注释）
+                compact = form == CockpitFormFactor.SQUARE_FOLDABLE,
                 activeMode = activeMode,
                 gear = gear,
                 turnMode = turnMode,
@@ -1605,6 +1607,9 @@ private fun GamepadHintStrip(palette: CockpitPalette, mode: DriveModePreset) {
 @Composable
 private fun BottomQuickBar(
     palette: CockpitPalette,
+    // [D5] 方形内屏（762dp 宽）：三组并排只剩 ~760dp，「漂移正常」被挤成两行，
+    // compact = true 时模式组与动作预设换短标签，保证每组单行且点击目标不变。
+    compact: Boolean,
     activeMode: DriveModePreset,
     gear: Int,
     turnMode: Int,
@@ -1634,7 +1639,8 @@ private fun BottomQuickBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             DriveModePreset.VISIBLE_MODES.forEach { preset ->
-                QuickChip(preset.displayName, activeMode == preset, palette, emphasize = true) { onSelectMode(preset) }
+                val label = if (compact) shortModeLabel(preset) else preset.displayName
+                QuickChip(label, activeMode == preset, palette, emphasize = true) { onSelectMode(preset) }
             }
         }
         // [B-010] 三组之间加 1dp 竖分隔，demo 里靠这条线把「模式 | 挡位 | 灯光」切开
@@ -1667,9 +1673,18 @@ private fun BottomQuickBar(
             QuickChip("右转", turnMode == 2, palette) { onSelectTurn(if (turnMode == 2) 0 else 2) }
             QuickChip("双闪", turnMode == 3, palette) { onSelectTurn(if (turnMode == 3) 0 else 3) }
             QuickChip("喇叭", false, palette, onClick = onHornShort)
-            QuickChip("动作预设", macroOpen, palette, onClick = onToggleMacro)
+            QuickChip(if (compact) "预设" else "动作预设", macroOpen, palette, onClick = onToggleMacro)
         }
     }
+}
+
+/** [D5] 方形内屏用的模式短标签：只裁文案，不裁点击目标。 */
+private fun shortModeLabel(preset: DriveModePreset): String = when (preset) {
+    DriveModePreset.MECANUM_HEADED -> "轴轮设定"
+    DriveModePreset.MECANUM_HEADLESS -> "轴轮车身"
+    DriveModePreset.DRIFT_NORMAL -> "漂移"
+    DriveModePreset.DRIFT_STREET -> "街道"
+    DriveModePreset.DRIFT_FORZA -> "Forza"
 }
 
 @Composable
@@ -1717,7 +1732,12 @@ private fun QuickChip(
             text = text,
             color = fg,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            // [D5] 底衬是固定高度胶囊，文字换行会把胶囊撑高、相邻按钮高度不一致，
+            // 方形内屏实测「漂移正常」被拆成两行；单行 + 省略兜底。
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
