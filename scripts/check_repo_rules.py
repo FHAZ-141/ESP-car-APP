@@ -248,6 +248,54 @@ def rule_r7_no_io_in_critical_section() -> None:
         ok("R7", "临界区内无 IO 调用")
 
 
+# 历史泄露口令的探测串：运行期拼装，避免本文件自身命中 R8
+LEAKED_AP_NEEDLE = "DevOnly" + "#2026"
+
+PLACEHOLDER_SECRETS = {
+    "changeme-8",
+    "your-wifi-password",
+    "000000",
+}
+
+
+def rule_r8_no_plaintext_credentials() -> None:
+    """凭据不得以真实字面量出现在仓库（只允许占位符，真实值走 secrets.h / CI Secrets）。"""
+    offenders: list[str] = []
+    pat = re.compile(r'#define\s+(DEFAULT_AP_PASS|DEFAULT_PAIR_PIN)\s+"([^"]*)"')
+    fw = REPO / "esp32s3_car_fw"
+    targets = [fw / "include" / "car_config.h"]
+    if (fw / "include").exists():
+        targets += [p for p in (fw / "include").glob("*.h") if p.name in
+                    {"secrets.h", "secrets.example.h", "car_secrets.h"}]
+    for p in targets:
+        if not p.exists() or p.name in {"secrets.example.h", "secrets.h", "car_secrets.h"}:
+            continue
+        for i, line in enumerate(read(p).splitlines(), 1):
+            m = pat.search(line)
+            if m and m.group(2) not in PLACEHOLDER_SECRETS:
+                offenders.append(f"{rel(p)}:{i} {m.group(1)}")
+    # 历史泄露的口令特征串不得再出现（占位符与 <REDACTED-ROTATE-ME> 除外）
+    scan = [REPO / "docs", REPO / "app" / "src", fw / "include", fw / "src"]
+    for d in scan:
+        if not d.exists():
+            continue
+        for p in d.rglob("*"):
+            if not p.is_file() or p.suffix not in {".md", ".h", ".cpp", ".kt"}:
+                continue
+            if p.name in {"secrets.h", "car_secrets.h"}:
+                continue
+            txt = read(p)
+            if LEAKED_AP_NEEDLE in txt:
+                offenders.append(rel(p))
+    for p in REPO.glob("*.md"):
+        if p.is_file() and "REDACTED-000" in read(p):
+            offenders.append(rel(p))
+    if offenders:
+        bad("R8", "出现疑似明文凭据（应改为 secrets.h / CI Secrets）：" + "; ".join(offenders[:5]))
+    else:
+        ok("R8", "无明文凭据（只允许占位符）")
+
+
 RULES = [
     rule_r1_no_long_byte_literals,
     rule_r2_no_handmade_smf,
@@ -256,6 +304,7 @@ RULES = [
     rule_r5_no_arraydeque_to_byte_array,
     rule_r6_no_128_truncation,
     rule_r7_no_io_in_critical_section,
+    rule_r8_no_plaintext_credentials,
 ]
 
 

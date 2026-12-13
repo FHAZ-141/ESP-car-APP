@@ -22,3 +22,7 @@ esp32s3_car_fw/.dummy/
 *-交付/
 ESP32小车-*-交付/
 _lab/
+
+# 凭据文件（本地 secrets.h 与 CI 生成的 car_secrets.h 一律不入库）
+esp32s3_car_fw/include/secrets.h
+esp32s3_car_fw/include/car_secrets.h

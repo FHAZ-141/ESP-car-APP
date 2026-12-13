@@ -7,10 +7,10 @@
 // brake/handbrake lighting, MCPWM buzzer and the dome/comet/night-flame redraw.
 // The Android app gates session-theme sending on FW_VERSION_CODE >= 230.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "2.3.2-rc40"
+#define FW_VERSION_STR "2.3.2-rc41"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 263U
+#define FW_VERSION_CODE 264U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
@@ -175,12 +175,22 @@ constexpr uint32_t ENCODER_RETRY_COOLDOWN_MS    = 600;    // 每次重试前的�
 constexpr uint8_t  ENCODER_RETRY_MAX            = 2;      // 连续重试上限（之后长退避一次，再不行就硬锁存等摇杆回中）
 constexpr uint32_t ENCODER_RETRY_RESTART_MS     = 2000;   // 用尽重试后的长退避时间，之后直接硬锁存（不再驱动）
 
-// Dev-only fallback defaults (blocked when -DPRODUCTION_BUILD is active; runtime NVS overrides)
+// 凭据来源（按优先级，二者都不入库）：
+//   1) include/car_secrets.h —— CI 发版流水线从 GitHub Secrets 生成；
+//   2) include/secrets.h     —— 本机私密配置（见 secrets.example.h，已被 .gitignore 忽略）。
+// 都缺失时退回下面的占位默认值：能编译、能组网，但**不可用于真实使用**。
+#if defined(__has_include)
+#  if __has_include("car_secrets.h")
+#    include "car_secrets.h"
+#  elif __has_include("secrets.h")
+#    include "secrets.h"
+#  endif
+#endif
 #ifndef DEFAULT_AP_SSID
 #define DEFAULT_AP_SSID  "ESP32-RC-Car-DEV"
 #endif
 #ifndef DEFAULT_AP_PASS
-#define DEFAULT_AP_PASS  "REDACTED-000!"
+#define DEFAULT_AP_PASS  "changeme-8"   // 占位：未配置 secrets.h 时的临时口令，禁止对外使用
 #endif
 // v2.3.2 现场诊断：SoftAP 原来写死信道 6，而实验环境 2437MHz 上挤着 6+ 个
 // imnu-wlan 热点（-66..-78dBm）。同信道干扰让 AP 的速率控制掉到 1Mbps，
@@ -191,7 +201,7 @@ constexpr uint32_t ENCODER_RETRY_RESTART_MS     = 2000;   // 用尽重试后的�
 #endif
 
 #ifndef DEFAULT_PAIR_PIN
-#define DEFAULT_PAIR_PIN "202608"
+#define DEFAULT_PAIR_PIN "000000"   // 占位：真实配对 PIN 同样来自 car_secrets.h / secrets.h
 #endif
 constexpr uint16_t UDP_CTRL_PORT = 4210;
 constexpr uint16_t WS_TEL_PORT   = 81;
