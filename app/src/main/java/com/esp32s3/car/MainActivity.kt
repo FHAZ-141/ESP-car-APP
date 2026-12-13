@@ -533,7 +533,9 @@ class MainActivity : ComponentActivity() {
                 onTouchAxes = { th, br, st, sf, hb ->
                     touchAxes = intArrayOf(th, br, st, sf)
                     touchHandbrake = hb
-                }
+                },
+                // T-003 A 方案：顶栏返回/退出离开驾驶舱
+                onExitApp = { finish() }
             )
             }
         }

@@ -171,7 +171,9 @@ fun CockpitRootScreen(
     onInstallAppUpdate: () -> Unit,
     onCacheFirmware: () -> Unit,
     onStartCachedFirmwareOta: () -> Unit,
-    onTouchAxes: (throttle: Int, brake: Int, steer: Int, strafe: Int, handbrake: Boolean) -> Unit
+    onTouchAxes: (throttle: Int, brake: Int, steer: Int, strafe: Int, handbrake: Boolean) -> Unit,
+    /** T-003 A 方案：顶栏「返回 / 退出」都走这里（离开驾驶舱） */
+    onExitApp: () -> Unit = {}
 ) {
     val palette = if (activeMode.isMecanum) CockpitThemes.MecanumTactileCyan else CockpitThemes.DriftArcadeWhiteYellow
     var drawerOpen by remember { mutableStateOf(false) }
@@ -277,34 +279,33 @@ fun CockpitRootScreen(
             TopHudBar(
                 palette = palette,
                 telemetry = telemetry,
+                gear = gear,
                 hasControlLease = hasControlLease,
                 leasePauseWarning = leasePauseWarning,
                 estopActive = estopActive,
                 unlockGate = unlockGate,
                 statusDetailsExpanded = statusDetailsExpanded,
+                drawerOpen = drawerOpen,
                 onToggleStatusDetails = { statusDetailsExpanded = !statusDetailsExpanded },
                 onOpenFaults = {
                     drawerTab = 2
                     drawerOpen = true
                     onMacroOpenChange(false)
                 },
-                onUnlock = {
-                    clearLocalTouch()
-                    onUnlock()
-                },
-                onUserLock = {
-                    clearLocalTouch()
-                    onUserLock()
-                },
-                onUnlockHint = onUnlockHint,
-                onUnlockProgress = onUnlockProgress,
                 onToggleDrawer = {
                     drawerOpen = !drawerOpen
                     if (drawerOpen) onMacroOpenChange(false)
                 },
-                onEstop = onEstop,
-                drawerOpen = drawerOpen,
-                onLocalUnlockProgress = { screenUnlockPct = it }
+                onOpenLightTab = {
+                    drawerTab = 0
+                    drawerOpen = true
+                    onMacroOpenChange(false)
+                },
+                onExitApp = onExitApp,
+                onBack = {
+                    // 抽屉开着先收抽屉；否则离开驾驶舱
+                    if (drawerOpen) drawerOpen = false else onExitApp()
+                }
             )
 
             // 1.5 单告警优先级全宽条（EdgeTX 优先级：断连 > 故障 > 租约 > 解锁反馈 > 输入未回中）+ 按需次要详情
@@ -547,6 +548,19 @@ fun CockpitRootScreen(
                 touchBrake = touchBrake > 50,
                 touchHandbrake = touchHandbrake,
                 estopActive = estopActive,
+                hasControlLease = hasControlLease,
+                // A 方案：解锁/锁车/ESTOP 挪进抽屉「关键操作」区，回调与顶栏时代一致
+                onUnlock = {
+                    clearLocalTouch()
+                    onUnlock()
+                },
+                onUserLock = {
+                    clearLocalTouch()
+                    onUserLock()
+                },
+                onUnlockHint = onUnlockHint,
+                onUnlockProgress = onUnlockProgress,
+                onEstop = onEstop,
                 activeTab = drawerTab,
                 simLayer = simLayer,
                 lightMode = lightMode,
@@ -653,23 +667,22 @@ fun CockpitRootScreen(
 private fun TopHudBar(
     palette: CockpitPalette,
     telemetry: TelemetryState,
+    gear: Int,
     hasControlLease: Boolean,
     leasePauseWarning: Boolean,
     estopActive: Boolean,
     unlockGate: UnlockGate,
     statusDetailsExpanded: Boolean,
+    drawerOpen: Boolean,
     onToggleStatusDetails: () -> Unit,
     onOpenFaults: () -> Unit,
-    onUnlock: () -> Unit,
-    onUserLock: () -> Unit,
-    onUnlockHint: (String) -> Unit,
-    onUnlockProgress: (Int) -> Unit,
     onToggleDrawer: () -> Unit,
-    onEstop: () -> Unit,
-    drawerOpen: Boolean = false,
-    // [B-016] 把本地长按进度回传给屏幕根布局：解锁动画画在屏幕左右两边，而不是按钮自己变形
-    onLocalUnlockProgress: (Float) -> Unit = {}
+    onOpenLightTab: () -> Unit,
+    onExitApp: () -> Unit,
+    onBack: () -> Unit
 ) {
+    // T-003 A 方案：顶栏只放车控六项（返回 / 灯效 / 状态 / 速度 / 连接 / 退出）。
+    // 解锁长按与 ESTOP 已下移到抽屉「关键操作」区（KeyOpsRow），这里不再有 56dp 的红块。
     val telFresh = telemetry.connected && !telemetry.telemetryStale
     val batColor = when {
         !telFresh -> palette.textMuted
@@ -679,17 +692,13 @@ private fun TopHudBar(
         else -> palette.ok
     }
     val activeFaultCount = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask).size else 0
-    // 门闩结论由 MainActivity 统一计算后传入，这里只消费，不再本地复制一份判断
     val waitTelemetryForUnlock = unlockGate == UnlockGate.WAIT_TELEMETRY
-    val isDriving = telFresh && !estopActive &&
-        (telemetry.safetyState == SafetyState.ARMED || telemetry.safetyState == SafetyState.SOFT_BRAKE)
 
-    // 左段：纯状态显示（去掉 clickable 解锁，避免与右侧切换按钮重复入口）
     val safetyText = when {
-        !telFresh -> "遥测过期"
-        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> "故障锁存"
+        !telFresh -> "遥测中断"
+        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> "紧急停止"
         telemetry.safetyState == SafetyState.LOCKED -> "已锁定"
-        telemetry.safetyState == SafetyState.ARMED -> "已解锁行驶"
+        telemetry.safetyState == SafetyState.ARMED -> "已解锁可驾驶"
         telemetry.safetyState == SafetyState.SOFT_BRAKE -> "软刹"
         else -> telemetry.safetyState.label
     }
@@ -698,8 +707,6 @@ private fun TopHudBar(
         estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger
         telemetry.safetyState == SafetyState.ARMED -> palette.ok
         telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn
-        // T-003：锁车态用钢蓝 #6E8BA8（面板上对比度 4.7:1，冷色，不与故障红/警告琥珀混淆），
-        // 不再借用 accent —— 旧版这里解析成亮黄，看起来像「警告」而不是「已上锁」。
         else -> palette.lockedState
     }
     val safetyBg = when {
@@ -709,15 +716,14 @@ private fun TopHudBar(
         telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn.copy(alpha = 0.18f)
         else -> palette.lockedState.copy(alpha = 0.16f)
     }
-
     val connText = when {
         telFresh -> "已连"
         telemetry.connected && telemetry.telemetryStale -> "等遥测"
         telemetry.reconnecting -> "重连#${telemetry.reconnectAttempt}"
-        else -> "断连"
+        else -> "未连接"
     }
     val leaseText = when {
-        leasePauseWarning -> "将失权"
+        leasePauseWarning -> "无租约"
         hasControlLease -> "有租约"
         else -> "无租约"
     }
@@ -726,68 +732,31 @@ private fun TopHudBar(
         leasePauseWarning -> palette.warn
         else -> palette.ok
     }
-
-    // 右侧统一切换按钮的长按 1.5s 计时状态（纯 UI 计时，满 1.5s 才触发 onUnlock）
-    val scope = rememberCoroutineScope()
-    var holdingUnlockProgress by remember { mutableFloatStateOf(0f) }
-    // v2.3.1：松手后保留已积累的解锁进度，下次长按从这里续上（复位：解锁成功）
-    var unlockedHoldingPct by remember { mutableFloatStateOf(0f) }
-    // 车端回显的灯效/解锁进度（-1 = 无进度层）：HUD 与灯效用同一个数
-    val carLightProgress = telemetry.lightProgress
-    val latestIsDriving by rememberUpdatedState(isDriving)
-    val latestWaitTelemetry by rememberUpdatedState(waitTelemetryForUnlock)
-    val latestOnUnlock by rememberUpdatedState(onUnlock)
-    val latestOnUserLock by rememberUpdatedState(onUserLock)
-    val latestOnUnlockHint by rememberUpdatedState(onUnlockHint)
-    val latestOnUnlockProgress by rememberUpdatedState(onUnlockProgress)
-    val latestOnLocalProgress by rememberUpdatedState(onLocalUnlockProgress)
-
-    val toggleColor = when {
-        waitTelemetryForUnlock -> palette.textMuted
-        isDriving -> palette.accent
-        holdingUnlockProgress > 0f -> palette.warn
-        else -> palette.ok
-    }
-    // 进度以车端回显（lp）为准，本地计时只负责「按下瞬间」的即时反馈
-    val shownProgress = when {
-        holdingUnlockProgress > 0f && carLightProgress >= 0 ->
-            maxOf(holdingUnlockProgress * 100f, carLightProgress.toFloat())
-        holdingUnlockProgress > 0f -> holdingUnlockProgress * 100f
-        carLightProgress > 0 -> carLightProgress.toFloat()
-        else -> unlockedHoldingPct * 100f
-    }
-    val toggleLabel = when {
-        waitTelemetryForUnlock -> "等遥测"
-        isDriving -> "锁车"
-        shownProgress > 1f -> "长按 ${shownProgress.toInt().coerceIn(1, 100)}%"
-        else -> "长按解锁"
-    }
+    val rpmMax = telemetry.wheelRpm.maxOrNull() ?: 0
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 1) 左段：纯中文安全态显示（不可点击解锁）
-        Box(
-            modifier = Modifier
-                // [C1] 与另外两个胶囊同一 48dp 基线，行内不再参差
-                .heightIn(min = MinTouchTarget)
-                .clip(RoundedCornerShape(palette.cornerRadius))
-                .background(safetyBg)
-                .border(CockpitTokens.strokeEmphasis, safetyColor, RoundedCornerShape(palette.cornerRadius))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = safetyText,
-                color = safetyColor,
-                fontSize = CockpitTokens.typeHud,
-                fontWeight = FontWeight.ExtraBold
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            HudPill(
+                text = "返回",
+                borderColor = palette.panelBorder,
+                textColor = palette.textPrimary,
+                palette = palette,
+                onClick = onBack
+            )
+            HudPill(
+                text = "灯效",
+                borderColor = if (drawerOpen) palette.panelBorderStrong else palette.panelBorder,
+                textColor = if (drawerOpen) palette.accent else palette.textPrimary,
+                bgColor = if (drawerOpen) palette.accentSoft else palette.panelBg,
+                palette = palette,
+                onClick = onOpenLightTab
             )
         }
 
-        // 2) 中段：电量 + 连接 + 租约紧凑显示（点击展开/收起次要详情）
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -796,18 +765,38 @@ private fun TopHudBar(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BatteryHudPill(
-                percent = telemetry.batteryPercent,
-                vbat = telemetry.vbat,
-                inaOk = telemetry.inaOk,
-                color = batColor,
-                palette = palette
+            // 状态：点开就是原来的状态明细，内容不变
+            Box(
+                modifier = Modifier
+                    .heightIn(min = MinTouchTarget)
+                    .clip(RoundedCornerShape(palette.cornerRadius))
+                    .background(safetyBg)
+                    .border(CockpitTokens.strokeEmphasis, safetyColor, RoundedCornerShape(palette.cornerRadius))
+                    .clickable(onClick = onToggleStatusDetails)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = safetyText,
+                    color = safetyColor,
+                    fontSize = CockpitTokens.typeHud,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            // 速度：只读显示档位与最高轮速，点一下进抽屉的调校段
+            HudPill(
+                text = "G$gear · ${rpmMax}RPM",
+                borderColor = palette.panelBorder,
+                textColor = palette.textPrimary,
+                palette = palette,
+                onClick = onToggleDrawer
             )
             Spacer(Modifier.width(6.dp))
             HudPill(
-                text = "$connText · $leaseText ${if (statusDetailsExpanded) "▲" else "▾"}",
-                borderColor = linkSummaryColor,
-                textColor = linkSummaryColor,
+                text = "${telemetry.batteryPercent}%",
+                borderColor = batColor,
+                textColor = batColor,
                 palette = palette,
                 onClick = onToggleStatusDetails
             )
@@ -821,122 +810,128 @@ private fun TopHudBar(
                     onClick = onOpenFaults
                 )
             }
+            Spacer(Modifier.width(6.dp))
+            HudPill(
+                text = "$connText · $leaseText ${if (statusDetailsExpanded) "▲" else "▾"}",
+                borderColor = linkSummaryColor,
+                textColor = linkSummaryColor,
+                palette = palette,
+                onClick = onToggleStatusDetails
+            )
         }
 
-        // 3) 右段：外设抽屉 + 同一位置「锁车 / 解锁 / 长按解锁」切换按钮 + 独立红底「ESTOP」
-        // [P0-2] 这三个控件原来只有约 26–28dp 高、彼此仅隔 6dp，解锁定/ESTOP 连在一起：
-        // 「长按解锁」滑偏 6dp 就会摸到 ESTOP，反过来急停时也可能扫到解锁块。
-        // 现在统一抬到 MinCriticalTouchTarget(56dp)、间距分两档（普通 10dp、ESTOP 前 16dp），
-        // 并把 ESTOP 单独加宽到 96dp 下限，让它在余光里就是一个明显更宽的红色块。
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            HudPill(
-                text = "外设抽屉",
-                // [B-013][C3] 抽屉开着时按钮自己也要亮：底、描边、字色三层同时抬，
-                // 否则在整屏金色元素里看不出「当前正处于抽屉页」
-                borderColor = if (drawerOpen) palette.panelBorderStrong else palette.panelBorder,
-                textColor = if (drawerOpen) palette.accent else palette.textPrimary,
-                bgColor = if (drawerOpen) palette.accentSoft else palette.panelBg,
-                palette = palette,
-                onClick = onToggleDrawer
-            )
-            Box(
-                modifier = Modifier
-                    // [B-016] 固定宽度：文案在「长按解锁 / 长按 45% / 锁车 / 等遥测」之间切换时，
-                    // 按钮宽度一变就在 Row 里往左挤，把「外设抽屉」推走。锁定 112dp 后不再重排。
-                    .width(112.dp)
-                    .height(MinCriticalTouchTarget)
-                    .clip(RoundedCornerShape(palette.cornerRadius))
-                    .background(toggleColor.copy(alpha = if (holdingUnlockProgress > 0f) 0.30f else 0.16f))
-                    .border(1.5.dp, toggleColor, RoundedCornerShape(palette.cornerRadius))
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            when {
-                                // 遥测过期且本地无 ESTOP 锁存：只提示等待，绝不发 FLAG_UNLOCK_REQ
-                                latestWaitTelemetry -> {
-                                    waitForUpOrCancellation()
-                                    latestOnUnlockHint("等待实时遥测：暂不解锁，请确认车端在线后重试")
-                                }
+        HudPill(
+            text = "退出",
+            borderColor = palette.panelBorder,
+            textColor = palette.textMuted,
+            palette = palette,
+            onClick = onExitApp
+        )
+    }
+}
 
-                                // 行驶中：点一下即安静锁车（锁车不是解锁，保持短按）
-                                latestIsDriving -> {
-                                    val up = waitForUpOrCancellation()
-                                    if (up != null) latestOnUserLock()
-                                }
+@Composable
+internal fun KeyOpsRow(
+    palette: CockpitPalette,
+    hasControlLease: Boolean,
+    isDriving: Boolean,
+    waitTelemetry: Boolean,
+    onUnlock: () -> Unit,
+    onUserLock: () -> Unit,
+    onUnlockHint: (String) -> Unit,
+    onUnlockProgress: (Int) -> Unit,
+    onEstop: () -> Unit
+) {
+    // A 方案把「锁车 / 长按解锁」和「ESTOP」从顶栏挪到这里：
+    // 抽屉是浮层，打开后这两个键仍在同一屏内、且不再与其它按钮挤在 6dp 间距里。
+    val scope = rememberCoroutineScope()
+    var holdPct by remember { mutableFloatStateOf(0f) }
+    val toggleColor = when {
+        waitTelemetry -> palette.textMuted
+        isDriving -> palette.accent
+        holdPct > 0f -> palette.warn
+        else -> palette.ok
+    }
+    val toggleLabel = when {
+        waitTelemetry -> "等遥测"
+        isDriving -> "锁车"
+        holdPct > 0f -> "解锁 ${(holdPct * 100f).toInt().coerceIn(1, 100)}%"
+        else -> "长按解锁"
+    }
 
-                                // v2.3.1：所有解锁统一 1.5s 长按，并把进度实时下发给车灯
-                                else -> {
-                                    var completed = false
-                                    // 续接：上次松手时已积累的比例作为起点
-                                    val resumeMs =
-                                        (unlockedHoldingPct * UNLOCK_LONG_PRESS_MS.toFloat()).toLong()
-                                    val holdJob = scope.launch {
-                                        val totalMs = UNLOCK_LONG_PRESS_MS
-                                        val stepMs = 50L
-                                        var elapsed = resumeMs
-                                        // v2.3.2：达成之后不能停发——固件对「满格」只留 800ms 超时，
-                                        // 若按住不放却不再续值，白灯会在 0.8s 后自己灭掉。
-                                        // 所以达成后继续每 200ms 续一次 100，直到松手（松手发 -1）。
-                                        while (isActive) {
-                                            if (elapsed < totalMs) {
-                                                holdingUnlockProgress =
-                                                    (elapsed.toFloat() / totalMs)
-                                                        .coerceIn(0.02f, 1f)
-                                                latestOnLocalProgress(holdingUnlockProgress)
-                                                latestOnUnlockProgress(
-                                                    (holdingUnlockProgress * 100).toInt()
-                                                        .coerceIn(1, 99)
-                                                )
-                                                delay(stepMs)
-                                                elapsed += stepMs
-                                            } else if (!completed) {
-                                                holdingUnlockProgress = 1f
-                                                latestOnLocalProgress(1f)
-                                                latestOnUnlockProgress(100)
-                                                completed = true
-                                                unlockedHoldingPct = 0f
-                                                latestOnUnlock()
-                                                delay(200)
-                                            } else {
-                                                latestOnUnlockProgress(100)
-                                                delay(200)
-                                            }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(MinCriticalTouchTarget)
+                .clip(RoundedCornerShape(palette.cornerRadius))
+                .background(toggleColor.copy(alpha = if (holdPct > 0f) 0.30f else 0.16f))
+                .border(1.5.dp, toggleColor, RoundedCornerShape(palette.cornerRadius))
+                .pointerInput(isDriving, waitTelemetry) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        when {
+                            waitTelemetry -> {
+                                waitForUpOrCancellation()
+                                onUnlockHint("等待实时遥测：暂不解锁，请确认车端在线后重试")
+                            }
+                            isDriving -> {
+                                val up = waitForUpOrCancellation()
+                                if (up != null) onUserLock()
+                            }
+                            else -> {
+                                var completed = false
+                                val holdJob = scope.launch {
+                                    val totalMs = UNLOCK_LONG_PRESS_MS
+                                    val stepMs = 50L
+                                    var elapsed = 0L
+                                    while (isActive) {
+                                        if (elapsed < totalMs) {
+                                            holdPct = (elapsed.toFloat() / totalMs).coerceIn(0.02f, 1f)
+                                            onUnlockProgress((holdPct * 100).toInt().coerceIn(1, 99))
+                                            delay(stepMs)
+                                            elapsed += stepMs
+                                        } else if (!completed) {
+                                            holdPct = 1f
+                                            onUnlockProgress(100)
+                                            completed = true
+                                            onUnlock()
+                                            delay(200)
+                                        } else {
+                                            onUnlockProgress(100)
+                                            delay(200)
                                         }
                                     }
-                                    waitForUpOrCancellation()
-                                    holdJob.cancel()
-                                    // 未完成则保留进度供下次续接（已完成就清零）
-                                    if (!completed) unlockedHoldingPct = holdingUnlockProgress
-                                    holdingUnlockProgress = 0f
-                                    latestOnLocalProgress(0f)
-                                    // 松手一律清层：达成后若 requestUnlock 失败（未回中/无租约/车端拒绝），
-                                    // 进度层也不该停满格等 2s 超时。固件的 -1 只关灯效层，不影响解锁脉冲。
-                                    latestOnUnlockProgress(-1)
-                                    if (!completed) {
-                                        latestOnUnlockHint("解锁需长按 1.5s：松手已取消")
-                                    }
                                 }
+                                waitForUpOrCancellation()
+                                holdJob.cancel()
+                                holdPct = 0f
+                                onUnlockProgress(-1)
+                                if (!completed) onUnlockHint("解锁需长按 1.5s：松手已取消")
                             }
                         }
                     }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(toggleLabel, color = toggleColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-            }
-            Spacer(Modifier.width(6.dp))
-            Box(
-                modifier = Modifier
-                    .heightIn(min = MinCriticalTouchTarget)
-                    .widthIn(min = 96.dp)
-                    .clip(RoundedCornerShape(palette.cornerRadius))
-                    .background(palette.danger)
-                    .clickable(onClick = onEstop)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("ESTOP", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-            }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(toggleLabel, color = toggleColor, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+        }
+        Box(
+            modifier = Modifier
+                .height(MinCriticalTouchTarget)
+                .widthIn(min = 112.dp)
+                .clip(RoundedCornerShape(palette.cornerRadius))
+                .background(palette.danger)
+                .clickable(onClick = onEstop)
+                .padding(horizontal = 18.dp, vertical = 10.dp)
+                .semantics { contentDescription = "立即急停 ESTOP" },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("ESTOP", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
 }
