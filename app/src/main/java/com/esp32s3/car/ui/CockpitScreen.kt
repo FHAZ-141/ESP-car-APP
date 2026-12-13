@@ -73,9 +73,6 @@ private const val KnobDiameterRatio = 0.36f
 // [评审B] 这里原来有一个零引用的 `TopHudReservedHeight = 72.dp` 副本，已删除：
 // 顶栏让位高度的单一来源是 CockpitTheme.kt 的 TopHudBarReserve。
 
-/** 状态条（含重连/强制接管/故障明细三个 48dp 胶囊）保留高度：遮罩要让它保持可点 */
-private val StatusBannerReservedHeight = 52.dp
-
 @Composable
 fun CockpitRootScreen(
     telemetry: TelemetryState,
@@ -397,7 +394,9 @@ fun CockpitRootScreen(
                             pushTouch()
                         }
                     Car3DViewport(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        // [D5 评审] 视口原来只有 weight，矮屏下会被压到 0 且无守卫；
+                        // 加最小高度保证车模始终可见（超出时宁可轻微溢出）。
+                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 140.dp),
                         palette = palette,
                         telemetry = telemetry,
                         activeMode = activeMode,
@@ -459,7 +458,9 @@ fun CockpitRootScreen(
             BottomQuickBar(
                 palette = palette,
                 // [D5] 方形内屏底栏最窄，三组标签要换短版（见 BottomQuickBar 注释）
-                compact = form == CockpitFormFactor.SQUARE_FOLDABLE,
+                // [D5 评审] 原来按形态判，1.35–1.44 的窄 WIDE_TABLET 仍会截断；
+                // 改成按可用宽度：820dp 以下一律换短标签（与形态无关）。
+                compact = maxWidth < 820.dp,
                 activeMode = activeMode,
                 gear = gear,
                 turnMode = turnMode,
@@ -1736,7 +1737,6 @@ private fun QuickChip(
             // [D5] 底衬是固定高度胶囊，文字换行会把胶囊撑高、相邻按钮高度不一致，
             // 方形内屏实测「漂移正常」被拆成两行；单行 + 省略兜底。
             maxLines = 1,
-            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1758,7 +1758,7 @@ private fun MacroPresetOverlay(
             .shadow(24.dp, RoundedCornerShape(palette.cornerRadius))
             .clip(RoundedCornerShape(palette.cornerRadius))
             .background(palette.panelBgElevated)
-            .border(CockpitTokens.hairline, palette.panelBorderStrong, RoundedCornerShape(palette.cornerRadius))
+            .border(CockpitTokens.hairline, palette.panelEdgeFloating, RoundedCornerShape(palette.cornerRadius))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
