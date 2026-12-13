@@ -411,12 +411,13 @@ class MainActivity : ComponentActivity() {
                 modeLightBinds = uiModeLightBindsState.value,
                 onBindModeLight = { driveMode, lightMode -> updateModeLightBind(driveMode, lightMode) },
                 modePalettes = uiModePalettesState.value,
-                onModePalette = { mode, bg, pri, sec, reset ->
+                onModePalette = { mode, bg, pri, sec, reset, persist ->
                     if (mode == null) {
-                        network.sendLightPalette(null, reset = true)
+                        network.sendLightPalette(null, reset = true, persist = persist)
                         uiModePalettesState.value = emptyMap()
                     } else if (reset) {
-                        network.sendLightPalette(mode, reset = true)
+                        // reset 只重置这一套灯效的出厂三色；persist=true 才会写进车端 NVS
+                        network.sendLightPalette(mode, reset = true, persist = persist)
                         uiModePalettesState.value = uiModePalettesState.value - mode
                     } else {
                         val cur = uiModePalettesState.value[mode]
@@ -427,7 +428,13 @@ class MainActivity : ComponentActivity() {
                             sec ?: cur.getOrElse(2) { "#000000" }
                         )
                         uiModePalettesState.value = uiModePalettesState.value + (mode to next)
-                        network.sendLightPalette(mode, next[0], next[1], next[2])
+                        network.sendLightPalette(
+                            mode,
+                            next[0],
+                            next[1],
+                            next[2],
+                            persist = persist
+                        )
                     }
                 },
                 onSelectGear = { uiGearState.intValue = it; gear = it },

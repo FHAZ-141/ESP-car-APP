@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.esp32s3.car.audio.BuzzerNote
 import com.esp32s3.car.audio.BuzzerTextParser
 import com.esp32s3.car.protocol.AppUpdateManager
@@ -91,8 +92,14 @@ fun RightControlDrawer(
     onBindModeLight: (driveMode: Int, lightMode: Int) -> Unit,
     /** v2.3.2-rc7：每灯效三色 */
     modePalettes: Map<Int, List<String>> = emptyMap(),
-    onModePalette: (mode: Int?, bg: String?, primary: String?, secondary: String?, reset: Boolean) -> Unit =
-        { _, _, _, _, _ -> },
+    onModePalette: (
+        mode: Int?,
+        bg: String?,
+        primary: String?,
+        secondary: String?,
+        reset: Boolean,
+        persist: Boolean
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (enable: Boolean, colorHex: String, rows: List<String>) -> Unit,
@@ -453,9 +460,19 @@ private fun LightingSafetyOverrideNotice(safetyState: SafetyState, palette: Cock
     }
 }
 
-/** 灯效列表项：整行 ≥56dp 可点，三色小预览 + 当前使用中徽标（规格 D3.1 / D5）。 */
+/**
+ * 灯效列表行（T-004 竖排整宽行）：左侧编号 + 名称，右侧三色缩略 + 选中态，整行可点。
+ *
+ * 为什么整宽单列而不是多列 chip：抽屉卡片内容宽只有 168dp（手机 336 − 段轴 120 − 各层内距），
+ * 三列 chip 会把「参量像素」「离心光翼」这类四字名压到 0–30dp 再撑高行高（方案 §10.1）。
+ * 整宽行让名称永远一行显示完，触摸目标用 [MinTouchTarget]+8 兜住车载颠簸下的误触。
+ *
+ * 三色顺序固定「主 / 辅 / 底」并标注出来：固件内部是 [bg, primary, secondary]，
+ * 列表按人眼先看亮色的习惯倒排，标注就是防止两套顺序被读串。
+ */
 @Composable
 private fun LightingModeRow(
+    mode: Int,
     name: String,
     colors: List<String>,
     inUse: Boolean,
@@ -465,14 +482,30 @@ private fun LightingModeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = MinTouchTarget + 8.dp)
             .clip(RoundedCornerShape(palette.cornerRadius))
-            .background(palette.chipIdleBg)
+            .background(if (inUse) palette.accentSoft else palette.chipIdleBg)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        // 编号单独做成小徽标：列表名里已经带了「0 」，这里再抽一次是为了让 0–11 竖排对齐
+        Box(
+            modifier = Modifier
+                .widthIn(min = LightPaletteTokens.badgeWidth)
+                .heightIn(min = LightPaletteTokens.badgeWidth)
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (inUse) palette.accent else palette.panelBorder),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = mode.toString(),
+                color = if (inUse) palette.onAccent else palette.textMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
         Text(
             text = name,
             color = if (inUse) palette.accent else palette.textPrimary,
@@ -504,9 +537,19 @@ private fun LightingModeRow(
 }
 
 /**
- * 灯效二级页：只承载单个灯效的详情。
- * 为什么 0–3、5–7 的三色只读：协议只有一个全局 color 且只有模式 4 使用，
- * 下发这些颜色会覆盖车端保存的自定义色（规格 D4「关键注意」）。
+ * 灯效二级页：单个灯效的独立配色面板 + 参数。
+ *
+ * T-001：三色（背景 / 主色 / 副色）全部由用户自定，走固件 `set_light_pal`：
+ * - 「预览」persist=false，只改车端 RAM，用来边调边看；
+ * - 「保存」persist=true，写车端 NVS，重启保留；
+ * - 「恢复默认」reset=true + persist=true，只重置这一套灯效的出厂三色。
+ *
+ * 颜色选择器不引第三方依赖：16 个预设色点定色相 + 饱和 / 明度两个滑条微调。
+ * 为什么不给色相滑条：卡片内容宽 168dp，三根 0..360 的滑条会挤掉色板，
+ * 而色板本身已经覆盖了用户能说出口的所有颜色，色相用点选比拖滑条快得多。
+ *
+ * 「运动 / 状态映射」这一段只读：它是固件里每个 renderXxxUpgraded() 的行为，
+ * 协议没有对应字段，App 改了也不会生效，所以只展示不给改。
  */
 @Composable
 private fun LightingModeDetail(
@@ -522,12 +565,18 @@ private fun LightingModeDetail(
     onSaveLightingAsDefault: () -> Unit,
     onBack: () -> Unit,
     onLightChange: (Int?, Int, String, Int, Int) -> Unit,
-    onModePalette: (Int?, String?, String?, String?, Boolean) -> Unit
+    onModePalette: (Int?, String?, String?, String?, Boolean, Boolean) -> Unit
 ) {
     val modeName = CarProtocolConfig.LIGHT_MODE_NAMES.getOrElse(mode) { "灯效 $mode" }
-    val colors = modeColorsFor(mode, customColorHex)
-    // 本次没有本地配色存储，「恢复默认」对非 4 灯效只给一句提示，不下发
-    var resetHint by remember { mutableStateOf("") }
+    // 面板状态全部是本地草稿：改色不下发，只有「预览 / 保存 / 恢复默认」三个按钮才碰网络
+    var panel by remember(mode) { mutableStateOf(palettePanelInit(modePalettes, mode)) }
+    var resetHint by remember(mode) { mutableStateOf("") }
+    // 车端 cfg 回读可能晚于用户点进详情：用户还没改过就跟着刷新，改过就不打断他的草稿
+    LaunchedEffect(mode, modePalettes[mode]) {
+        if (!panel.dirty) {
+            panel = palettePanelInit(modePalettes, mode).copy(openSlot = panel.openSlot)
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -543,65 +592,74 @@ private fun LightingModeDetail(
 
     LightingSafetyOverrideNotice(safetyState, palette)
 
-    if (mode == 4) {
-    DrawerSectionTitle("三色预览（主 / 辅 / 底）", palette)
-    listOf("主色", "辅色", "底色").forEachIndexed { idx, label ->
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(label, color = palette.textPrimary, fontSize = 11.sp, modifier = Modifier.width(28.dp))
-            Box(
-                Modifier
-                    .size(14.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(parseHexColor(colors[idx], palette.accent))
-            )
-            Text(colors[idx], color = palette.textMuted, fontSize = 10.sp)
-        }
-    }
-        Text(
-            text = "协议只有一个 color 字段：辅色/底色由主色按 60% / 8% 亮度推导。",
-            color = palette.textMuted,
-            fontSize = 10.sp
-        )
-    } else {
-        // T-001：每个灯效的配色独立可调，走固件 set_light_pal（写 NVS，重启保留）
-        DrawerSectionTitle("此灯效配色（底色 / 主色 / 辅色）", palette)
-        val palForMode = modePalettes[mode] ?: listOf("#000000", "#00D4FF", "#000000")
-        listOf("底色", "主色", "辅色").forEachIndexed { idx, name ->
+    // ---- T-001 独立配色面板（0..11 全部适用，含「4 自定义」）----
+    DrawerSectionTitle("此灯效配色（背景 / 主色 / 副色）", palette)
+    Text(
+        text = "点一行展开调色：色板定色相，饱和 / 明度微调。\n" +
+            "先「预览」看效果，满意再「保存」写进车端。",
+        color = palette.textMuted,
+        fontSize = 9.sp,
+        lineHeight = 11.sp
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        PaletteSlot.ordered.forEach { slot ->
+            val hex = panel.draft.hexOf(slot)
+            val open = panel.openSlot == slot
             Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = LightPaletteTokens.rowMinHeight)
+                    .clip(RoundedCornerShape(palette.cornerRadius))
+                    .background(if (open) palette.accentSoft else palette.chipIdleBg)
+                    .clickable(role = Role.Button) { panel = palettePanelToggle(panel, slot) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    name,
+                    text = slot.shortLabel,
                     color = palette.textPrimary,
-                    fontSize = 10.sp,
-                    modifier = Modifier.width(24.dp).padding(top = 3.dp)
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.width(LightPaletteTokens.labelWidth)
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    (LightSwatchHexes + listOf("#C4A574", "#FF8A00")).chunked(5).forEach { chunk ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                            chunk.forEach { hex ->
-                                val on = palForMode.getOrElse(idx) { "" }.equals(hex, ignoreCase = true)
+                Box(
+                    Modifier
+                        .size(LightPaletteTokens.slotChip)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(parseHexColor(hex, palette.accent))
+                        .border(1.dp, palette.panelBorder, RoundedCornerShape(3.dp))
+                )
+                Text(hex, color = palette.textMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                Text(if (open) "▴" else "▾", color = palette.accent, fontSize = 12.sp)
+            }
+            if (open) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = LightPaletteTokens.expandIndent, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    // 16 色按每排 4 个排 4 排：4×34=136dp，扣掉缩进后仍塞得进 168dp 内容宽
+                    PaletteSwatchHexes.chunked(4).forEach { chunk ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            chunk.forEach { swatch ->
+                                val on = normalizeHex(swatch) == normalizeHex(hex)
                                 Box(
-                                    modifier = Modifier.size(34.dp).clickable {
-                                        val bg = if (idx == 0) hex else palForMode.getOrElse(0) { "#000000" }
-                                        val pri = if (idx == 1) hex else palForMode.getOrElse(1) { "#00D4FF" }
-                                        val sec = if (idx == 2) hex else palForMode.getOrElse(2) { "#000000" }
-                                        onModePalette(mode, bg, pri, sec, false)
-                                    },
+                                    modifier = Modifier
+                                        .size(LightPaletteTokens.swatchCell)
+                                        .clickable(role = Role.Button) {
+                                            panel = palettePanelPickSwatch(panel, swatch)
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Box(
-                                        modifier = Modifier
-                                            .size(17.dp)
+                                        Modifier
+                                            .size(LightPaletteTokens.swatchDot)
                                             .clip(CircleShape)
-                                            .background(parseHexColor(hex, palette.accent))
+                                            .background(parseHexColor(swatch, palette.accent))
                                             .border(
-                                                if (on) 2.dp else 1.dp,
+                                                if (on) LightPaletteTokens.swatchRing else 1.dp,
                                                 if (on) palette.textPrimary else palette.panelBorder,
                                                 CircleShape
                                             )
@@ -610,15 +668,83 @@ private fun LightingModeDetail(
                             }
                         }
                     }
+                    val hsv = hexToHsv(hex)
+                    Text(
+                        text = "饱和 ${(hsv.saturation * 100f).roundToInt()}%" +
+                            " · 明度 ${(hsv.value * 100f).roundToInt()}%",
+                        color = palette.textMuted,
+                        fontSize = 9.sp
+                    )
+                    // 两根滑条都是纯本地状态：拖动只重画，不产生任何网络包
+                    Slider(
+                        value = hsv.saturation,
+                        onValueChange = { panel = palettePanelSetHsv(panel, slot, it, hsv.value) },
+                        valueRange = 0f..1f,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Slider(
+                        value = hsv.value,
+                        onValueChange = { panel = palettePanelSetHsv(panel, slot, hsv.saturation, it) },
+                        valueRange = 0f..1f,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
-        DrawerChip("恢复该灯效出厂色", false, palette) { onModePalette(mode, null, null, null, true) }
-        Text(
-            "改动立即下发车端并写入 NVS；灯效 4 的颜色用上面的自定义主色。",
-            color = palette.textMuted,
-            fontSize = 9.sp
-        )
+    }
+
+    // 只读：这套灯效在固件里怎么动、跟着哪些车辆状态变
+    DrawerSectionTitle("运动 / 状态映射（只读）", palette)
+    Text(
+        text = lightMotionSummaryFor(mode),
+        color = palette.textMuted,
+        fontSize = 9.sp,
+        lineHeight = 11.sp
+    )
+
+    // ---- 三个动作按钮 ----
+    DrawerSectionTitle("预览 / 保存 / 恢复", palette)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        DrawerChip("预览", false, palette, minWidth = MinTouchTarget) {
+            onModePalette(
+                mode,
+                panel.draft.bg,
+                panel.draft.primary,
+                panel.draft.secondary,
+                false,
+                false
+            )
+            resetHint = "已预览：只改车端 RAM，不写 NVS；重新上电会回到上次保存的颜色。"
+        }
+        DrawerChip(
+            text = if (panel.dirty) "保存 *" else "保存",
+            active = panel.dirty,
+            palette = palette,
+            minWidth = MinTouchTarget
+        ) {
+            onModePalette(
+                mode,
+                panel.draft.bg,
+                panel.draft.primary,
+                panel.draft.secondary,
+                false,
+                true
+            )
+            panel = palettePanelMarkSaved(panel)
+            resetHint = "已保存灯效 $mode 的三色到车端 NVS（重启保留）。"
+        }
+        DrawerChip("恢复默认", false, palette, minWidth = MinTouchTarget) {
+            // reset=true 只重置这一套；persist=true 让它真正写回 NVS
+            onModePalette(mode, null, null, null, true, true)
+            panel = palettePanelReset(panel, mode)
+            resetHint = "已恢复灯效 $mode 的出厂三色（已下发车端并写入 NVS）。"
+        }
+    }
+    if (panel.dirty) {
+        Text("有未保存的改动（草稿 ≠ 车端）", color = palette.warn, fontSize = 9.sp)
     }
 
     if (mode == 4) {
@@ -635,6 +761,12 @@ private fun LightingModeDetail(
                     }
                 }
         }
+        Text(
+            "灯效 4 同时受两条通道影响：上面这套三色板（set_light_pal）优先于这里的主色。",
+            color = palette.textMuted,
+            fontSize = 9.sp,
+            lineHeight = 11.sp
+        )
     }
 
     Text("亮度: $lightBright / 255", color = palette.textPrimary, fontSize = 11.sp)
@@ -670,14 +802,11 @@ private fun LightingModeDetail(
 
     DrawerSectionTitle("保存 / 恢复", palette)
     DrawerChip("保存为默认灯效", false, palette, onClick = onSaveLightingAsDefault)
-    DrawerChip("恢复默认", false, palette) {
-        if (mode == 4) {
+    if (mode == 4) {
+        // 只重置模式 4 的「主色 / 图案 / 速度」参数；三色板的重置在上面的「恢复默认」里
+        DrawerChip("恢复自定义参数", false, palette) {
             onLightChange(null, lightBright, "#00D4FF", 1, 5)
             resetHint = "已恢复自定义颜色 / 图案 / 速度（未写入车端 NVS）"
-        } else {
-            // 走固件 set_light_pal(restore=true)：恢复该灯效出厂三色并写入 NVS
-            onModePalette(mode, null, null, null, true)
-            resetHint = "已恢复灯效 $mode 的出厂三色（已下发车端并写入 NVS）"
         }
     }
     if (resetHint.isNotEmpty()) {
@@ -708,7 +837,14 @@ private fun LightingDrawerTab(
     onBindModeLight: (Int, Int) -> Unit,
     onEnterDetail: () -> Unit = {},
     modePalettes: Map<Int, List<String>> = emptyMap(),
-    onModePalette: (Int?, String?, String?, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onModePalette: (
+        mode: Int?,
+        bg: String?,
+        primary: String?,
+        secondary: String?,
+        reset: Boolean,
+        persist: Boolean
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onMatrixPreset: (String) -> Unit,
     onMatrixToggleCell: (Int, Int) -> Unit,
     onMatrixApplyCustom: (Boolean, String, List<String>) -> Unit,
@@ -871,10 +1007,16 @@ private fun LightingDrawerTab(
     // 避免只想换灯效时被强制跳进二级页。
     DrawerSectionTitle("灯效列表（首次点击选中并上车，再次点击进入详情）", palette)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        CarProtocolConfig.LIGHT_MODE_NAMES.forEachIndexed { n, name ->
+        CarProtocolConfig.LIGHT_MODE_NAMES.forEachIndexed { n, rawName ->
+            // 列表名自带「0 」前缀，徽标已经显示编号了，这里剥掉避免「0 0 穹光呼吸」
+            val (labelNum, labelText) = splitLightModeLabel(rawName)
             LightingModeRow(
-                name = name,
-                colors = modeColorsFor(n, customColorHex),
+                mode = n,
+                name = labelText.ifEmpty { (labelNum ?: n).toString() },
+                // 优先用用户自定三色；注意顺序差：[bg,primary,secondary] → 行内展示的 [主,辅,底]
+                colors = modePalettes[n]?.let { p ->
+                    listOf(p.getOrElse(1) { "#000000" }, p.getOrElse(2) { "#000000" }, p.getOrElse(0) { "#000000" })
+                } ?: modeColorsFor(n, customColorHex),
                 inUse = lightMode == n,
                 palette = palette
             ) {
