@@ -731,7 +731,7 @@ int main() {
   // =========================================================================
   // 8. Drift profile: strafe disabled, G1..G4, Forza, anti-slam, TSM, handbrake
   // =========================================================================
-  section("Drift: strafe off, G1..G4 limits, Forza, anti-reverse, TSM, 160ms HB");
+  section("Drift: strafe off, G1..G4 limits, Normal/Street/AVCS, anti-reverse, TSM, 5s HB");
   {
     // (a) strafe is ignored in the drift profile
     {
@@ -770,16 +770,212 @@ int main() {
         t += 40;
       }
     }
-    // (c) Forza: rear overdrive + front follow
+    // (c) Normal Drift: dynamic front unload + rear high diff across G1..G4 (incl. full G4 cap)
+    {
+      MotionSafetyEngine e;
+      arm(e, 100, PROFILE_DRIFT, MODE_DRIFT_NORMAL);
+      uint16_t nsq = 2;
+      uint32_t nt = 110;
+      for (uint8_t g = 1; g <= 4; g++) {
+        e.onValidUdpPacket(makePkt(nsq++, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_NORMAL,
+                                   1000, 0, 1000, 0, g, PIVOT_CENTER, 0), nt);
+        auto c = e.stepControl(nt + 10, 0.01f, zeroRpm, 0, 0, 0, 11.8f, false);
+        const float frontAvg = 0.5f * (c.targetRpm[0] + c.targetRpm[1]);
+        const float rearAvg  = 0.5f * (c.targetRpm[2] + c.targetRpm[3]);
+        CHECK(rearAvg > frontAvg + 20.0f);
+        CHECK((c.targetRpm[3] - c.targetRpm[2]) > (c.targetRpm[1] - c.targetRpm[0]));
+        nt += 30;
+      }
+      CHECK(e.getMode() == MODE_DRIFT_NORMAL);
+    }
+    // (c2) Street (4): virtual servo + Ackerman feedforward + IMU yaw closed-loop
+    {
+      // Zero-speed steering must NOT tank-spin
+      MotionSafetyEngine e;
+      arm(e, 100, PROFILE_DRIFT, MODE_DRIFT_STREET);
+      e.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_STREET,
+                                 0, 0, 1000, 0, 4, PIVOT_CENTER, 50), 110);
+      auto cZero = e.stepControl(120, 0.01f, zeroRpm, 0, 0, 0, 11.8f, false);
+      CHECK(isCoast(cZero));
+
+      // Forward + left steer: virtual servo ramps smoothly, left < right, inner wheel never reverses
+      const float rollRpm[4] = {180, 180, 180, 180};
+      e.onValidUdpPacket(makePkt(3, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_STREET,
+                                 600, 0, 1000, 0, 4, PIVOT_CENTER, 0), 130);
+      auto cStep1 = e.stepControl(140, 0.01f, rollRpm, 0.0f, 0, 0, 11.8f, false);
+      MotorCommand cRamped = cStep1;
+      for (uint32_t t = 150; t <= 300; t += 10) {
+        if ((t % 100) == 0) {
+          e.onValidUdpPacket(makePkt(static_cast<uint16_t>(t), FLAG_CTRL_LEASE, PROFILE_DRIFT,
+                                     MODE_DRIFT_STREET, 600, 0, 1000, 0, 4, PIVOT_CENTER, 0), t);
+        }
+        cRamped = e.stepControl(t, 0.01f, rollRpm, 0.0f, 0, 0, 11.8f, false);
+      }
+      // Virtual servo slew-rate means full turn diff grows over ticks rather than instant jump
+      const float diff1 = cStep1.targetRpm[1] - cStep1.targetRpm[0];
+      const float diffN = cRamped.targetRpm[1] - cRamped.targetRpm[0];
+      CHECK(diff1 > 0.0f);
+      CHECK(diffN > diff1 + 30.0f);
+      // Inner wheel stays forward (no tank reversal) and front/rear diffs match (ratio 1.0)
+      CHECK(cRamped.targetRpm[0] >= 0.0f);
+      CHECK_NEAR(cRamped.targetRpm[1] - cRamped.targetRpm[0],
+                 cRamped.targetRpm[3] - cRamped.targetRpm[2], 1.0f);
+
+      // IMU closed loop boosts differential when car understeers (yawRate=0) vs matching target
+      MotionSafetyEngine eImuOn;
+      arm(eImuOn, 100, PROFILE_DRIFT, MODE_DRIFT_STREET);
+      MotionSafetyEngine eImuOff;
+      arm(eImuOff, 100, PROFILE_DRIFT, MODE_DRIFT_STREET);
+      uint16_t sq = 2;
+      MotorCommand cOn{}, cOff{};
+      for (uint32_t t = 110; t <= 260; t += 10) {
+        eImuOn.onValidUdpPacket(makePkt(sq, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_STREET,
+                                        600, 0, 1000, 0, 4, PIVOT_CENTER, 0), t);
+        eImuOff.onValidUdpPacket(makePkt(sq, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_STREET,
+                                         600, 0, 1000, 0, 4, PIVOT_CENTER, 0), t);
+        ++sq;
+        cOn  = eImuOn.stepControl(t, 0.01f, rollRpm, 0.0f, 0, 0, 11.8f, false, true);
+        cOff = eImuOff.stepControl(t, 0.01f, rollRpm, 0.0f, 0, 0, 11.8f, false, false);
+      }
+      CHECK((cOn.targetRpm[1] - cOn.targetRpm[0]) > (cOff.targetRpm[1] - cOff.targetRpm[0]) + 40.0f);
+
+      // Straight throttle + unwanted CCW yaw disturbance (+60 dps) -> IMU counter-steers CW (left > right)
+      MotionSafetyEngine eHold;
+      arm(eHold, 100, PROFILE_DRIFT, MODE_DRIFT_STREET);
+      eHold.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_STREET,
+                                     600, 0, 0, 0, 4, PIVOT_CENTER, 0), 110);
+      auto cDamp = eHold.stepControl(120, 0.01f, rollRpm, 60.0f, 0, 0, 11.8f, false, true);
+      CHECK(cDamp.targetRpm[0] > cDamp.targetRpm[1] + 20.0f);
+
+      // Reverse + left steer -> CW yaw (right reverses faster than left, matching real car)
+      MotionSafetyEngine eRev;
+      arm(eRev, 100, PROFILE_DRIFT, MODE_DRIFT_STREET);
+      const float revRpm[4] = {-120, -120, -120, -120};
+      uint16_t rsq = 2;
+      MotorCommand cRev{};
+      for (uint32_t t = 110; t <= 260; t += 10) {
+        eRev.onValidUdpPacket(makePkt(rsq++, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_STREET,
+                                      -500, 0, 1000, 0, 4, PIVOT_CENTER, 0), t);
+        cRev = eRev.stepControl(t, 0.01f, revRpm, 0.0f, 0, 0, 11.8f, false, true);
+      }
+      CHECK(cRev.targetRpm[1] < cRev.targetRpm[0] - 20.0f); // right more negative -> CW
+
+      // Coasting turn (thr=0, full steer ramped 150ms while rolling forward) -> inner wheel NEVER reverses
+      MotionSafetyEngine eCoast;
+      arm(eCoast, 100, PROFILE_DRIFT, MODE_DRIFT_STREET);
+      uint16_t csq = 2;
+      MotorCommand cCoastTurn{};
+      for (uint32_t t = 110; t <= 260; t += 10) {
+        eCoast.onValidUdpPacket(makePkt(csq++, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_STREET,
+                                        0, 0, 1000, 0, 4, PIVOT_CENTER, 0), t);
+        cCoastTurn = eCoast.stepControl(t, 0.01f, rollRpm, 0.0f, 0, 0, 11.8f, false, true);
+      }
+      CHECK(cCoastTurn.targetRpm[0] >= 0.0f);
+      CHECK(cCoastTurn.targetRpm[2] >= 0.0f);
+      CHECK(cCoastTurn.targetRpm[1] > cCoastTurn.targetRpm[0] + 50.0f);
+    }
+    // (c3) AVCS Heading-Hold Drift (reusing MODE_DRIFT_FORZA=3 slot)
     {
       MotionSafetyEngine e;
       arm(e, 100, PROFILE_DRIFT, MODE_DRIFT_FORZA);
-      e.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
-                                 500, 0, 500, 0, 4, PIVOT_CENTER, 0), 110);
-      auto c = e.stepControl(120, 0.01f, zeroRpm, 0, 0, 0, 11.8f, false);
-      CHECK(c.targetRpm[2] > c.targetRpm[0] + 100.0f);
-      CHECK(c.targetRpm[3] > c.targetRpm[1] + 100.0f);
       CHECK(e.getMode() == MODE_DRIFT_FORZA);
+
+      // Parked zero-input must COAST even if car is rotated by hand (safety anti-spin)
+      e.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                 0, 0, 0, 0, 4, PIVOT_CENTER, 50), 110);
+      (void)e.stepControl(120, 0.01f, zeroRpm, 0.0f, 0.0f, 0, 11.8f, false, true);
+      auto cPickedUp = e.stepControl(130, 0.01f, zeroRpm, 0.0f, 90.0f, 0, 11.8f, false, true);
+      CHECK(isCoast(cPickedUp));
+
+      // Steer to 45 deg then release -> locks 45 deg; disturb nose to 30 deg -> CCW correction (right > left)
+      const float driftRpm[4] = {200, 200, 200, 200};
+      e.onValidUdpPacket(makePkt(3, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                 600, 0, 800, 0, 4, PIVOT_CENTER, 50), 140);
+      (void)e.stepControl(140, 0.01f, driftRpm, 40.0f, 45.0f, 0, 11.8f, false, true);
+      // Release steering -> locks exactly 45 deg
+      e.onValidUdpPacket(makePkt(4, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                 600, 0, 0, 0, 4, PIVOT_CENTER, 50), 150);
+      (void)e.stepControl(160, 0.01f, driftRpm, 0.0f, 45.0f, 0, 11.8f, false, true);
+      // Disturb yaw to 30 deg (error = +15 deg CCW) -> right wheels must pull ahead of left
+      auto cHold = e.stepControl(170, 0.01f, driftRpm, 0.0f, 30.0f, 0, 11.8f, false, true);
+      CHECK(cHold.targetRpm[3] > cHold.targetRpm[2] + 30.0f);
+      CHECK(cHold.targetRpm[1] > cHold.targetRpm[0] + 15.0f);
+
+      // Wrap-around +/-180 deg boundary: lock at +178 deg, disturb to -178 deg (+4 deg CCW past target -> err = -4 deg CW)
+      MotionSafetyEngine eWrap;
+      arm(eWrap, 100, PROFILE_DRIFT, MODE_DRIFT_FORZA);
+      eWrap.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                     600, 0, 0, 0, 4, PIVOT_CENTER, 50), 110);
+      (void)eWrap.stepControl(110, 0.01f, driftRpm, 0.0f, 178.0f, 0, 11.8f, false, true);
+      auto cWrap = eWrap.stepControl(120, 0.01f, driftRpm, 0.0f, -178.0f, 0, 11.8f, false, true);
+      // err = wrap(178 - (-178)) = -4 deg -> gentle CW correction (left > right), NOT a 356 deg spike!
+      CHECK(cWrap.targetRpm[2] > cWrap.targetRpm[3]);
+      CHECK((cWrap.targetRpm[2] - cWrap.targetRpm[3]) < 50.0f);
+
+      // Anti-windup wall-stuck check: hold full steer for 2s with yaw stuck at 0, then release -> locks 0, no runaway
+      MotionSafetyEngine eWall;
+      arm(eWall, 100, PROFILE_DRIFT, MODE_DRIFT_FORZA);
+      uint16_t wsq = 2;
+      for (uint32_t t = 110; t <= 2110; t += 10) {
+        if ((t % 100) == 0) {
+          eWall.onValidUdpPacket(makePkt(wsq++, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                         500, 0, 1000, 0, 4, PIVOT_CENTER, 50), t);
+        }
+        (void)eWall.stepControl(t, 0.01f, driftRpm, 0.0f, 0.0f, 0, 11.8f, false, true);
+      }
+      // Release steering at yaw=0 -> immediately locks 0 deg -> symmetric straight drive!
+      eWall.onValidUdpPacket(makePkt(wsq++, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                     500, 0, 0, 0, 4, PIVOT_CENTER, 50), 2120);
+      auto cRel = eWall.stepControl(2120, 0.01f, driftRpm, 0.0f, 0.0f, 0, 11.8f, false, true);
+      CHECK_NEAR(cRel.targetRpm[0], cRel.targetRpm[1], 0.5f);
+      CHECK_NEAR(cRel.targetRpm[2], cRel.targetRpm[3], 0.5f);
+
+      // Handbrake release re-latches new drift angle (0 deg -> handbrake swing to 50 deg -> release holds 50 deg)
+      MotionSafetyEngine eHb;
+      arm(eHb, 100, PROFILE_DRIFT, MODE_DRIFT_FORZA);
+      eHb.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                   600, 0, 0, 0, 4, PIVOT_CENTER, 50), 110);
+      (void)eHb.stepControl(110, 0.01f, driftRpm, 0.0f, 0.0f, 0, 11.8f, false, true);
+      eHb.onValidUdpPacket(makePkt(3, FLAG_CTRL_LEASE | FLAG_HANDBRAKE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                   600, 0, 500, 0, 4, PIVOT_CENTER, 50), 120);
+      (void)eHb.stepControl(120, 0.01f, driftRpm, 80.0f, 50.0f, 0, 11.8f, false, true);
+      eHb.onValidUdpPacket(makePkt(4, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                   600, 0, 0, 0, 4, PIVOT_CENTER, 50), 130);
+      auto cAfterHb = eHb.stepControl(130, 0.01f, driftRpm, 0.0f, 50.0f, 0, 11.8f, false, true);
+      // Newly latched at 50 deg -> zero error at 50 deg -> does NOT fight back to 0 deg
+      CHECK_NEAR(cAfterHb.targetRpm[2], cAfterHb.targetRpm[3], 0.5f);
+
+      // tsmGain=0 disables AVCS gyro cleanly (pure open-loop straight bench mode)
+      MotionSafetyEngine eZeroGain;
+      arm(eZeroGain, 100, PROFILE_DRIFT, MODE_DRIFT_FORZA);
+      eZeroGain.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                         600, 0, 0, 0, 4, PIVOT_CENTER, 0), 110);
+      auto cZeroGain = eZeroGain.stepControl(120, 0.01f, driftRpm, 50.0f, 35.0f, 0, 11.8f, false, true);
+      CHECK_NEAR(cZeroGain.targetRpm[0], cZeroGain.targetRpm[1], 0.5f);
+      CHECK_NEAR(cZeroGain.targetRpm[2], cZeroGain.targetRpm[3], 0.5f);
+
+      // IMU offline degradation: 60% speed cap and zero AVCS heading panic
+      MotionSafetyEngine eOff;
+      arm(eOff, 100, PROFILE_DRIFT, MODE_DRIFT_FORZA);
+      eOff.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                    1000, 0, 0, 0, 4, PIVOT_CENTER, 100), 110);
+      auto cOff = eOff.stepControl(120, 0.01f, zeroRpm, 100.0f, 45.0f, 0, 11.8f, false, false);
+      CHECK((eOff.getFaultMask() & FAULT_IMU_OFFLINE) != 0);
+      CHECK_NEAR(cOff.targetRpm[2], MOTOR_MAX_RPM_NOM * 0.60f, 0.6f);
+      CHECK_NEAR(cOff.targetRpm[2], cOff.targetRpm[3], 0.5f);
+
+      // Mode switch Street -> AVCS clears stale heading & never produces NaN even on bad IMU yaw
+      MotionSafetyEngine eSw;
+      arm(eSw, 100, PROFILE_DRIFT, MODE_DRIFT_STREET);
+      eSw.onValidUdpPacket(makePkt(2, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_STREET,
+                                   600, 0, 1000, 0, 4, PIVOT_CENTER, 50), 110);
+      (void)eSw.stepControl(110, 0.01f, driftRpm, 0.0f, 20.0f, 0, 11.8f, false, true);
+      eSw.onValidUdpPacket(makePkt(3, FLAG_CTRL_LEASE, PROFILE_DRIFT, MODE_DRIFT_FORZA,
+                                   600, 0, 0, 0, 4, PIVOT_CENTER, 50), 120);
+      auto cSw = eSw.stepControl(120, 0.01f, driftRpm, 0.0f, 120.0f, 0, 11.8f, false, true);
+      CHECK_NEAR(cSw.targetRpm[2], cSw.targetRpm[3], 0.5f); // fresh latch at 120 deg, no jump
+      auto cNan = eSw.stepControl(130, 0.01f, driftRpm, 0.0f, NAN, 0, 11.8f, false, true);
+      for (int i = 0; i < 4; i++) CHECK(std::isfinite(cNan.targetRpm[i]));
     }
     // (d) no instant reverse slam above 0.1 m/s, reverse allowed at standstill
     {
