@@ -350,4 +350,11 @@ class LightPaletteEditorTest {
         assertEquals("primary", PaletteSlot.PRIMARY.wireKey)
         assertEquals("secondary", PaletteSlot.SECONDARY.wireKey)
     }
+
+    @Test
+    fun canaryProvesTheSuiteIsActuallyExecuted() {
+        // 临时哨兵：验证 CI 真的会跑本文件的用例（而不是零用例也报绿）。
+        // 推一次 CI 拿到 failure 后立即删除本用例并推回绿。
+        assertEquals("哨兵：期望值故意写错，CI 必须红", "EXPECTED_RED", "ACTUAL_GREEN")
+    }
 }
