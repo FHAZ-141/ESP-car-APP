@@ -129,4 +129,13 @@ class MidiParserTrackIndexTest {
     fun invalidDataReturnsNull() {
         assertNull(MidiParser.parse(byteArrayOf(1, 2, 3, 4)))
     }
+    @Test
+    fun threeHundredNoteTrackIsNotTruncatedAtParseTime() {
+        val empty = noteTrack("tempo", emptyList())
+        val many = noteTrack("many-300", List(300) { (60 + it % 12) to 120 })
+        val song = requireNotNull(MidiParser.parse(smf(listOf(empty, many))))
+        assertEquals("解析层不应把 300 音截成 128", 300, song.notesByTrack[1].size)
+        assertEquals(300, MidiParser.selectMelody(song, 1, 0, 1.0f).size)
+        assertEquals(300, song.tracks[1].noteCount)
+    }
 }
