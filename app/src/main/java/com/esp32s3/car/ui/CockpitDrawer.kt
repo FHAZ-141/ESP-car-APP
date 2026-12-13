@@ -148,14 +148,7 @@ fun RightControlDrawer(
     turnMode: Int = 0,
     touchBrake: Boolean = false,
     touchHandbrake: Boolean = false,
-    estopActive: Boolean = false,
-    // ---- T-003 A 方案：顶栏的「锁车/长按解锁 + ESTOP」挪进抽屉「关键操作」区 ----
-    hasControlLease: Boolean = false,
-    onUnlock: () -> Unit = {},
-    onUserLock: () -> Unit = {},
-    onUnlockHint: (String) -> Unit = {},
-    onUnlockProgress: (Int) -> Unit = {},
-    onEstop: () -> Unit = {}
+    estopActive: Boolean = false
 ) {
     // [P1-8] 表头固定、内容自滚。
     // T-003 第 2 批：三顶 tab 换成「左侧 120dp 段轴 + 右侧单卡片」。
@@ -285,26 +278,6 @@ fun RightControlDrawer(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-        // A 方案：关键操作常驻在卡片顶部，任何分段都能一眼按到急停
-        Text(
-            "关键操作",
-            color = palette.textMuted,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        KeyOpsRow(
-            palette = palette,
-            hasControlLease = hasControlLease,
-            isDriving = telemetry.safetyState == SafetyState.ARMED ||
-                telemetry.safetyState == SafetyState.SOFT_BRAKE,
-            waitTelemetry = !(telemetry.connected && !telemetry.telemetryStale),
-            onUnlock = onUnlock,
-            onUserLock = onUserLock,
-            onUnlockHint = onUnlockHint,
-            onUnlockProgress = onUnlockProgress,
-            onEstop = onEstop
-        )
-        Spacer(Modifier.height(2.dp))
         when (activeTab) {
             0 -> LightingDrawerTab(
                 palette = palette,
