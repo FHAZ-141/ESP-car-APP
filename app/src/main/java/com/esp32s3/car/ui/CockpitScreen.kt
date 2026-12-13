@@ -1660,8 +1660,8 @@ private fun BottomQuickBar(
             QuickChip("左转", turnMode == 1, palette) { onSelectTurn(if (turnMode == 1) 0 else 1) }
             QuickChip("右转", turnMode == 2, palette) { onSelectTurn(if (turnMode == 2) 0 else 2) }
             QuickChip("双闪", turnMode == 3, palette) { onSelectTurn(if (turnMode == 3) 0 else 3) }
-            QuickChip("喇叭", false, palette, onHornShort)
-            QuickChip("动作预设", macroOpen, palette, onToggleMacro)
+            QuickChip("喇叭", false, palette, onClick = onHornShort)
+            QuickChip("动作预设", macroOpen, palette, onClick = onToggleMacro)
         }
     }
 }
