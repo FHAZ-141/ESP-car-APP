@@ -7,10 +7,10 @@
 // brake/handbrake lighting, MCPWM buzzer and the dome/comet/night-flame redraw.
 // The Android app gates session-theme sending on FW_VERSION_CODE >= 230.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "2.3.2-rc37"
+#define FW_VERSION_STR "2.3.2-rc38"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 260U
+#define FW_VERSION_CODE 261U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
@@ -58,6 +58,10 @@ constexpr int PIN_SERVO_P2   = 41; // Phase 2 DS3218 steering servo (reserved)
 
 // ================= 2. Hardware & Safety Constants =================
 constexpr uint8_t  I2C_ADDR_MPU6050 = 0x68;
+// [D-007] MPU6050 贴装方向使 Z 轴（偏航）读数与「逆时针为正」相反。
+// 在固件采样处统一翻转，yawRate / yawEst / TSM / headless 一并变正确；
+// App 侧 Car3DViewport 因此回退为 -deltaYaw（Compose rotate 顺时针为正）。
+constexpr float IMU_GZ_SIGN = -1.0f;
 constexpr uint8_t  I2C_ADDR_INA226  = 0x40;
 constexpr float    INA226_SHUNT_OHM = 0.010f; // R010 -> ±8.19A measurement range
 constexpr float    INA226_SAT_AMP   = 8.05f;  // Saturation warning threshold

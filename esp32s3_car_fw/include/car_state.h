@@ -224,6 +224,10 @@ private:
 
   bool hasPkt_ = false;
   uint32_t lastPktMs_ = 0;
+  // [D-005(B)] UDP 连续两个 1.5s 窗口都没有新包才锁存 FAULT_UDP_TIMEOUT；
+  // 单次抖动（截图卡顿、息屏）只走 200ms 软刹，不再直接整机故障。
+  uint8_t  udpHardWindows_ = 0;
+  uint32_t udpHardWindowIdx_ = 0;
   UdpDrivePacket lastPkt_{};
   bool prevUnlockBit_ = false;
 

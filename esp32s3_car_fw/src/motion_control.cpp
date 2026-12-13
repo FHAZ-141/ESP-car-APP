@@ -184,6 +184,8 @@ void MotionSafetyEngine::onValidUdpPacketLocked(const UdpDrivePacket& pkt, uint3
   lastPkt_ = pkt;
   hasPkt_ = true;
   lastPktMs_ = nowMs;
+  udpHardWindows_ = 0;
+  udpHardWindowIdx_ = 0;
 
   // 1. Highest priority: software E-STOP latches immediately and cancels any macro.
   if (pkt.flags & FLAG_ESTOP) {
@@ -365,14 +367,24 @@ MotorCommand MotionSafetyEngine::stepControlLocked(uint32_t nowMs, float dtSec,
 
   // ---- Two-stage UDP network-jitter watchdog ----
   if (state_ == STATE_ARMED || state_ == STATE_SOFT_BRAKE) {
-    const uint32_t pktElapsed = !hasPkt_ ? UDP_HARD_LOCK_MS
+    const uint32_t pktElapsed = !hasPkt_ ? (UDP_HARD_LOCK_MS * 2u)
                                          : ((nowMs >= lastPktMs_) ? (nowMs - lastPktMs_) : 0u);
     if (pktElapsed >= UDP_HARD_LOCK_MS) {
-      triggerFaultLocked(FAULT_UDP_TIMEOUT);
-    } else if (pktElapsed >= UDP_SOFT_BRAKE_MS) {
-      state_ = STATE_SOFT_BRAKE;
-      activeMacroId_ = 0;
-      handbrakeActive_ = false;
+      // [D-005(B)] 以 1.5s 为一个窗口计数：连续两个窗口收不到新包才锁存故障。
+      const uint32_t windowIdx = pktElapsed / UDP_HARD_LOCK_MS;
+      if (windowIdx != udpHardWindowIdx_) {
+        udpHardWindowIdx_ = windowIdx;
+        if (udpHardWindows_ < 0xFFu) ++udpHardWindows_;
+      }
+      if (udpHardWindows_ >= 2u) triggerFaultLocked(FAULT_UDP_TIMEOUT);
+    } else {
+      udpHardWindows_ = 0;
+      udpHardWindowIdx_ = 0;
+      if (pktElapsed >= UDP_SOFT_BRAKE_MS) {
+        state_ = STATE_SOFT_BRAKE;
+        activeMacroId_ = 0;
+        handbrakeActive_ = false;
+      }
     }
   }
 

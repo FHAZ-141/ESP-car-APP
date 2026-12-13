@@ -31,6 +31,9 @@ data class CockpitPalette(
     // ---- T-003 第 2 批（石墨香槟定稿）新增 token ----
     // 取值与设计稿 demo 的 CSS 变量一一对应（--accentSoft / --chipIdle / --disabled /
     // --previewWell / --previewCellOff / 面板 elevated 底 / 投影 / 强调底上的字）。
+    // [D-006] ESTOP 白字红底：原 #FF2A4B 上白字仅 3.69:1，填充改用 #C43439
+    //（白字 5.03:1）。danger 仍用于文字/描边和故障色，不参与大块填充。
+    val dangerSolid: Color = Color(0xFFC43439),
     val accentSoft: Color = Color(0x24C6B89A),
     val disabled: Color = Color(0xFF5C5852),
     // [B-021] 暗底上纯黑投影不可见（#000000@40% 叠在 #0B0B0D 上差 0.1:1）。

@@ -440,7 +440,7 @@ void hwCalibrateImuZero() {
       sumAx += ax / 16384.0f;
       sumAy += ay / 16384.0f;
       sumAz += az / 16384.0f;
-      sumGz += gz / 32.8f;
+      sumGz += (gz / 32.8f) * IMU_GZ_SIGN;
       valid++;
     }
     delay(5);
@@ -498,7 +498,7 @@ void hwReadImu(float dtSec, float& yawRateDps, float& yawEstDeg, float& tiltDeg,
   imuLinkOk = true;
 
   // 零偏自适应 + 静止归零：实现与理由见 include/imu_zupt.h（主机单测 [18]）
-  yawRateDps = car::imuZuptApply(gZuptState, gz / 32.8f);
+  yawRateDps = car::imuZuptApply(gZuptState, (gz / 32.8f) * IMU_GZ_SIGN);
   gyroZBiasDps = gZuptState.biasDps;
   yawRateFilt  = gZuptState.rateFiltDps;
   yawEstAccum += yawRateDps * dtSec;

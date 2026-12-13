@@ -338,8 +338,19 @@ int main() {
     CHECK(e.getSafetyState() == STATE_SOFT_BRAKE);
     CHECK(e.getQ1Cmd());
 
-    // 1500 ms -> hard latch, Q1 OFF, motors coast
-    auto cmdCut = e.stepControl(2510, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
+    // [D-005(B)] 1500 ms 只是第一个窗口用尽：继续软刹，不锁存
+    e.stepControl(2510, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
+    CHECK(e.getSafetyState() == STATE_SOFT_BRAKE);
+    CHECK(e.getQ1Cmd());
+    CHECK((e.getFaultMask() & FAULT_UDP_TIMEOUT) == 0);
+
+    // 2999 ms 仍在第二个窗口内，不锁存
+    e.stepControl(4009, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
+    CHECK(e.getSafetyState() == STATE_SOFT_BRAKE);
+    CHECK(e.getQ1Cmd());
+
+    // 3000 ms = 连续两个 1.5s 窗口无包 -> 锁存, Q1 OFF, motors coast
+    auto cmdCut = e.stepControl(4010, 0.01f, fastRpm, 0, 0, 0, 11.8f, false);
     CHECK(e.getSafetyState() == STATE_FAULT_LATCHED);
     CHECK(!e.getQ1Cmd());
     CHECK((e.getFaultMask() & FAULT_UDP_TIMEOUT) != 0);
@@ -347,14 +358,14 @@ int main() {
 
     // Reconnect after the cut must NOT auto-resume, even with a lease + throttle.
     e.onValidUdpPacket(makePkt(3, FLAG_CTRL_LEASE, PROFILE_MECANUM, MODE_MECANUM_STD,
-                               600, 0, 0, 0), 2520);
+                               600, 0, 0, 0), 4020);
     CHECK(e.getSafetyState() == STATE_FAULT_LATCHED);
     CHECK(!e.getQ1Cmd());
     CHECK((e.getFaultMask() & FAULT_UDP_TIMEOUT) != 0);
 
     // Explicit unlock recovers.
     e.onValidUdpPacket(makePkt(4, FLAG_UNLOCK_REQ | FLAG_CTRL_LEASE, PROFILE_MECANUM,
-                               MODE_MECANUM_STD, 0, 0, 0, 0), 2540);
+                               MODE_MECANUM_STD, 0, 0, 0, 0), 4040);
     CHECK(e.getSafetyState() == STATE_ARMED);
     CHECK((e.getFaultMask() & FAULT_UDP_TIMEOUT) == 0);
   }

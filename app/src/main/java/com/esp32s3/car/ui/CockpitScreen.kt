@@ -930,7 +930,7 @@ private fun TopHudBar(
                     .heightIn(min = MinCriticalTouchTarget)
                     .widthIn(min = 96.dp)
                     .clip(RoundedCornerShape(palette.cornerRadius))
-                    .background(palette.danger)
+                    .background(palette.dangerSolid)
                     .clickable(onClick = onEstop)
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center
@@ -1368,11 +1368,10 @@ private fun Car3DViewport(
                 else -> palette.accent
             }
 
-            // [B-026] 2026-12-13 用户实测：车模转向与实际车身方向相反。
-            // 之前按「固件 yawEstDeg 左转为正、Compose rotate 顺时针为正」推成取负，
-            // 但实车旋转方向证据说明 yawEstDeg 递增在屏幕上对应顺时针，
-            // 因此直接用 +smoothDeltaYawDeg（角度增量本身带符号）。
-            rotate(degrees = smoothDeltaYawDeg, pivot = Offset(cx, cy)) {
+            // [D-007] 固件已在采样处统一翻转 Z 轴（IMU_GZ_SIGN=-1），
+            // yawEstDeg 现在是「逆时针为正」，而 Compose rotate 顺时针为正，
+            // 所以恢复取负；[B-026] 的符号问题由这次固件翻转一并解决。
+            rotate(degrees = -smoothDeltaYawDeg, pivot = Offset(cx, cy)) {
                 val wheelCenters = listOf(
                     Offset(cx - bodyW * 0.68f, cy - bodyH * 0.34f), // FL (左上)
                     Offset(cx + bodyW * 0.68f, cy - bodyH * 0.34f), // FR (右上)
