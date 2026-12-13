@@ -296,6 +296,41 @@ def rule_r8_no_plaintext_credentials() -> None:
         ok("R8", "无明文凭据（只允许占位符）")
 
 
+def rule_r9_palette_nvs_gate() -> None:
+    """每灯效三色（lm_col）必须走独立落盘闸门。
+
+    rc7~rc41 的坑：lm_col 与其它 uiCfg 共用 dirty 标志，「预览」（persist=false）
+    只改 RAM 的草稿会被之后任意一次落盘顺带写进 NVS —— 用户没点保存，重启后
+    却是预览色（rev-merge-app P1-1）。修复把三色落盘权收到 light_pal_persist::Gate。
+    """
+    noc = REPO / "esp32s3_car_fw" / "src" / "net_ota.cpp"
+    hdr = REPO / "esp32s3_car_fw" / "include" / "light_pal_persist.h"
+    problems: list[str] = []
+    if not hdr.exists():
+        problems.append("缺少 include/light_pal_persist.h")
+    if not noc.exists():
+        problems.append("缺少 src/net_ota.cpp")
+    else:
+        lines = read(noc).splitlines()
+        gate = [i for i, l in enumerate(lines) if "light_pal_persist::takeDirty(s_palGate)" in l]
+        put = [i for i, l in enumerate(lines) if 'putBytes("lm_col"' in l]
+        mark = [i for i, l in enumerate(lines) if "light_pal_persist::markDirty(s_palGate)" in l]
+        if not gate:
+            problems.append("saveUiCfgToNvs 未用 takeDirty(s_palGate) 守 lm_col")
+        if not put:
+            problems.append("找不到 lm_col 写入点")
+        elif gate and min(put) < min(gate):
+            problems.append("lm_col 写入出现在闸门之前（会被无条件落盘）")
+        if not mark:
+            problems.append("set_light_pal(persist=true) 未 markDirty(s_palGate)")
+        elif gate and min(mark) < min(gate):
+            problems.append("markDirty 出现在闸门定义之前（疑似放错文件/放错位置）")
+    if problems:
+        bad("R9", "灯效三色落盘闸门失效：" + "；".join(problems))
+    else:
+        ok("R9", "lm_col 由独立闸门守卫（预览不落盘）")
+
+
 RULES = [
     rule_r1_no_long_byte_literals,
     rule_r2_no_handmade_smf,
@@ -305,6 +340,7 @@ RULES = [
     rule_r6_no_128_truncation,
     rule_r7_no_io_in_critical_section,
     rule_r8_no_plaintext_credentials,
+    rule_r9_palette_nvs_gate,
 ]
 
 

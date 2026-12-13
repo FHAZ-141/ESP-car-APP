@@ -20,6 +20,7 @@
 #include "car_config.h"
 #include "lighting_engine.h"
 #include "lighting_matrix.h"
+#include "light_pal_persist.h"
 #include "light_persist.h"
 #include "imu_zupt.h"
 
@@ -2181,6 +2182,50 @@ int main() {
     CHECK(lightingGetModePalette(4).primary == pal.primary);
     lightingResetModePalette(4);
     resetLighting();
+  }
+  endSection();
+
+  // -------------------------------------------------------------------------
+  //  section 27: 灯效三色落盘闸门（rev-merge-app P1-1）
+  //
+  //  回归场景：rc7~rc41 里 lm_col 与其它 uiCfg 共用一个 dirty 标志，
+  //  「预览」（persist=false）只改 RAM 的草稿，会被之后任意一次
+  //  set_light / set_mode_light / set_matrix 触发的落盘顺带写进 NVS，
+  //  用户没点保存，重启后却是预览色。
+  //  修复后三色落盘权收到 light_pal_persist::Gate：只有「保存 / 恢复默认」
+  //  （persist=true）置位，其余落盘时机 takeDirty 返回 false。
+  // -------------------------------------------------------------------------
+  section("palette NVS gate (P1-1: preview must not reach lm_col)");
+  {
+    light_pal_persist::Gate g;
+
+    // 冷启动：从未保存过三色 -> 任何落盘都不写 lm_col
+    CHECK(!light_pal_persist::takeDirty(g));
+    CHECK(!light_pal_persist::takeDirty(g));
+
+    // 预览（persist=false 等价于：不调用 markDirty）-> 其它命令触发的落盘不写
+    for (int i = 0; i < 3; ++i) {
+      CHECK(!light_pal_persist::takeDirty(g));
+    }
+
+    // 点「保存」-> 置位，下一次落盘写一次
+    light_pal_persist::markDirty(g);
+    CHECK(light_pal_persist::takeDirty(g));
+    // 消费后不再重复写（避免反复重试把 NVS 写坏）
+    CHECK(!light_pal_persist::takeDirty(g));
+    CHECK(!light_pal_persist::takeDirty(g));
+
+    // 保存后又做了若干次预览 -> 不会把预览色带进下一次落盘
+    light_pal_persist::markDirty(g);
+    CHECK(light_pal_persist::takeDirty(g));
+    for (int i = 0; i < 5; ++i) {
+      CHECK(!light_pal_persist::takeDirty(g));
+    }
+
+    // 「恢复默认」走同一条 persist=true 路径 -> 也要能写
+    light_pal_persist::markDirty(g);
+    CHECK(light_pal_persist::takeDirty(g));
+    CHECK(!light_pal_persist::takeDirty(g));
   }
   endSection();
 

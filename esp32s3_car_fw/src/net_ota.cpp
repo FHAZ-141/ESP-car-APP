@@ -1,6 +1,7 @@
 #include "net_ota.h"
 #include "car_config.h"
 #include "hw_drivers.h"
+#include "light_pal_persist.h"
 #include "light_persist.h"
 #include "lighting_engine.h"
 #include "song_store.h"
@@ -107,6 +108,8 @@ constexpr uint32_t UI_CFG_SAVE_DEBOUNCE_MS = 800;
 uint8_t  savedTorqueBiasFrontPct = 50;
 bool     uiCfgDirty = false;
 uint32_t uiCfgDirtyAtMs = 0;
+// 灯效三色独立落盘闸门：只有 set_light_pal(persist=true) 会置位（见 light_pal_persist.h）
+static light_pal_persist::Gate s_palGate;
 
 /**
  * v2.3.0 批次 9：set_light 的 persist 开关。
@@ -266,8 +269,10 @@ void saveUiCfgToNvs() {
   }
   nvs.putUChar("tq_front", savedTorqueBiasFrontPct);
   nvs.putString("md_light", modeLightBindToCsv());
-  // v2.3.2-rc7：落盘每灯效三色
-  {
+  // v2.3.2-rc7：落盘每灯效三色。
+  // v2.3.2-rc42：只在本会话真的点过「保存 / 恢复默认」时写 —— 否则预览草稿
+  // 会被 set_light/set_mode_light/set_matrix 触发的落盘顺带写进 NVS。
+  if (light_pal_persist::takeDirty(s_palGate)) {
     ModePalBlob pal{};
     for (uint8_t m = 0; m < LIGHT_MODE_COUNT; m++) {
       const LightModePalette p = lightingGetModePalette(m);
@@ -618,7 +623,10 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
       ws.sendTXT(num, "{\"type\":\"error\",\"cmd\":\"set_light_pal\",\"msg\":\"need mode or reset\"}");
       return;
     }
-    if (persist) markUiCfgDirty();
+    if (persist) {
+      markUiCfgDirty();
+      light_pal_persist::markDirty(s_palGate);  // 只有「保存 / 恢复默认」才把三色写盘
+    }
     ws.sendTXT(num, "{\"type\":\"ack\",\"cmd\":\"set_light_pal\"}");
   } else if (strcmp(cmd, "set_mode_light") == 0) {
     // v2.3.1：App 下发「驾驶模式 → 预设灯效」绑定（binds[driveMode]，-1 = 不绑定）。
