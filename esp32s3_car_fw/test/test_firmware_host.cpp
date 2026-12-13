@@ -1741,6 +1741,449 @@ int main() {
   }
   endSection();
 
+  // =========================================================================
+  // T-002: 全灯光随车辆状态统一映射（单一状态字 + 单一优先级分派）
+  // =========================================================================
+  auto resetLighting = []() {
+    lightingResetClock();
+    lightingSetUnlockProgress(-1);
+    lightingSetAppLinked(true);
+    lightingSetStateOverlay(LightStateOverlay{});
+  };
+  auto framesEqual = [](const LightRgb a[LED_TOTAL_COUNT], const LightRgb b[LED_TOTAL_COUNT]) {
+    for (int i = 0; i < LED_TOTAL_COUNT; i++) {
+      if (a[i].r != b[i].r || a[i].g != b[i].g || a[i].b != b[i].b) return false;
+    }
+    return true;
+  };
+  // 琥珀（L3）与刹车红（L4）必须可区分：刹车红 g==0，琥珀 g>=12。
+  auto isAmber    = [](const LightRgb& c) { return c.r >= 40 && c.g >= 12 && c.b <= 30; };
+  auto isBrakeRed = [](const LightRgb& c) { return c.r >= 200 && c.g == 0 && c.b == 0; };
+
+  // ---------------------------------------------------------------------------
+  section("T-002: default overlay is bit-identical to tel-derived state");
+  {
+    const SafetyState states[4] = {STATE_ARMED, STATE_SOFT_BRAKE, STATE_LOCKED, STATE_FAULT_LATCHED};
+    const uint8_t modes[3]  = {0, 7, 11};
+    for (SafetyState st : states) {
+      for (uint8_t mode : modes) {
+        LightRgb a[LED_TOTAL_COUNT], b[LED_TOTAL_COUNT];
+        CarTelemetry tel{};
+        tel.safetyState = st;
+        tel.vbatV = 12.0f;
+        resetLighting();
+        const uint8_t ea = lightingComputeFrame(a, tel, 0.02f, mode, 200, 0);
+        resetLighting();
+        LightStateOverlay mirror;
+        mirror.fault     = (st == STATE_FAULT_LATCHED);
+        mirror.locked    = (st == STATE_LOCKED);
+        mirror.softBrake = (st == STATE_SOFT_BRAKE);
+        lightingSetStateOverlay(mirror);
+        const uint8_t eb = lightingComputeFrame(b, tel, 0.02f, mode, 200, 0);
+        CHECK(ea == eb);
+        CHECK(framesEqual(a, b));
+        if (st == STATE_FAULT_LATCHED) {
+          bool allRed = true;
+          for (int i = 0; i < LED_TOTAL_COUNT; i++) {
+            if (a[i].r < 200 || a[i].g != 0 || a[i].b != 0) allRed = false;
+          }
+          CHECK(allRed);
+        }
+        if (st == STATE_LOCKED) CHECK(ea <= 45);
+      }
+    }
+  }
+  endSection();
+
+  // ---------------------------------------------------------------------------
+  section("T-002: overlay drives L7/L5b/L6 with ARMED telemetry");
+  {
+    LightRgb leds[LED_TOTAL_COUNT];
+
+    // (a) ARMED + overlay.fault：整盘红闪、亮度不套 LOCKED 硬顶
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.fault = true;
+      lightingSetStateOverlay(st);
+      const uint8_t eff = lightingComputeFrame(leds, tel, 0.02f, 0, 200, 0);
+      bool allRed = true;
+      for (int i = 0; i < LED_TOTAL_COUNT; i++) {
+        if (leds[i].r < 200 || leds[i].g != 0 || leds[i].b != 0) allRed = false;
+      }
+      CHECK(allRed);
+      // FAULT 不套 LOCKED 硬顶：返回值与 tel 真故障完全一致（>45）
+      resetLighting();
+      CarTelemetry realFault{}; realFault.safetyState = STATE_FAULT_LATCHED;
+      const uint8_t effReal = lightingComputeFrame(leds, realFault, 0.02f, 0, 200, 0);
+      CHECK(eff == effReal);
+      CHECK(eff > 45);
+    }
+
+    // (b) ARMED + overlay.locked：冷蓝暗呼吸、硬顶 45
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.locked = true;
+      lightingSetStateOverlay(st);
+      const uint8_t eff = lightingComputeFrame(leds, tel, 0.02f, 0, 255, 0);
+      CHECK(eff <= 45);
+      CHECK(leds[0].b >= leds[0].r);
+    }
+
+    // (c) overlay.lowBattery：四角红色警告（与不置位时逐像素不同）
+    LightRgb plain[LED_TOTAL_COUNT];
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      (void)lightingComputeFrame(plain, tel, 0.02f, 6, 200, 0);
+    }
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.lowBattery = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 6, 200, 0);
+      CHECK(!framesEqual(plain, leds));
+      CHECK(leds[0].r >= 200 && leds[0].g < 40 && leds[0].b == 0);
+    }
+
+    // (d) overlay.appLinked 只改这一帧的锁车配色，不碰全局 gAppLinked
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      LightStateOverlay st; st.appLinked = false;
+      lightingSetStateOverlay(st);
+      const uint8_t eff = lightingComputeFrame(leds, tel, 2.0f, 0, 255, 0);
+      long sumR = 0, sumB = 0;
+      for (int i = 0; i < LED_TOTAL_COUNT; i++) { sumR += leds[i].r; sumB += leds[i].b; }
+      CHECK(eff <= 45);
+      CHECK(sumR > sumB);
+      CHECK(lightingGetAppLinked());  // 全局 setter 未被覆盖层改动
+    }
+  }
+  endSection();
+
+  // ---------------------------------------------------------------------------
+  section("T-002: overlay brake/reverse/drift keep ARMED safety gates");
+  {
+    LightRgb leds[LED_TOTAL_COUNT];
+
+    // (a) overlay.realBrake 在 ARMED 下驱动整片大红
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.realBrake = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 180, 0);
+      int red = 0;
+      for (uint8_t r = 0; r < 4; r++)
+        for (uint8_t c = 4; c <= 13; c++) if (isBrakeRed(leds[rearMatrixIndex(c, r)])) red++;
+      CHECK(red == 40);  // 4 行 × 10 个中间列，全部为刹车红
+    }
+
+    // (b) LOCKED 下同样的覆盖层不得点亮刹车灯（旧包攻击面）
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      LightStateOverlay st; st.realBrake = true; st.handbrake = true; st.reverse = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 255, 0);
+      bool anyRed = false;
+      for (int i = 48; i < LED_TOTAL_COUNT; i++) {
+        if (leds[i].r > 120 && leds[i].g == 0 && leds[i].b == 0) anyRed = true;
+      }
+      CHECK(!anyRed);
+    }
+
+    // (c) overlay.handbrake 在 ARMED 下画中下琥珀脉动
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.handbrake = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 180, 0);
+      int amber = 0;
+      for (uint8_t r = 2; r < 4; r++)
+        for (uint8_t c = 6; c <= 11; c++) if (isAmber(leds[rearMatrixIndex(c, r)])) amber++;
+      CHECK(amber > 0);
+    }
+
+    // (d) overlay.reverse 必须走原 100ms 去抖；两帧后倒车灯出现
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.reverse = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.05f, 0, 180, 0);
+      const LightRgb mid = leds[rearMatrixIndex(5, 1)];
+      CHECK(!(mid.r == 210 && mid.g == 240 && mid.b == 255));
+      (void)lightingComputeFrame(leds, tel, 0.05f, 0, 180, 0);
+      const LightRgb lit = leds[rearMatrixIndex(5, 1)];
+      CHECK(lit.r == 210 && lit.g == 240 && lit.b == 255);
+    }
+
+    // (e) overlay.driftSlip 在 ARMED 下画箭阵；FAULT 下仍是红闪独占
+    LightRgb plain[LED_TOTAL_COUNT];
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      (void)lightingComputeFrame(plain, tel, 0.02f, 6, 180, 0);
+    }
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.driftSlip = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 6, 180, 0);
+      CHECK(!framesEqual(plain, leds));
+      int chevrons = 0;
+      for (uint8_t r = 0; r < 4; r++)
+        for (uint8_t c = 3; c <= 8; c++) if (leds[rearMatrixIndex(c, r)].g > 0) chevrons++;
+      CHECK(chevrons > 0);
+    }
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_FAULT_LATCHED;
+      LightStateOverlay st; st.driftSlip = true; st.reverse = true; st.realBrake = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 6, 180, 0);
+      bool allRed = true;
+      for (int i = 0; i < LED_TOTAL_COUNT; i++) {
+        if (leds[i].g != 0 || leds[i].b != 0) allRed = false;
+      }
+      CHECK(allRed);  // L7 独占，任何覆盖层的运动位都不得漏出
+    }
+  }
+  endSection();
+
+  // ---------------------------------------------------------------------------
+  section("T-002: L3 outer-4 survival under brake + hazard");
+  {
+    LightRgb leds[LED_TOTAL_COUNT];
+    auto checkOuterHazard = [&](const char* tag) {
+      (void)tag;
+      for (uint8_t r = 0; r < 4; r++) {
+        for (uint8_t c = 0; c < 4; c++) CHECK(isAmber(leds[rearMatrixIndex(c, r)]));
+        for (uint8_t c = 14; c < 18; c++) CHECK(isAmber(leds[rearMatrixIndex(c, r)]));
+      }
+      for (uint8_t c = 0; c < 4; c++) CHECK(isAmber(leds[c]));
+      for (uint8_t c = 12; c < 16; c++) CHECK(isAmber(leds[c]));
+      // 中间区域仍是刹车红：证明 L4 真的画过，而 L3 只让开外侧 4 列。
+      int midRed = 0;
+      for (uint8_t r = 0; r < 4; r++)
+        for (uint8_t c = 4; c <= 13; c++) if (isBrakeRed(leds[rearMatrixIndex(c, r)])) midRed++;
+      CHECK(midRed == 40);
+    };
+
+    // (a) 真刹车 + 双闪：两侧 outer-4 必须仍是琥珀，中间是刹车红
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      tel.brakeRaw = 500;
+      LightStateOverlay st; st.hazard = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 180, 3);
+      checkOuterHazard("realBrake+hazard");
+    }
+
+    // (b) 网络软刹 + 双闪：同一条 L3/L4 防线
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_SOFT_BRAKE;
+      LightStateOverlay st; st.hazard = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 180, 3);
+      checkOuterHazard("softBrake+hazard");
+    }
+
+    // (c) 手刹 + 左转：左侧让位必须存在，右侧不亮琥珀
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.handbrake = true; st.turnSignal = 1;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 0, 180, 0);
+      int left = 0, right = 0;
+      for (uint8_t r = 0; r < 4; r++) {
+        for (uint8_t c = 0; c < 4; c++) if (isAmber(leds[rearMatrixIndex(c, r)])) left++;
+        for (uint8_t c = 14; c < 18; c++) if (isAmber(leds[rearMatrixIndex(c, r)])) right++;
+      }
+      CHECK(left == 16);
+      CHECK(right == 0);
+    }
+
+    // (d) 基灯（警灯模式 3）+ 双闪：L3 在 L0 之后，不能被基灯盖掉
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      LightStateOverlay st; st.hazard = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(leds, tel, 0.02f, 3, 200, 3);
+      int outer = 0;
+      for (uint8_t r = 0; r < 4; r++) {
+        for (uint8_t c = 0; c < 4; c++) if (isAmber(leds[rearMatrixIndex(c, r)])) outer++;
+        for (uint8_t c = 14; c < 18; c++) if (isAmber(leds[rearMatrixIndex(c, r)])) outer++;
+      }
+      CHECK(outer == 32);
+    }
+  }
+  endSection();
+
+  // ---------------------------------------------------------------------------
+  section("T-002: overlay unlock progress keeps 96 cap and FAULT red");
+  {
+    LightRgb legacy[LED_TOTAL_COUNT], viaOverlay[LED_TOTAL_COUNT];
+
+    // (a) 50%：覆盖层与旧 setter 逐像素一致，仍是 96 硬顶
+    resetLighting();
+    lightingSetUnlockProgress(50);
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      const uint8_t eff = lightingComputeFrame(legacy, tel, 0.02f, 0, 255, 0);
+      CHECK(eff == 96);
+    }
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      LightStateOverlay st; st.unlockProgress = 50;
+      lightingSetStateOverlay(st);
+      const uint8_t eff = lightingComputeFrame(viaOverlay, tel, 0.02f, 0, 255, 0);
+      CHECK(eff == 96);
+      CHECK(framesEqual(legacy, viaOverlay));
+    }
+
+    // (b) 100%：整圈冷白，但亮度仍被 96 钳住（不能回落到 LOCKED 的 45）
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      LightStateOverlay st; st.unlockProgress = 100;
+      lightingSetStateOverlay(st);
+      const uint8_t eff = lightingComputeFrame(viaOverlay, tel, 0.02f, 0, 255, 0);
+      bool allWhite = true;
+      for (int i = 0; i < LED_TOTAL_COUNT; i++) {
+        if (viaOverlay[i].r != 150 || viaOverlay[i].g != 150 || viaOverlay[i].b != 150) allWhite = false;
+      }
+      CHECK(allWhite);
+      CHECK(eff == 96);
+    }
+
+    // (c) FAULT 下只画地灯 + 尾底行，前灯红闪必须保留
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_FAULT_LATCHED;
+      LightStateOverlay st; st.unlockProgress = 50;
+      lightingSetStateOverlay(st);
+      const uint8_t eff = lightingComputeFrame(viaOverlay, tel, 0.02f, 0, 255, 0);
+      CHECK(eff == 96);
+      CHECK(viaOverlay[0].r >= 200 && viaOverlay[0].g == 0 && viaOverlay[0].b == 0);
+      const LightRgb under = viaOverlay[16 + 15];
+      CHECK(under.r > under.g && under.g > under.b);
+    }
+
+    // (d) 超时后必须收层且不因旧值重入闪一帧；新值到达才重新武装
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_LOCKED;
+      LightStateOverlay st; st.unlockProgress = 50;
+      lightingSetStateOverlay(st);
+      uint8_t eff = 255;
+      for (int i = 0; i < 120; i++) eff = lightingComputeFrame(viaOverlay, tel, 0.02f, 0, 255, 0);
+      CHECK(eff <= 45);
+      const LightRgb under = viaOverlay[16 + 15];
+      CHECK(!(under.r > under.g && under.g > under.b));
+      eff = lightingComputeFrame(viaOverlay, tel, 0.02f, 0, 255, 0);
+      CHECK(eff <= 45);  // 同值重发不得闪回 96
+      // 主循环下一帧从 lightingGetUnlockProgress() 回填 -1，清掉闩锁
+      st.unlockProgress = -1;
+      lightingSetStateOverlay(st);
+      st.unlockProgress = 50;
+      lightingSetStateOverlay(st);
+      eff = lightingComputeFrame(viaOverlay, tel, 0.02f, 0, 255, 0);
+      CHECK(eff == 96);
+    }
+  }
+  endSection();
+
+  // ---------------------------------------------------------------------------
+  section("T-002: overlay never writes NVS / mode / global setter state");
+  {
+    CarTelemetry tel{};
+    tel.safetyState = STATE_ARMED;
+    LightRgb before[LED_TOTAL_COUNT], after[LED_TOTAL_COUNT];
+
+    // 基灯模式帧不受「先置覆盖层再清空」影响（模式没有被动过）
+    resetLighting();
+    const uint8_t e0 = lightingComputeFrame(before, tel, 0.02f, 3, 200, 0);
+    {
+      LightStateOverlay st; st.fault = true; st.locked = true; st.realBrake = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(after, tel, 0.02f, 0, 100, 2);
+    }
+    resetLighting();
+    const uint8_t e1 = lightingComputeFrame(after, tel, 0.02f, 3, 200, 0);
+    CHECK(e0 == e1);
+    CHECK(framesEqual(before, after));
+
+    // 覆盖层不调用全局 setter：进度/在线态仍保持原值
+    resetLighting();
+    {
+      LightStateOverlay st; st.unlockProgress = 60; st.appLinked = false;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(after, tel, 0.02f, 0, 200, 0);
+      CHECK(lightingGetUnlockProgress() == -1);
+      CHECK(lightingGetAppLinked());
+    }
+
+    // forward 是 App 独有态，固件无对应灯层：置位不得凭空改灯
+    resetLighting();
+    (void)lightingComputeFrame(before, tel, 0.02f, 6, 200, 0);
+    resetLighting();
+    {
+      LightStateOverlay st; st.forward = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(after, tel, 0.02f, 6, 200, 0);
+    }
+    CHECK(framesEqual(before, after));
+
+    // 自定义配色表不受覆盖层影响
+    lightingSetModePalette(4, 0x112233u, 0x445566u, 0x778899u);
+    const LightModePalette pal = lightingGetModePalette(4);
+    resetLighting();
+    {
+      LightStateOverlay st; st.fault = true;
+      lightingSetStateOverlay(st);
+      (void)lightingComputeFrame(after, tel, 0.02f, 0, 200, 0);
+    }
+    CHECK(lightingModePaletteCustomized(4));
+    CHECK(lightingGetModePalette(4).bg == pal.bg);
+    CHECK(lightingGetModePalette(4).primary == pal.primary);
+    lightingResetModePalette(4);
+    resetLighting();
+  }
+  endSection();
+
   // -------------------------------------------------------------------------
   std::cout << "\n============================================================\n";
   std::cout << "checks executed : " << g_checks << "\n";

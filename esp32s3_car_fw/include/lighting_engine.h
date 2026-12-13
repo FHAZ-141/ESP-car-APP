@@ -30,6 +30,31 @@ struct LightMatrixOverlay {
   const char* rows[MATRIX_ROWS] = {nullptr, nullptr, nullptr, nullptr};
 };
 
+// ---- T-002: 全灯光随车辆状态统一映射（单一状态字）----
+// 语义：这是「额外输入」，不是对 CarTelemetry 的替换。缺省构造（从未调用 setter）
+// 等于全 false / unlockProgress=-1 / turnSignal=0 / appLinked=true，渲染完全回落旧行为：
+// 各层仍从 tel / vbat / lightingComputeFrame 入参自行推导。显式置位只在对应层上追加
+// 触发；安全门（LOCKED/FAULT 抑制、三类亮度硬顶）永不因覆盖层而放宽。
+// 覆盖层不写 NVS、不改 uiCfg.lightMode、不改 36B 协议或 tel JSON。
+struct LightStateOverlay {
+  bool     fault       = false;  // STATE_FAULT_LATCHED（L7 提前返回）
+  bool     locked      = false;  // STATE_LOCKED（L5b 提前返回）
+  bool     lowBattery  = false;  // 低电滞回（L6）
+  bool     hazard      = false;  // 双闪（turnSignal==3）
+  uint8_t  turnSignal  = 0;      // 0..3；0 = 沿用 lightingComputeFrame 的 turnSignal 入参
+  bool     softBrake   = false;  // STATE_SOFT_BRAKE（L4）
+  bool     realBrake   = false;  // UDP brakeRaw>50（L4b）
+  bool     handbrake   = false;  // FLAG_HANDBRAKE（L4b）
+  bool     reverse     = false;  // 倒车 RPM 条件（L2，去抖仍在引擎内）
+  bool     driftSlip   = false;  // 漂移箭阵（L1，仍受 PROFILE_DRIFT/MODE_DRIFT_FORZA 门控）
+  bool     forward     = false;  // App 独有 FORWARD 态：固件无对应灯层，保留字段但不渲染
+  int      unlockProgress = -1;  // -1 = 未显式提供，沿用 lightingSetUnlockProgress 的值
+  bool     appLinked   = true;   // true = 未显式离线，沿用 lightingSetAppLinked 的值
+};
+
+// 每帧或状态变化时写入（主循环在调用 lightingRenderFrame 的同一任务里填）。
+void lightingSetStateOverlay(const LightStateOverlay& s);
+
 // Pure host-testable 120-LED compositor (usable both on ESP32-S3 and Linux g++ dual-env tests).
 // Returns the effective mapped brightness byte (0..255) applied to FastLED.
 uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],

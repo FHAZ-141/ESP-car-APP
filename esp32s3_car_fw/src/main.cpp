@@ -116,6 +116,9 @@ void taskControlCore1(void* pv) {
 void taskLightingCore1(void* pv) {
   lightingInit();
   TickType_t lastWake = xTaskGetTickCount();
+  // T-002：低电提示沿用与 lighting_engine.cpp 相同的 10.2V/10.6V 滞回，
+  // 且忽略台架 USB 的 0V 读数；只作为覆盖层输入，不写 NVS。
+  bool lowBatLatched = false;
   for (;;) {
     vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(20)); // 50 Hz: smooth & leaves ample RMT/CPU headroom
     CarTelemetry snap;
@@ -132,7 +135,40 @@ void taskLightingCore1(void* pv) {
     portENTER_CRITICAL(&gTelMux);
     gTel.matrixEnabled = ui.matrix.enabled;
     portEXIT_CRITICAL(&gTelMux);
-    lightingSetAppLinked(netHasWsClient()); // v2.3.2-rc5：锁车呼吸按 App 在线态换色
+    const bool appLinked = netHasWsClient();
+    lightingSetAppLinked(appLinked); // v2.3.2-rc5：锁车呼吸按 App 在线态换色
+
+    // ---- T-002 每帧状态字：值全部取自本任务已有的快照/配置，缺值给安全默认 ----
+    if (snap.vbatV > 1.0f) {
+      if (!lowBatLatched && snap.vbatV < 10.2f) lowBatLatched = true;
+      else if (lowBatLatched && snap.vbatV >= 10.6f) lowBatLatched = false;
+    } else {
+      lowBatLatched = false;
+    }
+    const float meanRpm = 0.25f * (snap.wheelRpm[0] + snap.wheelRpm[1] +
+                                   snap.wheelRpm[2] + snap.wheelRpm[3]);
+    const bool driftGate =
+        (snap.safetyState == STATE_ARMED) &&
+        (snap.activeProfile == PROFILE_DRIFT) &&
+        (snap.activeMode == MODE_DRIFT_FORZA) &&
+        ((snap.yawRateDps > 25.0f || snap.yawRateDps < -25.0f) ||
+         (snap.slipEstDeg > 8.0f  || snap.slipEstDeg < -8.0f));
+    LightStateOverlay st;  // 其余未列出字段保持安全默认（false / -1 / 0 / true）
+    st.fault      = (snap.safetyState == STATE_FAULT_LATCHED);
+    st.locked     = (snap.safetyState == STATE_LOCKED);
+    st.softBrake  = (snap.safetyState == STATE_SOFT_BRAKE);
+    st.lowBattery = lowBatLatched;
+    st.turnSignal = ui.turnSignal;
+    st.hazard     = (ui.turnSignal == 3);
+    // snap.brakeRaw / snap.handbrakeOn 是 Core0 lastPkt_ 的同帧只读镜像（见 taskControlCore1）
+    st.realBrake  = (snap.brakeRaw > 50u);
+    st.handbrake  = snap.handbrakeOn;
+    st.reverse    = (meanRpm < -20.0f);
+    st.driftSlip  = driftGate;
+    st.unlockProgress = lightingGetUnlockProgress();
+    st.appLinked  = appLinked;
+    lightingSetStateOverlay(st);
+
     lightingRenderFrame(snap, ui.lightMode, ui.lightBrightness, ui.turnSignal,
                         ui.lightColor, ui.lightPattern, ui.lightSpeed, &mat);
   }
