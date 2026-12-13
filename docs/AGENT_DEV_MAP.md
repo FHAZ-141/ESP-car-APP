@@ -2,7 +2,7 @@
 
 > 本文件专为后续 AI Agent 二次优化设计：标明每个功能的唯一归属文件、可复用底层资产、修改边界与验证命令，避免跨文件误伤。
 
-## 1. 固件模块地图（`esp32s3_car_fw/` 与 `E:\esp32s3_car_fw_v1.6` 保持同步）
+## 1. 固件模块地图（唯一工作树即本仓 `esp32s3_car_fw/`）
 
 | 职责 | 文件 | 修改频率 | 说明 |
 |---|---|---|---|
@@ -32,6 +32,6 @@
 | **入口与生命周期绑定** | `MainActivity.kt` | 120Hz 刷新率锁定、50Hz UDP 协程、手柄断连清轴并撤销租约、`onPause` 顶栏告警 / `onStop` 置 `FLAG_CTRL_LEASE=0`（安全敏感项，需实车验证 A/B）、OTA 文件选择 |
 
 ## 3. 快速验证命令
-- **本地 PlatformIO 编译固件**：`& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e esp32s3_car`（在 `E:\esp32s3_car_fw_v1.6` 执行）
+- **本地 PlatformIO 编译固件**：在仓库 `esp32s3_car_fw/` 目录内执行 `& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e esp32s3_car_rollback`（本地验证用 rollback 环境，与发版一致；`esp32s3_car` 只是普通 env）
 - **ibx 原生 C++17 + 双环境真实 Socket 联调**：`/data/home/workspace/dual_env_test_v22/run_all.sh`
 - **APK 正式构建**：推送至 `FHAZ-141/ESP-car-APP` 触发 GitHub Actions (`build-debug-apk.yml` / `release.yml`)

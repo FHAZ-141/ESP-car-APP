@@ -1,3 +1,5 @@
+> 本文已损坏，权威信息见 开发规范.md。
+
 # ESP32-S3 4WD RC Car — 原生 Kotlin/Compose 安卓控车终端 (v1.5.0)
 
 面向 **realme GT6 (横屏)** 与 **OnePlus Pad 2 Pro (7:5)** 优化的专用控车 App，严格对齐 `v2.3_esp32s3_software_architecture_spec.md`、v3.4 实车接线基准与 v1.5 车端固件（含 App 手动风扇调速与左轮镜像极性校准）。

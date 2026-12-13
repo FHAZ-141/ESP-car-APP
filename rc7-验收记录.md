@@ -10,7 +10,7 @@
 | 手机 | realme RMX3800，serial `23926a34` |
 | adb | `E:\Oppo Connect\daemon\bin\adb.exe`（v1.0.41 / 36.0.1）——**本机没有 Android SDK platform-tools**，只有 Oppo Connect 自带这份 |
 | 车端串口 | `COM11` = `USB-Enhanced-SERIAL CH343`（CH343 桥）；拔掉 USB 时端口消失 |
-| 车热点 | SSID `ESP32-RC-Car-DEV`，密码 `REDACTED-000!`（`car_config.h:DEFAULT_AP_PASS`），配对 PIN `202608` |
+| 车热点 | SSID `ESP32-RC-Car-DEV`，密码 `<REDACTED-ROTATE-ME>`（`car_config.h:DEFAULT_AP_PASS`），配对 PIN `202608` |
 | 手机侧车地址 | 手机连上热点后拿到 `192.168.4.2`，车是 `192.168.4.1` |
 | 企微/网络 | git push 与 GitHub API 需 `-c http.proxy=http://127.0.0.1:7890` |
 
@@ -25,7 +25,7 @@
 ## 2. 连接（2026-12-11 21:22）
 
 - 手机当时**没连任何 WiFi**（`cmd wifi status` → `Wifi is not connected`），所以之前 App 连不上不是固件问题
-- 用 adb 直接连热点：`adb shell "cmd wifi connect-network ESP32-RC-Car-DEV wpa2 REDACTED-000!"` → 一次成功，`192.168.4.2/24`
+- 用 adb 直接连热点：`adb shell "cmd wifi connect-network ESP32-RC-Car-DEV wpa2 <REDACTED-ROTATE-ME>"` → 一次成功，`192.168.4.2/24`
 - `am start -n com.esp32s3.car/.MainActivity` 后 UI 显示：`已连·有租约`、`44%·11.1V`、`0.2A·2.3W`、YAW/TILT 实时值 → **链路与遥测正常**
 - 结论：手机没连热点是「连不上」的唯一原因；固件 AP 正常广播（手机扫到 `ESP32-RC-Car-DEV` RSSI -27）
 

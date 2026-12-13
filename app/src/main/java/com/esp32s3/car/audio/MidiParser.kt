@@ -32,7 +32,7 @@ object MidiParser {
         val maxPitch: Int
     )
 
-    /** 解析结果：tracks 只列有音符的轨，notesByTrack 与 tracks 一一对应。 */
+    /** 解析结果：notesByTrack 按原始轨号占位，长度=文件轨数；tracks 只列有音符轨。 */
     data class Song(
         val tracks: List<TrackInfo>,
         val notesByTrack: List<List<BuzzerNote>>
