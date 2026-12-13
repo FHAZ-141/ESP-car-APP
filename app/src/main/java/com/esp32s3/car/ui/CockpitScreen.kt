@@ -746,15 +746,18 @@ private fun TopHudBar(
         // 1) 左段：纯中文安全态显示（不可点击解锁）
         Box(
             modifier = Modifier
+                // [C1] 与另外两个胶囊同一 48dp 基线，行内不再参差
+                .heightIn(min = MinTouchTarget)
                 .clip(RoundedCornerShape(palette.cornerRadius))
                 .background(safetyBg)
-                .border(1.5.dp, safetyColor, RoundedCornerShape(palette.cornerRadius))
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .border(CockpitTokens.strokeEmphasis, safetyColor, RoundedCornerShape(palette.cornerRadius))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
         ) {
             Text(
                 text = safetyText,
                 color = safetyColor,
-                fontSize = 13.sp,
+                fontSize = CockpitTokens.typeHud,
                 fontWeight = FontWeight.ExtraBold
             )
         }
@@ -803,10 +806,11 @@ private fun TopHudBar(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             HudPill(
                 text = "外设抽屉",
-                // [B-013] 抽屉开着时按钮自己也要亮：描边与字色都提成强调色，
+                // [B-013][C3] 抽屉开着时按钮自己也要亮：底、描边、字色三层同时抬，
                 // 否则在整屏金色元素里看不出「当前正处于抽屉页」
-                borderColor = if (drawerOpen) palette.accent else palette.panelBorder,
+                borderColor = if (drawerOpen) palette.panelBorderStrong else palette.panelBorder,
                 textColor = if (drawerOpen) palette.accent else palette.textPrimary,
+                bgColor = if (drawerOpen) palette.accentSoft else palette.panelBg,
                 palette = palette,
                 onClick = onToggleDrawer
             )
@@ -1027,18 +1031,22 @@ private fun CockpitStatusBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
                     .clip(shape)
-                    .background(bannerColor.copy(alpha = 0.16f))
-                    .border(1.dp, bannerColor, shape)
+                    .background(palette.panelBgElevated)
+                    .border(CockpitTokens.hairline, bannerColor.copy(alpha = 0.55f), shape)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 // 10dp：两个相邻的 48dp 药丸之间留出可辨识的间隙（原来 8dp，配合 25dp 高度极易误触）
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // [C6] 圆点换成左侧 3dp 竖色条：告警条整块改成浅面板底，
+                // 色条承担颜色语义；7dp 圆点在高 DPI 上远看几乎消失。
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
                         .background(bannerColor)
                 )
                 Text(
@@ -1093,9 +1101,10 @@ private fun BatteryHudPill(
     val bars = if (!inaOk) 0 else ((percent + 24) / 25).coerceIn(0, 4)
     Row(
         modifier = Modifier
+            .heightIn(min = MinTouchTarget)
             .clip(shape)
             .background(palette.panelBg)
-            .border(1.5.dp, color, shape)
+            .border(CockpitTokens.strokeEmphasis, color, shape)
             .padding(horizontal = 9.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1113,7 +1122,7 @@ private fun BatteryHudPill(
                         modifier = Modifier
                             .width(4.dp)
                             .height(9.dp)
-                            .background(if (i <= bars) color else Color(0x33FFFFFF))
+                            .background(if (i <= bars) color else palette.disabled)
                     )
                 }
             }
@@ -1173,6 +1182,8 @@ private fun HudPill(
     borderColor: Color,
     textColor: Color,
     palette: CockpitPalette,
+    // [C2] 底色可注入：默认面板底，抽屉打开态传 accentSoft
+    bgColor: Color = palette.panelBg,
     onClick: (() -> Unit)? = null
 ) {
     val shape = RoundedCornerShape(palette.cornerRadius)
@@ -1182,13 +1193,13 @@ private fun HudPill(
         modifier = Modifier
             .heightIn(min = MinTouchTarget)
             .clip(shape)
-            .background(palette.panelBg)
-            .border(1.5.dp, borderColor, shape)
+            .background(bgColor)
+            .border(CockpitTokens.strokeEmphasis, borderColor, shape)
             .let { if (onClick != null) it.clickable(role = Role.Button, onClick = onClick) else it }
             .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = textColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = textColor, fontSize = CockpitTokens.typeBody, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1260,14 +1271,31 @@ private fun Car3DViewport(
 
     val shape = RoundedCornerShape(palette.cornerRadius)
     val tiltWarn = abs(telemetry.tiltDeg) >= 40f
+    val drivingNow = telemetry.connected && telemetry.safetyState == SafetyState.ARMED
     Box(
         modifier = modifier
             .clip(shape)
             .background(palette.panelBg)
-            .border(1.5.dp, if (tiltWarn) palette.danger else palette.panelBorder, shape)
+            // [C9] 非告警态用 panelBorderStrong：行驶 0.7 / 静止 0.4，
+            // 余光里也能看出「车在动」，又不抢车模主体。
+            .border(
+                CockpitTokens.strokeEmphasis,
+                if (tiltWarn) palette.danger
+                else palette.panelBorderStrong.copy(alpha = if (drivingNow) 0.7f else 0.4f),
+                shape
+            )
             .padding(10.dp)
     ) {
-        Row(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                // [C9] 标签不再直接浮在车模上，加一层半透明面板底衬
+                .clip(RoundedCornerShape(palette.cornerRadius))
+                .background(palette.panelBgElevated.copy(alpha = 0.55f))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(
                 "${activeMode.displayName} · G$gear · FAN ${telemetry.fanDutyPct}%",
                 color = palette.textPrimary,
@@ -1545,8 +1573,9 @@ private fun GamepadHintStrip(palette: CockpitPalette, mode: DriveModePreset) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(palette.cornerRadius))
-            .background(palette.panelBg)
-            .border(1.dp, palette.accent, RoundedCornerShape(palette.cornerRadius))
+            .background(palette.panelBgElevated)
+            // [C10] 原来是整圈强调色描边，在满屏金色里太抢；降成常规面板描边
+            .border(CockpitTokens.hairline, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
             .padding(horizontal = 10.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1571,8 +1600,8 @@ private fun BottomQuickBar(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(palette.cornerRadius))
-            .background(palette.panelBg)
-            .border(1.5.dp, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
+            .background(palette.panelBgElevated)
+            .border(CockpitTokens.hairline, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
             .padding(horizontal = 8.dp, vertical = 5.dp),
         // [P1-8 / P2-15] 原来 SpaceBetween 把三组均匀散布到 1432dp 全宽，
         // 挡位组被推到屏幕正中，手指要走很远才能换挡；fontScale 抬高后第三组还会被裁。
@@ -1629,8 +1658,10 @@ private fun QuickChip(text: String, active: Boolean, palette: CockpitPalette, on
     val shape = RoundedCornerShape(palette.cornerRadius)
     // T-003 第 2 批：与抽屉 DrawerChip 统一为「透底 + 描边 + 强调字」，
     // 不再用实心 accent 底（底部快捷条会退化成一片亮金）。
-    val bg = if (active) palette.accent.copy(alpha = 0.12f) else palette.chipIdleBg
-    val fg = if (active) palette.accent else palette.textMuted
+    // [C11] 选中态改实心强调色 + onAccent 深字：12% 透明底在浅色面板上几乎看不出
+    // 「当前是哪个模式」，实心块一眼可辨；未选中仍用 chipIdleBg 弱化。
+    val bg = if (active) palette.accent else palette.chipIdleBg
+    val fg = if (active) palette.onAccent else palette.textMuted
     Box(
         modifier = Modifier
             .heightIn(min = MinTouchTarget)
@@ -1663,9 +1694,11 @@ private fun MacroPresetOverlay(
     Column(
         modifier = modifier
             .width(260.dp)
+            // [C11] 浮层脱离背景：24dp 阴影 + 抬升底色 + 常规面板描边
+            .shadow(24.dp, RoundedCornerShape(palette.cornerRadius))
             .clip(RoundedCornerShape(palette.cornerRadius))
-            .background(palette.panelBg)
-            .border(1.5.dp, palette.accent, RoundedCornerShape(palette.cornerRadius))
+            .background(palette.panelBgElevated)
+            .border(CockpitTokens.hairline, palette.panelBorderStrong, RoundedCornerShape(palette.cornerRadius))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
