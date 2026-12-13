@@ -7,10 +7,10 @@
 // brake/handbrake lighting, MCPWM buzzer and the dome/comet/night-flame redraw.
 // The Android app gates session-theme sending on FW_VERSION_CODE >= 230.
 #ifndef FW_VERSION_STR
-#define FW_VERSION_STR "2.3.2-rc39"
+#define FW_VERSION_STR "2.3.2-rc40"
 #endif
 #ifndef FW_VERSION_CODE
-#define FW_VERSION_CODE 262U
+#define FW_VERSION_CODE 263U
 #endif
 #define DEVICE_MODEL_STR "ESP32S3_4WD_RC"
 
@@ -44,7 +44,7 @@ constexpr int PIN_ENC_M2_B = 14;
 constexpr int PIN_ENC_M3_A = 1;
 constexpr int PIN_ENC_M3_B = 2;
 constexpr int PIN_ENC_M4_A = 4;
-constexpr int PIN_ENC_M4_B = 5;   // v2.9 wiring: paired with GPIO 4 on right J1
+constexpr int PIN_ENC_M4_B = 5;   // v3.4 wiring (bench-verified): paired with GPIO 4 on right J1
 
 // Power Master Switch, Thermal Fan, Lighting, Audio, Sensors
 constexpr int PIN_Q1_PWR_EN  = 21; // v2.9 wiring: HW-959 #1 LR7843 (Requires external 10k pulldown!)

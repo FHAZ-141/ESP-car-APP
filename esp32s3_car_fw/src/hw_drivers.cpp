@@ -377,7 +377,9 @@ void hwApplyMotorCommand(const MotorCommand& cmd, bool q1On) {
     return;
   }
   hwSetQ1Power(true);
-  constexpr int MOTOR_DIR_SIGN[4] = {-1, 1, -1, 1}; // Bench-verified v3.4: M1(FL) & M3(RL) mirrored
+  // Bench-verified v3.4: M1(FL) & M3(RL) mirrored（左侧电机装反 180°，正 PWM 需取负才能四轮同向）。
+  // [T-015] USB bench 键 'e' 可做四轮符号自检，换板/换线后按一次即可确认极性没接反。
+  constexpr int MOTOR_DIR_SIGN[4] = {-1, 1, -1, 1};
   for (int i = 0; i < 4; i++) {
     int p1 = MOTOR_PINS[i][0], p2 = MOTOR_PINS[i][1];
     int signedPwm = cmd.pwmOut[i] * MOTOR_DIR_SIGN[i];
@@ -398,7 +400,9 @@ void hwApplyMotorCommand(const MotorCommand& cmd, bool q1On) {
 }
 
 void hwReadEncodersRpm(float dtSec, float outRpm[4], int32_t outCounts[4]) {
-  constexpr int ENC_DIR_SIGN[4] = {-1, 1, -1, 1}; // Bench-verified v3.4: M1(FL) & M3(RL) mirrored
+  // 与 MOTOR_DIR_SIGN 同极性：车前进时四轮计数必须同号，否则闭环会把镜像轮当反向输入。
+  // [T-015] 用 bench 键 'e' 的四轮符号自检复核（推车前进 → 期望全正）。
+  constexpr int ENC_DIR_SIGN[4] = {-1, 1, -1, 1};
   for (int i = 0; i < 4; i++) {
     int16_t raw = 0;
     pcnt_get_counter_value(PCNT_UNITS[i], &raw);
@@ -914,6 +918,30 @@ void hwRunUsbBenchSelfTest(char cmd) {
   } else if (cmd == 'e') {
     Serial.printf("[BENCH] 4x Enc Counts: FL=%ld FR=%ld RL=%ld RR=%ld\n",
                   (long)encAccum[0], (long)encAccum[1], (long)encAccum[2], (long)encAccum[3]);
+    // [T-015] 四轮符号自检：采样 2 s，期间手推车前进（或后退）。
+    // 判定：>=2 轮在动才算有效样本；全部同号 = PASS，混号 = FAIL（ENC_DIR_SIGN 或 A/B 线序反了）。
+    int32_t startCnt[4] = {encAccum[0], encAccum[1], encAccum[2], encAccum[3]};
+    Serial.println(F("[BENCH] Sign check: push the car FORWARD/BACKWARD now (2.0s)..."));
+    const uint32_t scT0 = millis();
+    while ((millis() - scT0) < 2000u) delay(20);
+    int32_t d[4];
+    uint8_t pos = 0, neg = 0, moving = 0;
+    for (int i = 0; i < 4; i++) {
+      d[i] = encAccum[i] - startCnt[i];
+      if (d[i] >= 3) { ++pos; ++moving; }
+      else if (d[i] <= -3) { ++neg; ++moving; }
+    }
+    Serial.printf("[BENCH] delta FL=%ld FR=%ld RL=%ld RR=%ld\n",
+                  (long)d[0], (long)d[1], (long)d[2], (long)d[3]);
+    if (moving < 2) {
+      Serial.println(F("[BENCH] Sign check: IDLE (need >=2 wheels turning, push harder)"));
+    } else if (pos == 0 || neg == 0) {
+      Serial.printf("[BENCH] Sign check: PASS (moving=%u, all %s)\n",
+                    (unsigned)moving, pos ? "forward(+)" : "backward(-)");
+    } else {
+      Serial.printf("[BENCH] Sign check: FAIL (pos=%u neg=%u) -> check ENC_DIR_SIGN / A-B wiring\n",
+                    (unsigned)pos, (unsigned)neg);
+    }
   } else if (cmd == 't') {
     Serial.printf("[BENCH] Temp=%.1fC (fixed, DS18B20 disabled) Fan=%u%% Lv.%u FanTimer=%d\n",
                   HW_ASSUMED_TEMP_C, (unsigned)cachedFanDuty, (unsigned)cachedFanLvl,
