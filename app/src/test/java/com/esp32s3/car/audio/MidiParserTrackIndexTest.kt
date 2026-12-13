@@ -65,7 +65,7 @@ class MidiParserTrackIndexTest {
         out.write("MThd".toByteArray(Charsets.US_ASCII))
         out.write(byteArrayOf(0, 0, 0, 6, 0, 1))                    // format 1
         out.write(byteArrayOf(0, tracks.size.toByte()))              // ntracks
-        out.write(byteArrayOf(0, 1, 0xE0.toByte()))                  // division 480
+        out.write(byteArrayOf(0x01, 0xE0.toByte()))                  // division 480 (0x01E0，2 字节)
         tracks.forEach { out.write(it) }
         return out.toByteArray()
     }
