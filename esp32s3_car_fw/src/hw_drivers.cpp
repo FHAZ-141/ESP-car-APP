@@ -497,7 +497,19 @@ void hwReadImu(float dtSec, float& yawRateDps, float& yawEstDeg, float& tiltDeg,
   float gzDps = (gz / 32.8f) - gyroZBiasDps;
   yawRateFilt += 0.35f * (gzDps - yawRateFilt);
   yawRateDps = yawRateFilt;
-  yawEstAccum += yawRateDps * dtSec;
+
+  // 2026-12-13 现场：车静止一分钟，App 上车模歪了约 18°（航向读数仍在 0°/s）。
+  // 根因是 boot 期 0.5s 采样的零偏只在开机时标定，MPU6050 随温度漂移后残差
+  // 0.2~0.5°/s 会一直积分成假航向。这里做静止零速修正（ZUPT）：
+  // 滤波后角速率足够小时，认为「没在转」，把残差慢慢吃进零偏、并且不积分。
+  // 真车原地转向的角速率远大于 1°/s，不会误伤。
+  if (fabsf(yawRateFilt) < 1.0f) {
+    gyroZBiasDps = constrain(gyroZBiasDps + 0.01f * gzDps, -5.0f, 5.0f);
+    yawRateFilt = 0.0f;
+    yawRateDps = 0.0f;
+  } else {
+    yawEstAccum += yawRateDps * dtSec;
+  }
   yawEstDeg = yawEstAccum;
 
   float axf = ax / 16384.0f, ayf = ay / 16384.0f, azf = az / 16384.0f;
