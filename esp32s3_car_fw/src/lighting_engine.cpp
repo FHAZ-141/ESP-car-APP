@@ -573,6 +573,15 @@ static constexpr float UNLOCK_PROGRESS_HOLD_SEC = 2.0f;
 // true  = 保持原冷蓝睡眠呼吸（默认，兼容既有观感与既有断言）
 // false = 极暗暖橙、呼吸放慢一倍；亮度上限仍是 LOCK_AMBIENT_MAX_BRIGHT，不增功耗
 static bool gAppLinked = true;
+
+// T-002 单一状态字：缺省构造 = 全 false / -1 / 0 / true，等价于「从未调用 setter」。
+// 只有显式置位的字段才会在对应层追加触发；存储只在本文件内，绝不落 NVS。
+static LightStateOverlay gStateOverlay{};
+// 覆盖层进度的「已超时」闩锁：主循环每帧把 lightingGetUnlockProgress() 回填进覆盖层，
+// 因此超时后必须停住，不能因为上一帧的旧值再画一次（否则会有一帧闪烁）。
+static int  gLastOverlayUnlockPct = -1;
+static bool gOverlayUnlockExpired = false;
+
 // 满格单独用 800ms（v2.3.2 评审修正）：100 之后 App 会持续心跳续 100，真正的空档只剩
 // "发完 100 就崩/被杀"，这时没必要留 2s 白灯照路，800ms 足够确认后收掉。
 static constexpr float UNLOCK_PROGRESS_HOLD_DONE_SEC = 0.8f;
@@ -887,16 +896,18 @@ constexpr uint8_t LOCK_AMBIENT_MAX_BRIGHT = 45;    // hard ceiling on the return
 constexpr float   LOCK_AMBIENT_FLOOR      = 0.035f; // near-black at the bottom of the breath
 constexpr float   LOCK_AMBIENT_SWING      = 0.300f; // gentle peak gain on top of the floor
 
-void applyLockedAmbient(LightRgb leds[LED_TOTAL_COUNT], float dt) {
+// T-002: appLinked 由统一状态字显式传入（覆盖层可以只改这一帧的配色，不改 gAppLinked）。
+// 默认调用方传的就是 lightingSetAppLinked 的值，故既有行为逐像素不变。
+void applyLockedAmbient(LightRgb leds[LED_TOTAL_COUNT], float dt, bool appLinked) {
   // v2.3.2-rc5: 同一套亮度曲线换色——冷蓝 = App 还连着，暖橙 = App 已断开。
   // 两套配色的峰值都压在 LOCK_AMBIENT_MAX_BRIGHT 以下，功耗与该亮度观感保持一致。
-  const float hz = gAppLinked ? LOCK_AMBIENT_BREATH_HZ : LOCK_AMBIENT_OFFLINE_HZ;
+  const float hz = appLinked ? LOCK_AMBIENT_BREATH_HZ : LOCK_AMBIENT_OFFLINE_HZ;
   gClk.breath = advancePhase(gClk.breath, dt, hz);
   const float breath = 0.5f - 0.5f * cosf(gClk.breath * TWO_PI_F); // 0..1 sinusoid
   const float amp    = LOCK_AMBIENT_FLOOR + LOCK_AMBIENT_SWING * breath;
 
-  const LightRgb deep = gAppLinked ? rgbOf(0, 10, 34)   : rgbOf(12, 7, 2);    // sleep blue / ember
-  const LightRgb tip  = gAppLinked ? rgbOf(0, 105, 230) : rgbOf(110, 58, 10); // peak tint
+  const LightRgb deep = appLinked ? rgbOf(0, 10, 34)   : rgbOf(12, 7, 2);    // sleep blue / ember
+  const LightRgb tip  = appLinked ? rgbOf(0, 105, 230) : rgbOf(110, 58, 10); // peak tint
 
   // Front signature bar: brightest in the middle, fading towards both ends.
   for (uint8_t x = 0; x < 16; x++) {
@@ -1675,6 +1686,139 @@ static void renderGForceHorizonFrame(LightRgb leds[LED_TOTAL_COUNT],
   renderGForceHorizon(leds, tel, dt, p);
 }
 
+// ============================================================================
+//  T-002: 单一状态字 + 单一优先级分派
+// ----------------------------------------------------------------------------
+//  这里刻意保留「低优先级先画、高优先级后画 / 提前返回」的原绘制顺序，而不是按
+//  优先级字面重排语句：
+//    L8/L7/L5b 提前返回 → L0 → L0.5 → L2去抖 → L1 → L2灯 → L4b → L4 → L3 → L6
+//  L3 必须在 L4/L4b 之后绘制；applyBrakeOverride / applyHandbrakeOverlay 的
+//  c<4 / c>=14 让位逻辑原样不动（B-003 防线：双闪绝不能被刹车/基灯覆盖）。
+//  语义无法安全等价的层（App 独有 FORWARD/STANDBY、无固件对应层）保留字段但不渲染。
+// ============================================================================
+struct LightFrameState {
+  bool     fault       = false;
+  bool     locked      = false;
+  bool     unlockActive = false;  // L8 在 LOCKED 全画 / FAULT 只画地灯+尾底行
+  int      unlockProgress = -1;
+  bool     lowBattery  = false;
+  uint8_t  turnSignal  = 0;
+  bool     hazard      = false;
+  bool     softBrake   = false;
+  bool     realBrake   = false;
+  bool     handbrake   = false;
+  bool     reverse     = false;
+  bool     driftSlip   = false;
+  bool     forward     = false;  // 无固件灯层：只记录，不渲染
+  bool     appLinked   = true;
+  uint8_t  lightMode   = 0;
+  uint8_t  brightness  = 0;
+  uint32_t customRgb   = 0;
+  uint8_t  customPattern = 0;
+  uint8_t  customSpeed = 0;
+  const LightMatrixOverlay* matrix = nullptr;
+  float    dt          = 0.0f;
+};
+
+static uint8_t dispatchLightingLayers(LightRgb outLeds[LED_TOTAL_COUNT],
+                                      const CarTelemetry& tel,
+                                      const LightFrameState& s) {
+  const float dt = s.dt;
+
+  // ---- L7 FAULT：最高优先级，提前返回（红闪绝不能被覆盖层稀释）----
+  if (s.fault) {
+    applyFaultStrobe(outLeds, dt);
+    if (s.unlockActive) {
+      // L8-on-FAULT：只覆盖地灯 + 尾灯底行，前灯红闪保留（原路径，逐字保留）
+      applyUnlockProgressOnFault(outLeds, s.unlockProgress);
+      const uint8_t cap = mapPerceptualBrightness(s.brightness);
+      return (cap > UNLOCK_PROGRESS_BRIGHT_CAP) ? UNLOCK_PROGRESS_BRIGHT_CAP : cap;
+    }
+    return mapPerceptualBrightness(s.brightness);
+  }
+
+  // ---- L8 解锁进度（LOCKED 全画）：原 :1724-1745 的提前返回分支 ----
+  if (s.unlockActive && s.locked) {
+    applyUnlockProgress(outLeds, s.unlockProgress);
+    const uint8_t cap = mapPerceptualBrightness(s.brightness);
+    return (cap > UNLOCK_PROGRESS_BRIGHT_CAP) ? UNLOCK_PROGRESS_BRIGHT_CAP : cap;
+  }
+
+  // ---- L5b LOCKED：提前返回，仍叠 L3/L6，硬顶 45 ----
+  if (s.locked) {
+    applyLockedAmbient(outLeds, dt, s.appLinked);
+    applyAmberTurns(outLeds, s.turnSignal, s.hazard, dt);      // L3
+    if (s.lowBattery) applyLowBatteryCorners(outLeds, dt);     // L6
+    const uint8_t cap = mapPerceptualBrightness(s.brightness);
+    return (cap > LOCK_AMBIENT_MAX_BRIGHT) ? LOCK_AMBIENT_MAX_BRIGHT : cap;
+  }
+
+  uint8_t effBright = s.brightness;
+  if (s.lowBattery && effBright > 100) effBright = 100;
+
+  // ---- L0 基灯：12 个渲染函数一律不动 ----
+  gActivePal = (s.lightMode < LIGHT_MODE_COUNT && gModePalCustom[s.lightMode])
+                   ? &gModePal[s.lightMode]
+                   : nullptr;
+  switch (s.lightMode) {
+    case 0:  renderDomeBreathUpgraded(outLeds, tel, dt); break;
+    case 1:  renderStarTrailUpgraded(outLeds, tel, dt); break;
+    case 2:  renderNightFlameUpgraded(outLeds, tel, dt); break;
+    case 3:  renderPoliceStrobeUpgraded(outLeds, tel, dt); break;
+    case 4:  renderCustomEffectUpgraded(outLeds, tel, dt, s.customRgb, s.customPattern, s.customSpeed); break;
+    case 5:  renderCyberPulseUpgraded(outLeds, tel, dt); break;
+    case 6:  renderAuroraWaveUpgraded(outLeds, tel, dt); break;
+    case 7:  renderTrackTelemetryUpgraded(outLeds, tel, dt); break;
+    case 8:  renderParametricPixelFrame(outLeds, tel, dt); break;
+    case 9:  renderCyberRainFrame(outLeds, tel, dt); break;
+    case 10: renderKnightScannerFrame(outLeds, tel, dt); break;
+    case 11: renderGForceHorizonFrame(outLeds, tel, dt); break;
+    default: renderDomeBreathUpgraded(outLeds, tel, dt); break;
+  }
+
+  // ---- L0.5 尾矩阵字模 ----
+  if (s.matrix != nullptr && s.matrix->enabled) {
+    applyTailMatrixOverlay(outLeds, *s.matrix);
+  }
+
+  // 提前返回后这里只可能是 ARMED / SOFT_BRAKE；保留 L5 Guard 语义（恒为 true，
+  // 但显式写出条件，避免把安全门改成无条件绘制）。
+  const bool motionAllowed = !s.locked && !s.fault;
+
+  // ---- L2 去抖（原样，gClk.reverseHoldMs 不动）----
+  if (motionAllowed && s.reverse) {
+    const uint32_t addMs = static_cast<uint32_t>(dt * 1000.0f + 0.5f);
+    if (gClk.reverseHoldMs < 1000u) gClk.reverseHoldMs += addMs;
+    if (gClk.reverseHoldMs >= 100u) gClk.reverseActive = true;
+  } else {
+    gClk.reverseHoldMs = 0;
+    gClk.reverseActive = false;
+  }
+
+  // ---- L1 漂移箭阵 ----
+  if (motionAllowed && s.driftSlip) applyDriftChevrons(outLeds, dt);
+
+  // ---- L2 倒车灯 ----
+  if (gClk.reverseActive) applyReverseLamps(outLeds);
+
+  // ---- L4b 真刹车 / 手刹：让位逻辑保持原样 ----
+  if (s.realBrake) {
+    applyBrakeOverride(outLeds, s.turnSignal, s.hazard);
+  } else if (s.handbrake) {
+    applyHandbrakeOverlay(outLeds, s.turnSignal, s.hazard, dt);
+  }
+
+  // ---- L4 网络软刹 ----
+  if (s.softBrake) applyBrakeOverride(outLeds, s.turnSignal, s.hazard);
+
+  // ---- L3 转向 / 双闪：必须在 L4/L4b 之后；双闪永不被覆盖 ----
+  applyAmberTurns(outLeds, s.turnSignal, s.hazard, dt);
+
+  // ---- L6 低电四角 ----
+  if (s.lowBattery) applyLowBatteryCorners(outLeds, dt);
+
+  return mapPerceptualBrightness(effBright);
+}
 
 } // namespace
 
@@ -1695,6 +1839,39 @@ int lightingGetUnlockProgress() { return gUnlockProgress; }
 void lightingSetAppLinked(bool linked) { gAppLinked = linked; }
 bool lightingGetAppLinked() { return gAppLinked; }
 
+// ---- T-002 全灯光状态字 ----
+// 这是「额外输入」，不是对 lightingComputeFrame 参数的替换：gStateOverlay 的零值
+// 缺省让每一帧都精确回落到重构前的 tel/参数组合（见 4.4 的 6 个往返单测）。
+// 只改本文件内的内存副本：绝不写 NVS、绝不改 uiCfg.lightMode、绝不改 12 个基灯函数。
+//
+// 以下几层保留原代码路径，未强行改写成覆盖层驱动，原因逐条列明：
+//  * L0 12 个基灯渲染函数：它们读 tel 的内部运动量（加速度/陀螺/轮速）做逐像素
+//    动画，用一个 18 字段的状态字无法逐像素等价，故原 switch 与参数原样调用；
+//    lightMode / brightness / custom* 仍走函数入参，覆盖层不介入。
+//  * L0.5 尾矩阵字模：由独立的 LightMatrixOverlay 参数承载，已是一套独立通道，
+//    并入状态字会改变调用方的 NVS/UI 语义，故保持原路径。
+//  * L2 倒车去抖（100ms/1000ms）：依赖 gClk 跨帧历史，不能由单帧布尔重建；
+//    覆盖层 reverse 只作为「是否进入去抖」的输入，去抖状态机逐字保留。
+//  * L8 gUnlockProgress 超时/进入 FAULT 收层：超时清理依赖 gUnlockProgress 与
+//    gUnlockProgressStartState 的历史，故仍由 lightingSetUnlockProgress 驱动；
+//    覆盖层 unlockProgress 仅改变显示值，超时清理照旧执行。
+//  * L7/L5b 的提前返回与三类亮度硬顶（LOCKED 45 / 解锁 96 / 低电非锁车 100）：
+//    提前返回是「Fault/Lock 独占整屏」的安全语义，不能靠后续层覆盖实现，故保留。
+//  * L3 outer-4 让位由 applyBrakeOverride/applyHandbrakeOverlay 内部的 c<4/c>=14
+//    分支完成（B-003 老 bug 防线），分派只保证 L3 在 L4/L4b 之后绘制，不动其内部。
+//  * forward 是 App 独有状态（倒计秒/跟车距离），固件没有对应灯层，只存不画；
+//    避免凭空新增灯效造成 App 与固件行为不一致。
+void lightingSetStateOverlay(const LightStateOverlay& s) {
+  // 同一个 unlockProgress 值重发不算「新进度」；变化了才解除超时闩锁。
+  if (s.unlockProgress != gLastOverlayUnlockPct) {
+    gLastOverlayUnlockPct = s.unlockProgress;
+    gOverlayUnlockExpired = false;
+    gUnlockProgressHoldSec = 0.0f;       // 新进度开启新的 2s 窗口（与旧 setter 一致）
+    gUnlockProgressStartState = 0xFF;
+  }
+  gStateOverlay = s;
+}
+
 void lightingResetClock() {
   gClk = LightingClockState{};
 }
@@ -1713,7 +1890,7 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
   if (dt <= 0.0f) dt = 0.001f;
   if (dt > 0.10f) dt = 0.10f;
 
-  // Low-battery hysteresis (ignores USB bench 0V)
+  // Low-battery hysteresis (ignores USB bench 0V) —— 原路径逐字保留
   if (tel.vbatV > 1.0f) {
     if (!gClk.lowBatLatched && tel.vbatV < 10.2f) gClk.lowBatLatched = true;
     else if (gClk.lowBatLatched && tel.vbatV >= 10.6f) gClk.lowBatLatched = false;
@@ -1721,132 +1898,63 @@ uint8_t lightingComputeFrame(LightRgb outLeds[LED_TOTAL_COUNT],
     gClk.lowBatLatched = false;
   }
 
-  // L8 (v2.3.1): 解锁进度层 —— 只在「真能解锁」的两种状态下生效。
-  // 只在 LOCKED 时整层绘制；FAULT_LATCHED 下 L7 红闪必须保持可见（那是车上唯一的
-  // 本地故障指示），所以进度只画在两条底灯上、叠在红闪之上（见下面 L7 之后那段）。
-  if (gUnlockProgress >= 0) {
+  // L8 状态机（2s / 满格 0.8s / 转故障立刻收层）原样保留；只是显示值允许来自覆盖层。
+  // gUnlockProgress 的超时清理照旧执行，保证 App 崩溃/断连后进度条不会留在车上。
+  const bool usingOverlayUnlock = (gStateOverlay.unlockProgress >= 0);
+  const int unlockPct = (usingOverlayUnlock && !gOverlayUnlockExpired)
+                            ? gStateOverlay.unlockProgress
+                            : gUnlockProgress;
+  bool unlockActive = false;
+  if (unlockPct >= 0) {
     if (gUnlockProgressStartState == 0xFF) gUnlockProgressStartState = tel.safetyState;
     gUnlockProgressHoldSec += dt;
-    const float holdLimit = (gUnlockProgress >= 100) ? UNLOCK_PROGRESS_HOLD_DONE_SEC
-                                                     : UNLOCK_PROGRESS_HOLD_SEC;
-    // 长按途中新进 FAULT（刚按了 ESTOP / 翻车 / 丢租约）：直接收层。
-    // 否则底灯还在画一条"看起来很正常的进度条"，用户会以为解锁仍在推进。
+    const float holdLimit = (unlockPct >= 100) ? UNLOCK_PROGRESS_HOLD_DONE_SEC
+                                               : UNLOCK_PROGRESS_HOLD_SEC;
     const bool faultEntered = (tel.safetyState == STATE_FAULT_LATCHED &&
                                gUnlockProgressStartState != STATE_FAULT_LATCHED);
     if (gUnlockProgressHoldSec > holdLimit || faultEntered ||
         (tel.safetyState != STATE_LOCKED && tel.safetyState != STATE_FAULT_LATCHED)) {
-      gUnlockProgress = -1;  // 断连/崩溃/已解锁/转故障：立刻收层，避免行驶中残留白灯
+      gUnlockProgress = -1;
       gUnlockProgressStartState = 0xFF;
-    } else if (tel.safetyState == STATE_LOCKED) {
-      applyUnlockProgress(outLeds, gUnlockProgress);
-      const uint8_t cap = mapPerceptualBrightness(brightness);
-      return (cap > UNLOCK_PROGRESS_BRIGHT_CAP) ? UNLOCK_PROGRESS_BRIGHT_CAP : cap;
+      if (usingOverlayUnlock) gOverlayUnlockExpired = true;  // 防止同值重入造成单帧闪烁
+    } else {
+      unlockActive = true;  // LOCKED 全画 / FAULT 只画地灯+尾底行，由分派函数决定
     }
   }
 
-  // L7: Fault latched / E-Stop overrides all 120 LEDs
-  if (tel.safetyState == STATE_FAULT_LATCHED) {
-    applyFaultStrobe(outLeds, dt);
-    if (gUnlockProgress >= 0) {
-      applyUnlockProgressOnFault(outLeds, gUnlockProgress);  // 只覆盖地灯 + 尾灯底行，红闪保留
-      const uint8_t cap = mapPerceptualBrightness(brightness);
-      return (cap > UNLOCK_PROGRESS_BRIGHT_CAP) ? UNLOCK_PROGRESS_BRIGHT_CAP : cap;
-    }
-    return mapPerceptualBrightness(brightness);
-  }
-
-  // L5b: STATE_LOCKED (user-initiated lock) gets its own dark, ultra-slow cool-blue
-  // ambient breath instead of the selected base mode. L3 turn/hazard and the L6
-  // low-battery corners stay composited on top exactly as before, and the returned
-  // brightness is hard-clamped so a locked car stays quiet and low-power.
-  if (tel.safetyState == STATE_LOCKED) {
-    applyLockedAmbient(outLeds, dt);
-    applyAmberTurns(outLeds, turnSignal, (turnSignal == 3), dt);      // L3
-    if (gClk.lowBatLatched) applyLowBatteryCorners(outLeds, dt);      // L6
-    const uint8_t cap = mapPerceptualBrightness(brightness);
-    return (cap > LOCK_AMBIENT_MAX_BRIGHT) ? LOCK_AMBIENT_MAX_BRIGHT : cap;
-  }
-
-  uint8_t effBright = brightness;
-  if (gClk.lowBatLatched && effBright > 100) effBright = 100;
-
-  // L0: Base effect (only reached outside LOCKED - LOCKED is rendered by L5b above)
-  // v2.3.2-rc7：仅当该灯效被 App 改过颜色时才启用自定义三色，否则走原常量。
-  gActivePal = (lightMode < LIGHT_MODE_COUNT && gModePalCustom[lightMode])
-                   ? &gModePal[lightMode]
-                   : nullptr;
-  switch (lightMode) {
-    case 0:  renderDomeBreathUpgraded(outLeds, tel, dt); break;
-    case 1:  renderStarTrailUpgraded(outLeds, tel, dt); break;
-    case 2:  renderNightFlameUpgraded(outLeds, tel, dt); break;
-    case 3:  renderPoliceStrobeUpgraded(outLeds, tel, dt); break;
-    case 4:  renderCustomEffectUpgraded(outLeds, tel, dt, customRgb, customPattern, customSpeed); break;
-    case 5:  renderCyberPulseUpgraded(outLeds, tel, dt); break;
-    case 6:  renderAuroraWaveUpgraded(outLeds, tel, dt); break;
-    case 7:  renderTrackTelemetryUpgraded(outLeds, tel, dt); break;
-    case 8:  renderParametricPixelFrame(outLeds, tel, dt); break;
-    case 9:  renderCyberRainFrame(outLeds, tel, dt); break;
-    case 10: renderKnightScannerFrame(outLeds, tel, dt); break;
-    case 11: renderGForceHorizonFrame(outLeds, tel, dt); break;
-    default: renderDomeBreathUpgraded(outLeds, tel, dt); break;
-  }
-
-  // L0.5: v2.2 Tail 4x18 Pixel Sign (above L0, below L3/L4/L6/L7)
-  if (matrix != nullptr && matrix->enabled) {
-    applyTailMatrixOverlay(outLeds, *matrix);
-  }
-
-  // L5 Guard: LOCKED suppresses motion-triggered L1/L2/L4
-  const bool motionAllowed = (tel.safetyState != STATE_LOCKED);
-  const bool hazard = (turnSignal == 3);
-
-  // L2: Reverse lamps debounce (ARMED only, mean RPM < -20 for >= 100ms)
+  // ---- 单一状态字：tel 派生值 OR 覆盖层显式置位 ----
+  // 覆盖层缺省时下面每一行都精确回落到重构前的条件（逐项在 4.4 单测里钉住）。
+  LightFrameState s;
+  s.dt = dt;
+  s.fault        = (tel.safetyState == STATE_FAULT_LATCHED) || gStateOverlay.fault;
+  s.locked       = (tel.safetyState == STATE_LOCKED)        || gStateOverlay.locked;
+  s.unlockActive = unlockActive;
+  s.unlockProgress = unlockPct;
+  s.lowBattery   = gClk.lowBatLatched || gStateOverlay.lowBattery;
+  s.turnSignal   = (gStateOverlay.turnSignal != 0) ? gStateOverlay.turnSignal : turnSignal;
+  s.hazard       = (s.turnSignal == 3) || gStateOverlay.hazard;
+  const bool armed = (tel.safetyState == STATE_ARMED);
+  s.softBrake    = (tel.safetyState == STATE_SOFT_BRAKE) || gStateOverlay.softBrake;
+  // L4b/L2 的 ARMED 安全门必须保留：锁车/故障时的旧包不得点亮刹车/倒车灯。
+  s.realBrake    = armed && (tel.brakeRaw > 50u || gStateOverlay.realBrake);
+  s.handbrake    = armed && (tel.handbrakeOn || gStateOverlay.handbrake);
   const float meanRpm = 0.25f * (tel.wheelRpm[0] + tel.wheelRpm[1] +
                                  tel.wheelRpm[2] + tel.wheelRpm[3]);
-  if (motionAllowed && tel.safetyState == STATE_ARMED && meanRpm < -20.0f) {
-    const uint32_t addMs = static_cast<uint32_t>(dt * 1000.0f + 0.5f);
-    if (gClk.reverseHoldMs < 1000u) gClk.reverseHoldMs += addMs;
-    if (gClk.reverseHoldMs >= 100u) gClk.reverseActive = true;
-  } else {
-    gClk.reverseHoldMs = 0;
-    gClk.reverseActive = false;
-  }
+  s.reverse      = armed && (meanRpm < -20.0f || gStateOverlay.reverse);
+  s.driftSlip    = ((tel.activeProfile == PROFILE_DRIFT) &&
+                    (tel.activeMode == MODE_DRIFT_FORZA) &&
+                    ((fabsf(tel.yawRateDps) > 25.0f) ||
+                     (fabsf(tel.slipEstDeg) > 8.0f))) || gStateOverlay.driftSlip;
+  s.forward      = gStateOverlay.forward;  // App 独有态，固件无对应灯层：只记录
+  s.appLinked    = gAppLinked && gStateOverlay.appLinked;
+  s.lightMode    = lightMode;
+  s.brightness   = brightness;
+  s.customRgb    = customRgb;
+  s.customPattern = customPattern;
+  s.customSpeed  = customSpeed;
+  s.matrix       = matrix;
 
-  // L1: Forza Drift Chevrons (skipped if matrix sign is enabled? No, L1 only in active Forza slip)
-  const bool driftChevron = motionAllowed &&
-                            (tel.activeProfile == PROFILE_DRIFT) &&
-                            (tel.activeMode == MODE_DRIFT_FORZA) &&
-                            ((fabsf(tel.yawRateDps) > 25.0f) || (fabsf(tel.slipEstDeg) > 8.0f));
-  if (driftChevron) applyDriftChevrons(outLeds, dt);
-
-  // L2: Reverse Lamps
-  if (gClk.reverseActive) applyReverseLamps(outLeds);
-
-  // L4b: 真踏板刹车 / 手刹（v2.3.0 批次 7）。只读遥测，绝不回写设定、不写 NVS。
-  // tel.brakeRaw 来自 UDP 的 brake 字段（0..1000），tel.handbrakeOn 来自 FLAG_HANDBRAKE；
-  // 两者都只在 ARMED 且 motionAllowed 时生效，避免锁车/故障时被旧包点亮。
-  const bool realBrake = motionAllowed && (tel.safetyState == STATE_ARMED) &&
-                         (tel.brakeRaw > 50u);
-  const bool handbrakeOn = motionAllowed && (tel.safetyState == STATE_ARMED) &&
-                           tel.handbrakeOn;
-  if (realBrake) {
-    applyBrakeOverride(outLeds, turnSignal, hazard);       // 脚刹：整片大红
-  } else if (handbrakeOn) {
-    applyHandbrakeOverlay(outLeds, turnSignal, hazard, dt); // 手刹：中下琥珀脉动
-  }
-
-  // L4: Brake Override (network soft-brake; dynamically yields outer 4 cols to L3 turn/hazard)
-  if (motionAllowed && tel.safetyState == STATE_SOFT_BRAKE) {
-    applyBrakeOverride(outLeds, turnSignal, hazard);
-  }
-
-  // L3: Turn Signals / Hazard
-  applyAmberTurns(outLeds, turnSignal, hazard, dt);
-
-  // L6: Low-Battery Corner Warning
-  if (gClk.lowBatLatched) applyLowBatteryCorners(outLeds, dt);
-
-  return mapPerceptualBrightness(effBright);
+  return dispatchLightingLayers(outLeds, tel, s);
 }
 
 // ---- v2.3.2-rc7: 每灯效配色的读写（RAM；是否落盘由 net_ota 决定） ----
