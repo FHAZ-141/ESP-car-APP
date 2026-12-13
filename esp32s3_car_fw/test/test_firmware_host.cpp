@@ -2001,6 +2001,40 @@ int main() {
       checkOuterHazard("realBrake+hazard");
     }
 
+    // (a2) B-003 真回归点：跨过闪烁暗半周，外侧 4 列不得被刹车红侵占。
+    //      (a) 只取 1 帧（dt=0.02，turnBlink≈0.031 < 0.5）永远落在亮半周，
+    //      删掉 lighting_engine.cpp 的 outer-4 让位时它照样全过；这里跑 40 帧
+    //      跨半个周期，暗半周一旦回落到 L4 刹车红就会抓住。
+    resetLighting();
+    {
+      CarTelemetry tel{};
+      tel.safetyState = STATE_ARMED;
+      tel.brakeRaw = 500;
+      LightStateOverlay st; st.hazard = true;
+      lightingSetStateOverlay(st);
+      int outerRedFrames = 0;
+      int amberFrames = 0;
+      for (int f = 0; f < 40; f++) {
+        (void)lightingComputeFrame(leds, tel, 0.02f, 0, 180, 3);
+        bool anyRed = false;
+        int amber = 0;
+        for (uint8_t r = 0; r < 4; r++) {
+          for (uint8_t c = 0; c < 4; c++) {
+            if (isBrakeRed(leds[rearMatrixIndex(c, r)])) anyRed = true;
+            if (isAmber(leds[rearMatrixIndex(c, r)])) amber++;
+          }
+          for (uint8_t c = 14; c < 18; c++) {
+            if (isBrakeRed(leds[rearMatrixIndex(c, r)])) anyRed = true;
+            if (isAmber(leds[rearMatrixIndex(c, r)])) amber++;
+          }
+        }
+        if (anyRed) outerRedFrames++;
+        if (amber > 0) amberFrames++;
+      }
+      CHECK(outerRedFrames == 0);   // 任何相位外侧都不是刹车红
+      CHECK(amberFrames >= 10);     // 但确实在闪（亮半周有琥珀）
+    }
+
     // (b) 网络软刹 + 双闪：同一条 L3/L4 防线
     resetLighting();
     {

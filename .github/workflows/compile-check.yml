@@ -26,6 +26,20 @@ jobs:
           set -e
           python3 scripts/check_repo_rules.py
           python3 scripts/test_app_fw_contract.py
+      # rev-merge-fw P2-2：固件主机单测此前只能人手跑，CI 里没人兜。
+      # 这里用 ubuntu 自带 g++ 编译同一份 test_firmware_host.cpp（含 §23 暗半周断言）。
+      - name: Firmware host unit tests
+        shell: bash
+        run: |
+          set -e
+          g++ --version | head -n1
+          cd esp32s3_car_fw
+          g++ -std=c++17 -O2 -DCAR_TEST_THREADS -pthread -Iinclude \
+              test/test_firmware_host.cpp src/motion_control.cpp \
+              src/lighting_engine.cpp src/lighting_matrix.cpp \
+              src/macro_controller.cpp src/udp_crypto.cpp \
+              -o /tmp/test_firmware_host
+          /tmp/test_firmware_host
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
