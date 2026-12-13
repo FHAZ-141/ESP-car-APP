@@ -152,41 +152,6 @@ fun classifyFormFactor(widthDp: Float, heightDp: Float): CockpitFormFactor {
 }
 
 /**
- * [T-008] 带迟滞的形态判定。
- *
- * 分屏拖动、折叠屏换姿态时，宽高比会贴着 1.35 / 1.75 来回抖；直接用 [classifyFormFactor]
- * 会让整棵界面在两种形态之间闪跳（字号系数、摇杆尺寸、抽屉宽度会一起变）。
- * 这里每个阈值给 ±0.03 的回落带：只有明确越界才换形态，落在带内维持上一次结果。
- */
-fun classifyFormFactorStable(
-    widthDp: Float,
-    heightDp: Float,
-    previous: CockpitFormFactor,
-): CockpitFormFactor {
-    val ratio = if (heightDp > 0f) widthDp / heightDp else 2f
-    val band = 0.03f
-    val wideEdge = 1.75f
-    val tabletEdge = 1.35f
-    return when (previous) {
-        CockpitFormFactor.ULTRA_WIDE_PHONE -> when {
-            ratio >= wideEdge - band -> CockpitFormFactor.ULTRA_WIDE_PHONE
-            ratio >= tabletEdge - band -> CockpitFormFactor.WIDE_TABLET
-            else -> CockpitFormFactor.SQUARE_FOLDABLE
-        }
-        CockpitFormFactor.WIDE_TABLET -> when {
-            ratio >= wideEdge + band -> CockpitFormFactor.ULTRA_WIDE_PHONE
-            ratio >= tabletEdge - band -> CockpitFormFactor.WIDE_TABLET
-            else -> CockpitFormFactor.SQUARE_FOLDABLE
-        }
-        CockpitFormFactor.SQUARE_FOLDABLE -> when {
-            ratio >= wideEdge + band -> CockpitFormFactor.ULTRA_WIDE_PHONE
-            ratio >= tabletEdge + band -> CockpitFormFactor.WIDE_TABLET
-            else -> CockpitFormFactor.SQUARE_FOLDABLE
-        }
-    }
-}
-
-/**
  * 最小可点触尺寸（Android 无障碍基线 48dp）。
  * 座舱里大量元素是自绘 Box 而不是 Button，Compose 不会替它们兜底触摸区，
  * 所以统一收口到这里，避免各处再写 40/44/48 三种数字。
