@@ -460,7 +460,7 @@ fun CockpitRootScreen(
                 // [D5] 方形内屏底栏最窄，三组标签要换短版（见 BottomQuickBar 注释）
                 // [D5 评审] 原来按形态判，1.35–1.44 的窄 WIDE_TABLET 仍会截断；
                 // 改成按可用宽度：820dp 以下一律换短标签（与形态无关）。
-                compact = maxWidth < 820.dp,
+                compact = form == CockpitFormFactor.SQUARE_FOLDABLE,
                 activeMode = activeMode,
                 gear = gear,
                 turnMode = turnMode,
