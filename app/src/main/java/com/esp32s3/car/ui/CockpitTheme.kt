@@ -39,12 +39,16 @@ data class CockpitPalette(
     val shadow: Color = Color(0x66000000),
     // 浮层（抽屉 / 动作预设 / 菜单）专用描边：比 panelBorder(12% 白) 亮，弱于 accent 米金，
     // 让"悬浮"在近黑底上有可辨认的边界。
-    val panelEdgeFloating: Color = Color(0x40FFFFFF),
+    // 评审实测 0x40 白对页面底仅 2.16:1，达不到非文本边界 3:1；改成 62% 香槟描边后
+    // 对页面底 4.38:1、对浮层填充 3.77:1，同时和红色告警条拉开语义（香槟=可交互浮层）。
+    val panelEdgeFloating: Color = Color(0x9EC6B89A),
     // [B-019] 原 #202227 与 panelBg #1C1E22 只差 1.05:1，抽屉/告警条/底栏浮在主面板上
     // 几乎看不出层次（评审实测值）。抬到 #262A31 后 1.16:1，仍保持"近黑分层"不跳。
     val panelBgElevated: Color = Color(0xFF262A31),
     val onAccent: Color = Color(0xFF14120E),
-    val chipIdleBg: Color = Color(0x14FFFFFF),
+    // [B-020] 0x14 白叠在 elevated 底上只有 4.48:1（差 0.02 不达标），降到 0x10：
+    // chip 叠 elevated 后 textMuted 4.74:1、textPrimary 9.56:1。
+    val chipIdleBg: Color = Color(0x10FFFFFF),
     val previewWell: Color = Color(0xFF101114),
     val previewCellOff: Color = Color(0xFF2A2C30),
     val cornerRadius: Dp,
