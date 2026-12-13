@@ -2,6 +2,7 @@ package com.esp32s3.car.audio
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -21,15 +22,17 @@ class MidiParserTrackIndexTest {
     // ---------------- SMF 构造 ----------------
 
     private fun vlq(n0: Int): ByteArray {
+        val buf = ArrayList<Int>()
         var n = n0
-        val out = ArrayDeque<Int>()
-        out.addFirst(n and 0x7F)
+        buf.add(n and 0x7F)
         n = n shr 7
         while (n > 0) {
-            out.addFirst((n and 0x7F) or 0x80)
+            buf.add((n and 0x7F) or 0x80)
             n = n shr 7
         }
-        return out.toByteArray()
+        val out = ByteArray(buf.size)
+        for (i in buf.indices) out[i] = buf[buf.size - 1 - i].toByte()
+        return out
     }
 
     /** 一条音符轨：每个 pair 为（MIDI 音高，时长 ms），默认 tempo 500000µs/拍、480 tick/拍。 */
@@ -124,6 +127,6 @@ class MidiParserTrackIndexTest {
 
     @Test
     fun invalidDataReturnsNull() {
-        assertEquals(null, MidiParser.parse(byteArrayOf(1, 2, 3, 4)))
+        assertNull(MidiParser.parse(byteArrayOf(1, 2, 3, 4)))
     }
 }
