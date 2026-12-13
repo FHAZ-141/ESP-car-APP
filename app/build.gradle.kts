@@ -51,6 +51,8 @@ android {
 }
 
 dependencies {
+    // 纯 JVM 单元测试（B-001 MIDI 选轨回归等），不需要模拟器/真机
+    testImplementation("junit:junit:4.13.2")
     val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")
