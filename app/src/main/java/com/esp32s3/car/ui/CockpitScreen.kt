@@ -1359,8 +1359,11 @@ private fun Car3DViewport(
                 else -> palette.accent
             }
 
-            // Compose rotate 顺时针为正，固件 yawEstDeg 左转(CCW)为正 -> 取 -smoothDeltaYawDeg
-            rotate(degrees = -smoothDeltaYawDeg, pivot = Offset(cx, cy)) {
+            // [B-026] 2026-12-13 用户实测：车模转向与实际车身方向相反。
+            // 之前按「固件 yawEstDeg 左转为正、Compose rotate 顺时针为正」推成取负，
+            // 但实车旋转方向证据说明 yawEstDeg 递增在屏幕上对应顺时针，
+            // 因此直接用 +smoothDeltaYawDeg（角度增量本身带符号）。
+            rotate(degrees = smoothDeltaYawDeg, pivot = Offset(cx, cy)) {
                 val wheelCenters = listOf(
                     Offset(cx - bodyW * 0.68f, cy - bodyH * 0.34f), // FL (左上)
                     Offset(cx + bodyW * 0.68f, cy - bodyH * 0.34f), // FR (右上)
