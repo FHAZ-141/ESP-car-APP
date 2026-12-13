@@ -118,12 +118,12 @@ enum class DriveModePreset(
     // 麦轮枚举保留用于协议向后兼容，常规 UI 默认隐藏
     MECANUM_HEADED(0, 1, false, 0, "麦轮有头", true),
     MECANUM_HEADLESS(0, 1, true, 5, "麦轮无头", true),
-    DRIFT_STREET(1, 4, false, 0, "普通模式", false),
+    DRIFT_STREET(1, 4, false, 0, "街道", false),
     DRIFT_NORMAL(1, 2, false, 1, "漂移正常", false),
     DRIFT_AVCS(1, 3, false, 2, "AVCS 锁角", false);
 
     companion object {
-        /** 下版常规 UI 仅提供三种漂移胎模式，默认普通模式 */
+        /** 下版常规 UI 仅提供三种漂移胎模式，默认街道 */
         val VISIBLE_MODES: List<DriveModePreset> = listOf(DRIFT_STREET, DRIFT_NORMAL, DRIFT_AVCS)
     }
 }

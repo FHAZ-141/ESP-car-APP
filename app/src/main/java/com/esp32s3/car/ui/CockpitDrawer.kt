@@ -1569,7 +1569,7 @@ private fun PeripheralsDrawerTab(
     )
 
     Text(
-        if (telemetry.imuOk) "TSM 陀螺仪稳向: $tsmGain%（普通模式默认关闭）" else "TSM 陀螺仪稳向: IMU 离线已自动禁用",
+        if (telemetry.imuOk) "TSM 陀螺仪稳向: $tsmGain%（街道模式默认关闭）" else "TSM 陀螺仪稳向: IMU 离线已自动禁用",
         color = if (telemetry.imuOk) palette.textPrimary else palette.warn,
         fontSize = 11.sp
     )

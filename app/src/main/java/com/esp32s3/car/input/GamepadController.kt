@@ -94,7 +94,7 @@ class GamepadController(
             KeyEvent.KEYCODE_BUTTON_L1 -> { onGearDelta(-1); true }
             KeyEvent.KEYCODE_BUTTON_R1 -> { onGearDelta(+1); true }
             KeyEvent.KEYCODE_BUTTON_START -> { onMacroToggle(); true }
-            // A 键在所有漂移胎模式（含普通模式）均为持续手刹；麦轮旋转中心不再占用 A，留给 SELECT 键
+            // A 键在所有漂移胎模式（含街道）均为持续手刹；麦轮旋转中心不再占用 A，留给 SELECT 键
             KeyEvent.KEYCODE_BUTTON_A -> {
                 axes = axes.copy(handbrake = true)
                 true
