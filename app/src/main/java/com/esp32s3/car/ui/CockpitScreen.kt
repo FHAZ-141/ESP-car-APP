@@ -230,6 +230,10 @@ fun CockpitRootScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         val form = classifyFormFactor(maxWidth.value, maxHeight.value)
+        // [D5 评审] 短标签按可用宽度而非形态判定：1.35–1.44 的窄 WIDE_TABLET 也受益。
+        // 注意必须在 BoxWithConstraints 直接作用域里算好，底栏调用点在更深一层 lambda，
+        // 那里 maxWidth 不在作用域（rc29 首版直接内联写导致编译失败）。
+        val compactLabels = maxWidth < 820.dp
         val stickSize = when (form) {
             // [B-007] 横屏手机中区净高约 163dp：摇杆 136 + 间距 4 + 标签 16 = 156，
             // 再叠加底栏外边距就把「左右打方向」裁掉一半。收到 122 留出标签行。
@@ -460,7 +464,7 @@ fun CockpitRootScreen(
                 // [D5] 方形内屏底栏最窄，三组标签要换短版（见 BottomQuickBar 注释）
                 // [D5 评审] 原来按形态判，1.35–1.44 的窄 WIDE_TABLET 仍会截断；
                 // 改成按可用宽度：820dp 以下一律换短标签（与形态无关）。
-                compact = form == CockpitFormFactor.SQUARE_FOLDABLE,
+                compact = compactLabels,
                 activeMode = activeMode,
                 gear = gear,
                 turnMode = turnMode,
