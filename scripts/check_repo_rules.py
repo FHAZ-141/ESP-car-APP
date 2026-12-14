@@ -288,7 +288,7 @@ def rule_r8_no_plaintext_credentials() -> None:
             if LEAKED_AP_NEEDLE in txt:
                 offenders.append(rel(p))
     for p in REPO.glob("*.md"):
-        if p.is_file() and "REDACTED-000" in read(p):
+        if p.is_file() and LEAKED_AP_NEEDLE in read(p):
             offenders.append(rel(p))
     if offenders:
         bad("R8", "出现疑似明文凭据（应改为 secrets.h / CI Secrets）：" + "; ".join(offenders[:5]))
