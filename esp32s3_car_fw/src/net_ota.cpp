@@ -1210,6 +1210,7 @@ void streetCalSend(uint8_t num) {
 }
 }  // namespace
 
+
 static const char DRIVE_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1217,8 +1218,12 @@ static const char DRIVE_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>ESP32-S3 控车测试</title>
 <style>
-*{box-sizing:border-box;user-select:none;-webkit-user-select:none;touch-action:none}
+*{box-sizing:border-box;user-select:none;-webkit-user-select:none}
+/* v2.3.2-rc44: 页面变长后必须能竖向滚动；touch-action:none 只留给按键/滑条，否则整页滑不动 */
+html,body{overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y}
 body{margin:0;padding:10px;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;font-size:14px}
+button,.dpad button,.rpad button{touch-action:manipulation}
+input[type=range]{touch-action:pan-y}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 .card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:10px;margin-bottom:8px}
 input,select,button{font-size:14px;border-radius:8px;border:1px solid #475569;padding:8px 10px;background:#0f172a;color:#f8fafc}
@@ -1450,7 +1455,14 @@ void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYP
   };
   http.collectHeaders(hdrs, 6);
   http.on("/", HTTP_GET, []() {
+    Serial.printf("[HTTP] GET / from %s, page=%u B\n",
+                  http.client().remoteIP().toString().c_str(),
+                  static_cast<unsigned>(strlen_P(DRIVE_INDEX_HTML)));
     http.send_P(200, "text/html; charset=utf-8", DRIVE_INDEX_HTML);
+  });
+  http.on("/ping", HTTP_GET, []() {
+    Serial.printf("[HTTP] ping from %s\n", http.client().remoteIP().toString().c_str());
+    http.send(200, "text/plain", "ok");
   });
   http.on("/api/ota", HTTP_POST, []() {
     if (otaRejected || !otaInProgress) {
@@ -1463,11 +1475,14 @@ void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYP
   }, handleHttpOtaUpload);
   streetCalLoad();  // v2.3.2-rc43: 街道标定参数（Serial 已就绪，日志可见）
   http.begin();
+  Serial.printf("[HTTP] softAP=%s apStarted=%d port=80\n",
+                WiFi.softAPIP().toString().c_str(), static_cast<int>(apStarted));
 }
 
 void netOtaLoop() {
   ws.loop();
   http.handleClient();
+
 
   int pktSize = udp.parsePacket();
   while (pktSize > 0) {
