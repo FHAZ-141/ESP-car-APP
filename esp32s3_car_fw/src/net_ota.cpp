@@ -1,5 +1,13 @@
 #include "net_ota.h"
 #include "car_config.h"
+#include "street_tuning.h"
+
+// 定义在文件后段（网页 HTML 之前），此处前向声明供 WS 命令分支使用
+namespace {
+void streetCalLoad();
+bool streetCalSave();
+void streetCalSend(uint8_t num);
+}  // namespace
 #include "hw_drivers.h"
 #include "light_pal_persist.h"
 #include "light_persist.h"
@@ -915,6 +923,42 @@ void handleWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) 
     } else {
       ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"gyro_cal\",\"reason\":\"MUST_LOCK_Q1_FIRST\"}");
     }
+  } else if (strcmp(cmd, "street_cal_get") == 0) {
+    streetCalSend(num);
+  } else if (strcmp(cmd, "street_cal_set") == 0) {
+    // 单个键：{cmd:'street_cal_set', key:'yaw_kp', value:0.9}
+    int applied = 0;
+    float lastVal = 0.0f;
+    const char* key = doc["key"] | "";
+    if (strlen(key) > 0 && !doc["value"].isNull()) {
+      const int idx = streetTuningIndexOf(key);
+      if (idx < 0) {
+        ws.sendTXT(num, "{\"type\":\"err\",\"cmd\":\"street_cal_set\",\"reason\":\"UNKNOWN_KEY\"}");
+        return;
+      }
+      lastVal = streetTuningSetIndex(idx, doc["value"].as<float>() * 1.0f);
+      applied = 1;
+    } else if (doc["params"].is<JsonObject>()) {
+      for (JsonPair kv : doc["params"].as<JsonObject>()) {
+        if (streetTuningSetKey(kv.key().c_str(), kv.value().as<float>())) {
+          lastVal = kv.value().as<float>();
+          ++applied;
+        }
+      }
+    }
+    char ackBuf[160];
+    snprintf(ackBuf, sizeof(ackBuf),
+             "{\"type\":\"ack\",\"cmd\":\"street_cal_set\",\"n\":%d,\"value\":%.3f}",
+             applied, static_cast<double>(lastVal));
+    ws.sendTXT(num, ackBuf);
+  } else if (strcmp(cmd, "street_cal_save") == 0) {
+    const bool ok = streetCalSave();
+    ws.sendTXT(num, ok ? "{\"type\":\"ack\",\"cmd\":\"street_cal_save\"}"
+                       : "{\"type\":\"err\",\"cmd\":\"street_cal_save\",\"reason\":\"NVS_WRITE_FAILED\"}");
+  } else if (strcmp(cmd, "street_cal_reset") == 0) {
+    streetTuningReset();
+    streetCalSave();
+    streetCalSend(num);
   } else if (strcmp(cmd, "set_cred") == 0) {
     if (gEngine->getSafetyState() == STATE_LOCKED || gEngine->getSafetyState() == STATE_FAULT_LATCHED) {
       const char* newPin = doc["newPin"] | "";
@@ -1094,6 +1138,78 @@ bool netTakeUdpRxTimestamp(uint32_t& outRxUs) {
   return got;
 }
 
+
+// ---------- 街道标定（T-016）：NVS 持久化 + 网页/WS 接口 ----------
+namespace {
+struct StreetCalBlob {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t count;
+  float v[ST_TUNE_COUNT];
+};
+constexpr uint32_t kStreetCalMagic = 0x53545254UL;  // 'STRT'
+constexpr uint16_t kStreetCalVer = 1;
+
+void streetCalLoad() {
+  Preferences prefs;
+  if (!prefs.begin("street", true)) {
+    Serial.println("[CAL] NVS 无街道参数命名空间，用出厂默认");
+    streetTuningReset();
+    return;
+  }
+  StreetCalBlob blob{};
+  const size_t got = prefs.getBytesLength("tune");
+  const size_t want = sizeof(blob);
+  bool ok = (got == want);
+  if (ok) ok = (prefs.getBytes("tune", &blob, want) == want);
+  prefs.end();
+  if (!ok || blob.magic != kStreetCalMagic || blob.count != ST_TUNE_COUNT) {
+    Serial.println("[CAL] NVS 无有效街道参数，用出厂默认");
+    streetTuningReset();
+    return;
+  }
+  streetTuningFromArray(blob.v);
+  Serial.printf("[CAL] 已载入街道参数 Kp=%.2f Ki=%.2f servo=%.1f\n",
+                streetTuning().yawKp, streetTuning().yawKi, streetTuning().servoRate);
+}
+
+bool streetCalSave() {
+  StreetCalBlob blob{};
+  blob.magic = kStreetCalMagic;
+  blob.version = kStreetCalVer;
+  blob.count = ST_TUNE_COUNT;
+  streetTuningToArray(blob.v);
+  Preferences prefs;
+  if (!prefs.begin("street", false)) return false;
+  const size_t wrote = prefs.putBytes("tune", &blob, sizeof(blob));
+  prefs.end();
+  return wrote == sizeof(blob);
+}
+
+// 把当前参数与元数据打包成一条 street_cal 消息
+void streetCalSend(uint8_t num) {
+  JsonDocument doc;
+  doc["type"] = "street_cal";
+  JsonArray arr = doc["params"].to<JsonArray>();
+  for (int i = 0; i < ST_TUNE_COUNT; ++i) {
+    const StreetTuneMeta& m = streetTuningMeta(i);
+    JsonObject o = arr.add<JsonObject>();
+    o["key"] = m.key;
+    o["label"] = m.label;
+    o["group"] = m.group;
+    o["unit"] = m.unit;
+    o["min"] = m.minV;
+    o["max"] = m.maxV;
+    o["step"] = m.step;
+    o["primary"] = m.primary;
+    o["value"] = roundf(streetTuningByIndex(i) * 1000.0f) / 1000.0f;
+  }
+  String out;
+  serializeJson(doc, out);
+  ws.sendTXT(num, out);
+}
+}  // namespace
+
 static const char DRIVE_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1157,6 +1273,24 @@ button:active{transform:scale(0.96);opacity:0.9}
     <button class="sec" onclick="sendCmd({cmd:'gyro_cal'})">水平校准</button>
   </div>
 </div>
+<div class="card" id="calCard">
+  <div class="row" style="justify-content:space-between">
+    <b>街道标定</b>
+    <span id="calMsg" class="badge">未载入</span>
+  </div>
+  <div class="tel" style="grid-template-columns:repeat(4,1fr);margin-bottom:8px">
+    <div>横摆<b id="cYaw">--</b></div>
+    <div>航向<b id="cEst">--</b></div>
+    <div>侧滑<b id="cSlip">--</b></div>
+    <div>轮速<b id="cRpm">--</b></div>
+  </div>
+  <div class="row">
+    <button class="sec" onclick="calGet()">读取参数</button>
+    <button class="ok" onclick="sendCmd({cmd:'street_cal_save'})">保存到闪存</button>
+    <button class="warn" onclick="sendCmd({cmd:'street_cal_reset'})">恢复默认</button>
+  </div>
+  <div id="calWrap" style="margin-top:6px"></div>
+</div>
 <div class="pads">
   <div class="dpad">
     <div></div><button data-k="fwd">▲</button><div></div>
@@ -1187,12 +1321,16 @@ function toggleConn(){
   ws.onmessage=(e)=>{
     try{
       const d=JSON.parse(e.data);
-      if(d.type==='auth_ok'){authed=true;btnConn.textContent='断开';setBadge('已连接','b-ok');}
+      if(d.type==='auth_ok'){authed=true;btnConn.textContent='断开';setBadge('已连接','b-ok');setTimeout(calGet,200);}
       else if(d.type==='auth_err'){setBadge(d.reason||'认证失败','b-err');ws.close();}
+      else if(d.type==='street_cal'){calRender(d.params||[]);}
       else if(d.type==='tel'){
         tV.textContent=(d.vbat??0).toFixed(1)+'V';
         tC.textContent=(d.curr??0).toFixed(1)+'A';
         tT.textContent=(d.tiltDeg??0).toFixed(1)+'°';
+        cYaw.textContent=(d.yawRateDps??0).toFixed(1); cEst.textContent=(d.yawEstDeg??0).toFixed(1);
+        cSlip.textContent=(d.slipEstDeg??0).toFixed(1);
+        if(d.wheelRpm)cRpm.textContent=d.wheelRpm.map(v=>Math.round(v)).join('/');
         const sn=['LOCK','ARM','SOFT','FAULT'];
         tS.textContent=sn[d.state]??d.state;
         let msg=d.q1Cmd?'已解锁':(d.state===3?'故障锁存':'已锁定');
@@ -1210,6 +1348,36 @@ function toggleConn(){
   };
 }
 function sendCmd(o){if(ws&&authed)ws.send(JSON.stringify(o));}
+let calLoaded=false;
+function calGet(){sendCmd({cmd:'street_cal_get'});}
+function calRender(list){
+  calLoaded=true;
+  const wrap=document.getElementById('calWrap');
+  const groups={};
+  list.forEach(p=>{(groups[p.group]=groups[p.group]||[]).push(p);});
+  wrap.innerHTML='';
+  Object.keys(groups).forEach(g=>{
+    const h=document.createElement('div');
+    h.className='row';h.style.margin='6px 0 2px';h.innerHTML='<span class="badge">'+g+'</span>';
+    wrap.appendChild(h);
+    groups[g].forEach(p=>{
+      const row=document.createElement('div');
+      row.className='row';row.style.margin='4px 0';
+      const id='cp_'+p.key;
+      row.innerHTML='<label style="flex:1;min-width:150px">'+(p.primary?'★ ':'')+p.label+
+        ' <b id="'+id+'_v" style="color:#38bdf8">'+p.value+'</b>'+(p.unit?(' '+p.unit):'')+'</label>';
+      const r=document.createElement('input');
+      r.type='range';r.id=id;r.min=p.min;r.max=p.max;r.step=p.step;r.value=p.value;
+      r.style.width='150px';
+      r.oninput=()=>{document.getElementById(id+'_v').textContent=r.value;
+        sendCmd({cmd:'street_cal_set',key:p.key,value:+r.value});};
+      row.appendChild(r);
+      wrap.appendChild(row);
+    });
+  });
+  calMsg.textContent='已载入 '+list.length+' 项';calMsg.className='badge b-ok';
+}
+
 function sendUnlock(){Object.keys(hold).forEach(k=>hold[k]=0);unlockPulse=2;}
 function sendEstop(){Object.keys(hold).forEach(k=>hold[k]=0);estopPulse=2;}
 function sendFan(){sendCmd({cmd:'set_fan',duty:+fan.value});}
@@ -1248,6 +1416,7 @@ setInterval(()=>{
 </html>)rawliteral";
 
 void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYPE* mux) {
+
   gEngine = engine;
   gTel    = sharedTel;
   gMux    = mux;
@@ -1292,6 +1461,7 @@ void netOtaInit(MotionSafetyEngine* engine, CarTelemetry* sharedTel, portMUX_TYP
       ESP.restart();
     }
   }, handleHttpOtaUpload);
+  streetCalLoad();  // v2.3.2-rc43: 街道标定参数（Serial 已就绪，日志可见）
   http.begin();
 }
 

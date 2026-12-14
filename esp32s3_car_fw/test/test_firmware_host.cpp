@@ -19,6 +19,7 @@
 #include "car_state.h"
 #include "car_config.h"
 #include "lighting_engine.h"
+#include "street_tuning.h"
 #include "lighting_matrix.h"
 #include "light_pal_persist.h"
 #include "light_persist.h"
@@ -108,6 +109,57 @@ static bool isCoast(const MotorCommand& c) {
     if (c.pwmOut[i] != 0 || c.bridgeMode[i] != BRIDGE_COAST || c.targetRpm[i] != 0.0f) return false;
   }
   return true;
+}
+
+
+// ---------- v2.3.2-rc43: 街道标定参数（T-016 运行时化） ----------
+static void testStreetTuning() {
+  section("Street tuning: 默认值=常量、clamp、数组往返、复位");
+  const StreetTuning d = streetTuningDefaults();
+  CHECK_NEAR(d.wheelbaseM, STREET_WHEELBASE_M, 1e-6f);
+  CHECK_NEAR(d.trackWidthM, STREET_TRACK_WIDTH_M, 1e-6f);
+  CHECK_NEAR(d.maxSteerDeg, STREET_MAX_STEER_DEG, 1e-6f);
+  CHECK_NEAR(d.steerDeadband, STREET_STEER_DEADBAND, 1e-6f);
+  CHECK_NEAR(d.steerExpo, STREET_STEER_EXPO, 1e-6f);
+  CHECK_NEAR(d.servoRate, STREET_SERVO_RATE, 1e-6f);
+  CHECK_NEAR(d.coastRetain, STREET_COAST_RETAIN, 1e-6f);
+  CHECK_NEAR(d.yawGain, STREET_YAW_GAIN, 1e-6f);
+  CHECK_NEAR(d.maxYawDps, STREET_MAX_YAW_DPS, 1e-6f);
+  CHECK_NEAR(d.yawKp, STREET_YAW_KP, 1e-6f);
+  CHECK_NEAR(d.yawKi, STREET_YAW_KI, 1e-6f);
+  CHECK_NEAR(d.yawKd, STREET_YAW_KD, 1e-6f);
+  CHECK_NEAR(d.yawIntegMax, STREET_YAW_INTEG_MAX, 1e-6f);
+  CHECK_NEAR(d.maxDiffFrac, STREET_MAX_DIFF_FRAC, 1e-6f);
+  CHECK_NEAR(d.rearDiffRatio, STREET_REAR_DIFF_RATIO, 1e-6f);
+  CHECK_NEAR(d.hsFadeStart, STREET_HIGH_SPEED_FADE_START, 1e-6f);
+  CHECK_NEAR(d.hsFadeAmt, STREET_HIGH_SPEED_FADE_AMT, 1e-6f);
+  CHECK_NEAR(d.tsmGainScale, STREET_TSM_GAIN_SCALE, 1e-6f);
+
+  streetTuningReset();
+  CHECK(streetTuningIndexOf("yaw_kp") == ST_TUNE_YAW_KP);
+  CHECK(streetTuningIndexOf("nope") < 0);
+
+  const StreetTuneMeta& m = streetTuningMeta(ST_TUNE_YAW_KP);
+  CHECK(streetTuningSetKey("yaw_kp", 99.0f));
+  CHECK_NEAR(streetTuning().yawKp, m.maxV, 1e-6f);
+  CHECK(streetTuningSetKey("yaw_kp", -5.0f));
+  CHECK_NEAR(streetTuning().yawKp, m.minV, 1e-6f);
+
+  const float before = streetTuning().yawKi;
+  CHECK(!streetTuningSetKey("does_not_exist", 1.0f));
+  CHECK_NEAR(streetTuning().yawKi, before, 1e-6f);
+
+  float buf[ST_TUNE_COUNT];
+  streetTuningReset();
+  streetTuningToArray(buf);
+  buf[ST_TUNE_YAW_KI] = 3.5f;
+  streetTuningFromArray(buf);
+  CHECK_NEAR(streetTuning().yawKi, 3.5f, 1e-6f);
+
+  streetTuningReset();
+  CHECK_NEAR(streetTuning().yawKi, STREET_YAW_KI, 1e-6f);
+  CHECK_NEAR(streetTuning().yawKp, STREET_YAW_KP, 1e-6f);
+  endSection();
 }
 
 int main() {
@@ -2262,6 +2314,9 @@ int main() {
     CHECK(!light_pal_persist::takeDirty(g));
   }
   endSection();
+
+  // v2.3.2-rc43: 街道标定参数（T-016）
+  testStreetTuning();
 
   // -------------------------------------------------------------------------
   std::cout << "\n============================================================\n";
