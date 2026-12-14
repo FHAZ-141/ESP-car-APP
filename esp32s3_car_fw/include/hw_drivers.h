@@ -57,3 +57,5 @@ void hwBuzzerEmergencySilence();                              // ESTOP hook: abo
 
 void hwSetVehicleLocked(bool locked);
 void hwRunUsbBenchSelfTest(char cmd);
+bool hwBenchTelemetryEnabled();
+void hwToggleBenchTelemetry();

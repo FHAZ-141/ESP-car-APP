@@ -183,7 +183,7 @@ void setup() {
 
   xTaskCreatePinnedToCore(taskControlCore1,  "TaskControl",  6144, nullptr, 4, nullptr, 1);
   xTaskCreatePinnedToCore(taskLightingCore1, "TaskLighting", 6144, nullptr, 2, nullptr, 1);
-  Serial.printf("ESP32-S3 4WD RC Firmware v%s Ready. USB Bench Keys: [i]=I2C [e]=Encoders [t]=Temp/INA [b]=Buzzer\n",
+  Serial.printf("ESP32-S3 4WD RC Firmware v%s Ready. USB Bench Keys: [i]=I2C [e]=Encoders [t]=Temp/INA [b]=Buzzer [c]=Telemetry [k]=ToneLadder\n",
                 FW_VERSION_STR);
 }
 
@@ -194,6 +194,25 @@ void loop() {
     hwBuzzerEmergencySilence();
   }
   hwBuzzerTick();
+
+  // 标定用遥测（bench 键 'c' 开关，5 Hz）：只读 gTel，不参与任何控制决策。
+  if (hwBenchTelemetryEnabled()) {
+    static uint32_t lastTelPrintMs = 0;
+    const uint32_t nowMs = millis();
+    if (nowMs - lastTelPrintMs >= 200u) {
+      lastTelPrintMs = nowMs;
+      Serial.printf(
+          "[TEL] t=%lu st=%u md=%u gr=%u rpm=%d,%d,%d,%d yaw=%.1f est=%.1f slip=%.1f "
+          "vb=%.2f ia=%.2f brk=%u hb=%u\n",
+          (unsigned long)nowMs, (unsigned)gTel.safetyState, (unsigned)gTel.activeMode,
+          (unsigned)gTel.activeGear,
+          (int)lroundf(gTel.wheelRpm[0]), (int)lroundf(gTel.wheelRpm[1]),
+          (int)lroundf(gTel.wheelRpm[2]), (int)lroundf(gTel.wheelRpm[3]),
+          (double)gTel.yawRateDps, (double)gTel.yawEstDeg, (double)gTel.slipEstDeg,
+          (double)gTel.vbatV, (double)gTel.currA, (unsigned)gTel.brakeRaw,
+          gTel.handbrakeOn ? 1u : 0u);
+    }
+  }
   hwSetVehicleLocked(gEngine.getSafetyState() == STATE_LOCKED);
   // Fan policy: a locked / latched car must not keep blowing. Force 0 % in LOCKED and
   // FAULT_LATCHED; only ARMED / SOFT_BRAKE pass the UI duty through. No deep sleep here,

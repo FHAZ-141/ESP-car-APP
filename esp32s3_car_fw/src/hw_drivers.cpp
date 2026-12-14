@@ -914,8 +914,21 @@ void hwBuzzerTick() {
 
 void hwSetVehicleLocked(bool locked) { gVehicleLocked = locked; }
 
+// 标定用：5 Hz 串口遥测开关（bench 键 'c'）。只影响串口打印，不参与控制。
+static bool gBenchTelOn = false;
+
+bool hwBenchTelemetryEnabled() { return gBenchTelOn; }
+
+void hwToggleBenchTelemetry() {
+  gBenchTelOn = !gBenchTelOn;
+}
+
 void hwRunUsbBenchSelfTest(char cmd) {
-  if (cmd == 'i') {
+  if (cmd == 'c') {
+    hwToggleBenchTelemetry();
+    Serial.printf("[BENCH] Telemetry \%s (5 Hz, press c again to stop)\n",
+                  hwBenchTelemetryEnabled() ? "ON" : "OFF");
+  } else if (cmd == 'i') {
     Serial.printf("[BENCH] I2C MPU6050=%s(link=%d,fail=%u) INA226=%s(link=%d,fail=%u)\n",
                   imuPresent ? "OK" : "MISSING", imuLinkOk ? 1 : 0, (unsigned)imuFailStreak,
                   inaPresent ? "OK" : "MISSING", inaLinkOk ? 1 : 0, (unsigned)inaFailStreak);
