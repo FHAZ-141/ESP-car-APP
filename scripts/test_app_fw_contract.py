@@ -226,8 +226,8 @@ _fw_code_m = re.search(r'#define\s+FW_VERSION_CODE\s+(\d+)U', fw_cfg)
 _fw_str_m = re.search(r'#define\s+FW_VERSION_STR\s+"([^"]+)"', fw_cfg)
 check(_fw_code_m is not None and int(_fw_code_m.group(1)) >= 232,
       'firmware version code advanced past 231 (rc2 fixes and later)')
-check(_fw_str_m is not None and _fw_str_m.group(1).startswith('2.3.'),
-      'firmware version string follows 2.3.x alongside the code')
+check(_fw_str_m is not None and _fw_str_m.group(1).startswith(('2.3.', '3.')),
+      'firmware version string follows 2.3.x/3.x alongside the code')
 check('netOtaApplyModeLight' in fw_net and 'mode-bind apply' in fw_net,
       'firmware still owns mode-bind light application (App defers to it)')
 check('persist' in doc, 'Doc documents set_light.persist contract')

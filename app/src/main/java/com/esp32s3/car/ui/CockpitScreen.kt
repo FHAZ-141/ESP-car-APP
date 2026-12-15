@@ -1,44 +1,78 @@
 package com.esp32s3.car.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.invisibleToUser
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -47,31 +81,44 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.esp32s3.car.audio.BuzzerNote
-import com.esp32s3.car.protocol.*
+import com.esp32s3.car.protocol.BuzzerImportState
+import com.esp32s3.car.protocol.BuzzerStreamState
+import com.esp32s3.car.protocol.CachedFirmwareMeta
+import com.esp32s3.car.protocol.CarProtocolConfig
+import com.esp32s3.car.protocol.CarProtocolConfig.TELEMETRY_SMOOTH_RATE
+import com.esp32s3.car.protocol.DriveModePreset
+import com.esp32s3.car.protocol.MacroPreset
+import com.esp32s3.car.protocol.SafetyState
+import com.esp32s3.car.protocol.SongListState
+import com.esp32s3.car.protocol.TelemetryState
+import com.esp32s3.car.protocol.UpdateManifest
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
-/**
- * 虚拟摇杆的几何常量（单位：摇杆外框直径 D）。
- * 行程 0.32D + 旋钮半径 0.18D = 0.50D = 外框半径，恰好贴到内沿，不会越界。
- * 原来的 0.34D 行程 + 0.36D 直径旋钮 = 0.52D > 0.50D，几何上必然溢出被裁。
- */
-private const val StickTravelRatio = 0.32f
-private const val KnobDiameterRatio = 0.36f
+private class SmoothTelemetryHolder {
+    var animTimeSec: Float = 0f
+    val wheelRpm = FloatArray(4)
+    var yawRateDps: Float = 0f
+    var yawEstDeg: Float = 0f
+    var slipEstDeg: Float = 0f
+    var tiltDeg: Float = 0f
+    var unlockCharge: Float = 0f
+    var armedFlash: Float = 0f
+    var estopFlash: Float = 0f
+    var shockwave: Float = 0f
+}
 
-
-/** 顶栏（HudPill/MinCriticalTouchTarget + 8dp 内外距）保留高度：遮罩与抽屉都从这条线往下开始 */
-// [评审B] 这里原来有一个零引用的 `TopHudReservedHeight = 72.dp` 副本，已删除：
-// 顶栏让位高度的单一来源是 CockpitTheme.kt 的 TopHudBarReserve。
+private data class MechaToastBanner(
+    val id: Long,
+    val tag: String,
+    val message: String,
+    val rightTag: String,
+    val accent: Color,
+)
 
 @Composable
 fun CockpitRootScreen(
@@ -108,7 +155,6 @@ fun CockpitRootScreen(
     onSaveLightingAsDefault: () -> Unit,
     modeLightBinds: List<Int>,
     onBindModeLight: (driveMode: Int, lightMode: Int) -> Unit,
-    /** v2.3.2-rc7：每灯效三色（mode -> [bg, primary, secondary]） */
     modePalettes: Map<Int, List<String>> = emptyMap(),
     onModePalette: (
         mode: Int?,
@@ -118,8 +164,6 @@ fun CockpitRootScreen(
         reset: Boolean,
         persist: Boolean
     ) -> Unit = { _, _, _, _, _, _ -> },
-    // 批次 6：车热点无外网时的两条可执行出路（网络设置 / 已缓存固件），
-    // 由 MainActivity 的 openNetworkSettingsForUpdate / useCachedFirmwareFromDrawer 提供
     onOpenNetworkSettings: () -> Unit,
     onUseCachedFirmware: () -> Unit,
     onSelectGear: (Int) -> Unit,
@@ -134,7 +178,6 @@ fun CockpitRootScreen(
     onHornWarn: () -> Unit,
     onPlaySong: () -> Unit,
     onPlayBuzzerSeq: (List<Pair<Int, Int>>) -> Unit,
-    /** v2.3.1 歌曲导入（透传给抽屉的导入面板） */
     buzzerImport: BuzzerImportState = BuzzerImportState(),
     buzzerStream: BuzzerStreamState = BuzzerStreamState(),
     onImportMidi: () -> Unit = {},
@@ -143,7 +186,6 @@ fun CockpitRootScreen(
     onStopBuzzerPreview: () -> Unit = {},
     onSendBuzzerStream: (List<BuzzerNote>) -> Unit = {},
     onSendBuzzerAbort: () -> Unit = {},
-    /** v2.3.1 车端 NVS 歌单 */
     songList: SongListState = SongListState(),
     onSongSave: (Int, String, List<BuzzerNote>) -> Unit = { _, _, _ -> },
     onSongPlay: (Int) -> Unit = {},
@@ -177,480 +219,765 @@ fun CockpitRootScreen(
     onInstallAppUpdate: () -> Unit,
     onCacheFirmware: () -> Unit,
     onStartCachedFirmwareOta: () -> Unit,
-    onTouchAxes: (throttle: Int, brake: Int, steer: Int, strafe: Int, handbrake: Boolean) -> Unit
+    onTouchAxes: (throttle: Int, brake: Int, steer: Int, strafe: Int, handbrake: Boolean) -> Unit,
+    mechaThemeId: String = "acid",
+    onSelectMechaTheme: (String) -> Unit = {},
+    fxLite: Boolean = false,
+    onToggleFxLite: (Boolean) -> Unit = {},
+    safetyEvents: List<SafetyEventEntry> = emptyList(),
+    haptics: MechaHaptics? = null,
 ) {
-    val palette = if (activeMode.isMecanum) CockpitThemes.MecanumTactileCyan else CockpitThemes.DriftArcadeWhiteYellow
+    val activeSlotHexes = modePalettes[lightMode]
+    val carBgColor = MechaPalettes.parseHexColorOr(activeSlotHexes?.getOrNull(0), Color(0xFF102030))
+    val carPrimaryColor = MechaPalettes.parseHexColorOr(
+        if (lightMode == 4) customColorHex else activeSlotHexes?.getOrNull(1),
+        MechaPalettes.Acid.accent,
+    )
+    val carSecondaryColor = MechaPalettes.parseHexColorOr(
+        activeSlotHexes?.getOrNull(2),
+        MechaPalettes.Acid.accent2,
+    )
+    val matrixColor = MechaPalettes.parseHexColorOr(matrixColorHex, Color(0xFFFFD600))
+
+    val mechaAccent = remember(mechaThemeId, carPrimaryColor, carSecondaryColor) {
+        MechaPalettes.resolve(mechaThemeId, carPrimaryColor, carSecondaryColor)
+    }
+    val palette = remember(mechaAccent, activeMode.isMecanum) {
+        CockpitThemes.fromMecha(mechaAccent, isArcade = !activeMode.isMecanum)
+    }
+
     var drawerOpen by remember { mutableStateOf(false) }
     var drawerTab by remember { mutableIntStateOf(0) }
     var simLayer by remember { mutableIntStateOf(0) }
-    var statusDetailsExpanded by remember { mutableStateOf(false) }
+    var authDialogOpen by remember { mutableStateOf(false) }
 
-    // 合并双摇杆与手刹触控状态，避免单侧松手覆盖另一侧输入
     var touchThrottle by remember { mutableIntStateOf(0) }
     var touchBrake by remember { mutableIntStateOf(0) }
     var touchSteer by remember { mutableIntStateOf(0) }
-    var touchStrafe by remember { mutableIntStateOf(0) }
     var touchHandbrake by remember { mutableStateOf(false) }
 
-    fun pushTouch() {
-        onTouchAxes(touchThrottle, touchBrake, touchSteer, touchStrafe, touchHandbrake)
+    var unlockChargingActive by remember { mutableStateOf(false) }
+    var showArmedStamp by remember { mutableStateOf(false) }
+    var unlockBeaconActive by remember { mutableStateOf(false) }
+    var transientBanner by remember { mutableStateOf<MechaToastBanner?>(null) }
+
+    val scope = rememberCoroutineScope()
+    val bannerProgress = remember { Animatable(0f) }
+
+    val smoothHolder = remember { SmoothTelemetryHolder() }
+    val frameTickState = remember { mutableIntStateOf(0) }
+    val latestTelemetry = remember { mutableStateOf(telemetry) }
+    latestTelemetry.value = telemetry
+
+    // 保留为 State<Float> 对象，绝不在根 Composable 读取 .value，只在子 Canvas draw 阶段读取（0 顶层重组）
+    val infinite = rememberInfiniteTransition(label = "mechaInf")
+    val rimFlowState = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(4500, easing = LinearEasing), RepeatMode.Restart),
+        label = "rimFlow",
+    )
+    val ringSpinState = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(24000, easing = LinearEasing), RepeatMode.Restart),
+        label = "ringSpin",
+    )
+    val hazardState = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
+        label = "hazard",
+    )
+    val sheenState = infinite.animateFloat(
+        initialValue = -0.5f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(tween(3600, easing = LinearEasing), RepeatMode.Restart),
+        label = "sheen",
+    )
+
+    fun pushBanner(tag: String, msg: String, rightTag: String = "50Hz UDP", accent: Color = palette.accent) {
+        transientBanner = MechaToastBanner(System.currentTimeMillis(), tag, msg, rightTag, accent)
     }
 
-    fun clearLocalTouch() {
-        touchThrottle = 0
-        touchBrake = 0
-        touchSteer = 0
-        touchStrafe = 0
-        touchHandbrake = false
-    }
-
-    // [P0-6] 返回键：原来完全没有拦截。抽屉打开时按返回会直接退出 Activity
-    // （onStop → 撤销控制租约），用户会以为"点一下就掉线了"。
-    // 现在按优先级逐层收：先关动作预设浮层，再关抽屉，都没有才放行给系统。
-    BackHandler(enabled = drawerOpen || macroOpen) {
-        if (macroOpen) {
-            onMacroOpenChange(false)
-        } else {
-            clearLocalTouch()
-            pushTouch()
-            drawerOpen = false
-        }
-    }
-
-    // [B-016] 屏幕级解锁进度（0..1）：由顶部按钮的长按计时回传，画在屏幕左右两边
-    var screenUnlockPct by remember { mutableFloatStateOf(0f) }
-
-    // 手柄从已连接变为断开时，同步清零本地触控缓存，防止切回脏触控轴
-    var prevGpConnected by remember { mutableStateOf(gamepadConnected) }
-    LaunchedEffect(gamepadConnected) {
-        if (prevGpConnected && !gamepadConnected) {
-            clearLocalTouch()
-        }
-        prevGpConnected = gamepadConnected
-    }
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(palette.bgTop, palette.bgBottom)))
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-    ) {
-        // [T-008] 形态判定带迟滞：宽高比贴着 1.35 / 1.75 抖动时不再在两种形态间闪跳。
-        var lastForm by remember { mutableStateOf(classifyFormFactor(maxWidth.value, maxHeight.value)) }
-        val form = classifyFormFactorStable(maxWidth.value, maxHeight.value, lastForm)
-        if (form != lastForm) lastForm = form
-        // [D5 评审] 短标签按可用宽度而非形态判定：1.35–1.44 的窄 WIDE_TABLET 也受益。
-        // 注意必须在 BoxWithConstraints 直接作用域里算好，底栏调用点在更深一层 lambda，
-        // 那里 maxWidth 不在作用域（rc29 首版直接内联写导致编译失败）。
-        // [D5 短标签] 判定随字号系数放大：决定长标签会不会被截的是「它实际占多宽」，不是物理宽。
-        // 另加 ±16dp 回落带，避免分屏拖动时在阈值上反复切换标签集合。
-        val hudFontScale = minOf(LocalDensity.current.fontScale * fontScaleFor(form), 1.6f)
-        val compactLimit = 820.dp * hudFontScale
-        var lastCompact by remember { mutableStateOf(maxWidth < compactLimit) }
-        val compactLabels = if (lastCompact) maxWidth < compactLimit + 16.dp else maxWidth < compactLimit - 16.dp
-        if (compactLabels != lastCompact) lastCompact = compactLabels
-        val stickSize = when (form) {
-            // [B-007] 横屏手机中区净高约 163dp：摇杆 136 + 间距 4 + 标签 16 = 156，
-            // 再叠加底栏外边距就把「左右打方向」裁掉一半。收到 122 留出标签行。
-            CockpitFormFactor.ULTRA_WIDE_PHONE -> 122.dp
-            CockpitFormFactor.WIDE_TABLET -> 154.dp
-            CockpitFormFactor.SQUARE_FOLDABLE -> 142.dp
-        }
-        // [P1-1] 全站字号原本是绝对 sp，平板上与手机一样小。这里按形态抬高 fontScale，
-        // 一次性放大整棵树（各处 sp 字面量不动），并用 minOf 与系统字号封顶，避免撑破布局。
-        val baseDensity = LocalDensity.current
-        val scaledDensity = Density(
-            density = baseDensity.density,
-            fontScale = minOf(baseDensity.fontScale * fontScaleFor(form), 1.6f)
+    LaunchedEffect(transientBanner?.id) {
+        val current = transientBanner ?: return@LaunchedEffect
+        bannerProgress.snapTo(1f)
+        bannerProgress.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = MechaMotion.NOTIFICATION_AUTO_HIDE_MS.toInt(), easing = LinearEasing),
         )
-        // 抽屉宽度：平板给更宽，避免 fontScale 抬高后三颗 tab chip 换行
-        val drawerWidth = when (form) {
-            CockpitFormFactor.WIDE_TABLET -> 384.dp
-            CockpitFormFactor.SQUARE_FOLDABLE -> 356.dp
-            CockpitFormFactor.ULTRA_WIDE_PHONE -> 336.dp
+        if (transientBanner?.id == current.id) {
+            transientBanner = null
         }
+    }
 
-        CompositionLocalProvider(LocalDensity provides scaledDensity) {
-        Column(
+    var prevSafety by remember { mutableStateOf(telemetry.safetyState) }
+    LaunchedEffect(telemetry.safetyState) {
+        if (prevSafety != SafetyState.ARMED && telemetry.safetyState == SafetyState.ARMED) {
+            haptics?.unlockArmed()
+            pushBanner("UNIT-01 // ONLINE", "SYSTEM ARMED · 50Hz UDP 租约锁定 · 四驱差速动力就绪", "Q1 ON", MechaSafetyColors.Ok)
+            smoothHolder.armedFlash = 0.01f
+            smoothHolder.shockwave = 0.01f
+            showArmedStamp = true
+            delay(680)
+            showArmedStamp = false
+        }
+        prevSafety = telemetry.safetyState
+    }
+
+    LaunchedEffect(estopActive) {
+        if (estopActive) {
+            unlockChargingActive = false
+            smoothHolder.unlockCharge = 0f
+            smoothHolder.armedFlash = 0f
+            smoothHolder.shockwave = 0f
+            showArmedStamp = false
+            smoothHolder.estopFlash = 1f
+        }
+    }
+
+    LaunchedEffect(activeMode) {
+        if (activeMode == DriveModePreset.DRIFT_STREET && touchHandbrake) {
+            touchHandbrake = false
+            onTouchAxes(touchThrottle, touchBrake, touchSteer, 0, false)
+        }
+    }
+
+    val sessionBusy = remember(telemetry.lastAuthError) {
+        telemetry.lastAuthError?.contains("SESSION_BUSY", ignoreCase = true) == true
+    }
+    LaunchedEffect(sessionBusy) {
+        if (sessionBusy) authDialogOpen = true
+    }
+
+    val yawHistory = remember { mutableStateListOf<Float>() }
+    val slipHistory = remember { mutableStateListOf<Float>() }
+    LaunchedEffect(telemetry.yawRateDps, telemetry.slipEstDeg, gamepadConnected) {
+        if (gamepadConnected) {
+            yawHistory.add((telemetry.yawRateDps / 180f).coerceIn(-1f, 1f))
+            if (yawHistory.size > 36) yawHistory.removeAt(0)
+            slipHistory.add((telemetry.slipEstDeg / 45f).coerceIn(-1f, 1f))
+            if (slipHistory.size > 36) slipHistory.removeAt(0)
+        }
+    }
+
+    // 120fps VSYNC 指数平滑与零重组特效推进循环
+    LaunchedEffect(Unit) {
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                val dt = if (lastNanos == 0L) 1f / 60f else ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNanos = frameNanos
+                smoothHolder.animTimeSec += dt
+                val alpha = 1f - exp(-TELEMETRY_SMOOTH_RATE * dt)
+                val src = latestTelemetry.value
+                for (i in 0..3) {
+                    val target = src.wheelRpm.getOrElse(i) { 0 }.toFloat()
+                    smoothHolder.wheelRpm[i] += (target - smoothHolder.wheelRpm[i]) * alpha
+                }
+                smoothHolder.yawRateDps += (src.yawRateDps - smoothHolder.yawRateDps) * alpha
+                smoothHolder.yawEstDeg += (src.yawEstDeg - smoothHolder.yawEstDeg) * alpha
+                smoothHolder.slipEstDeg += (src.slipEstDeg - smoothHolder.slipEstDeg) * alpha
+                smoothHolder.tiltDeg += (src.tiltDeg - smoothHolder.tiltDeg) * alpha
+                if (smoothHolder.armedFlash > 0f) {
+                    smoothHolder.armedFlash += dt * 1.45f
+                    if (smoothHolder.armedFlash >= 1f) smoothHolder.armedFlash = 0f
+                }
+                if (smoothHolder.shockwave > 0f) {
+                    smoothHolder.shockwave += dt * 2.1f
+                    if (smoothHolder.shockwave >= 1.2f) smoothHolder.shockwave = 0f
+                }
+                if (smoothHolder.estopFlash > 0f) {
+                    smoothHolder.estopFlash = (smoothHolder.estopFlash - dt * 2.2f).coerceAtLeast(0f)
+                }
+                frameTickState.intValue++
+            }
+        }
+    }
+
+    BackHandler(enabled = drawerOpen || macroOpen || authDialogOpen) {
+        when {
+            authDialogOpen -> authDialogOpen = false
+            drawerOpen -> drawerOpen = false
+            macroOpen -> onMacroOpenChange(false)
+        }
+    }
+
+    // 全局 5 态安全外框色（1:1 `.screen[data-safety=...]`）
+    val screenFrameColor = when {
+        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> MechaSafetyColors.Danger
+        !telemetry.connected -> Color(0xFF475569)
+        telemetry.safetyState == SafetyState.SOFT_BRAKE -> MechaSafetyColors.Warn.copy(alpha = 0.85f)
+        telemetry.safetyState == SafetyState.LOCKED -> MechaSafetyColors.Locked.copy(alpha = 0.60f)
+        else -> palette.accent.copy(alpha = 0.40f)
+    }
+
+    CompositionLocalProvider(
+        LocalMechaAccent provides mechaAccent,
+        LocalFxLite provides fxLite,
+    ) {
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                // 抽屉打开时主页整列退出语义树：遮罩只挡触摸，TalkBack 仍会读到被遮住的摇杆/档位。
-                .semantics { if (drawerOpen) invisibleToUser() },
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .background(MechaSurfaces.BgBase)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .border(
+                    width = if (estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED) 2.dp else 1.5.dp,
+                    color = screenFrameColor,
+                ),
         ) {
-            // 1. 顶部三段常驻栏（左=纯状态安全态显示，中=电量+连接+租约，右=抽屉+锁车/解锁切换+ESTOP）
-            TopHudBar(
-                palette = palette,
-                telemetry = telemetry,
-                hasControlLease = hasControlLease,
-                leasePauseWarning = leasePauseWarning,
-                estopActive = estopActive,
-                unlockGate = unlockGate,
-                statusDetailsExpanded = statusDetailsExpanded,
-                onToggleStatusDetails = { statusDetailsExpanded = !statusDetailsExpanded },
-                onOpenFaults = {
-                    drawerTab = 2
-                    drawerOpen = true
-                    onMacroOpenChange(false)
-                },
-                onUnlock = {
-                    clearLocalTouch()
-                    onUnlock()
-                },
-                onUserLock = {
-                    clearLocalTouch()
-                    onUserLock()
-                },
-                onUnlockHint = onUnlockHint,
-                onUnlockProgress = onUnlockProgress,
-                onToggleDrawer = {
-                    drawerOpen = !drawerOpen
-                    if (drawerOpen) onMacroOpenChange(false)
-                },
-                onEstop = onEstop,
-                drawerOpen = drawerOpen,
-                onLocalUnlockProgress = { screenUnlockPct = it }
-            )
+            val rootMaxWidth = maxWidth
+            val wDp = rootMaxWidth.value
+            val hDp = maxHeight.value
+            var formFactor by remember { mutableStateOf(classifyFormFactor(wDp, hDp)) }
+            formFactor = classifyFormFactorStable(wDp, hDp, formFactor)
 
-            // 1.5 单告警优先级全宽条（EdgeTX 优先级：断连 > 故障 > 租约 > 解锁反馈 > 输入未回中）+ 按需次要详情
-            CockpitStatusBanner(
-                palette = palette,
-                telemetry = telemetry,
-                gamepadConnected = gamepadConnected,
-                hasControlLease = hasControlLease,
-                leasePauseWarning = leasePauseWarning,
-                inputsCentered = inputsCentered,
-                estopActive = estopActive,
-                unlockFeedback = unlockFeedback,
-                statusDetailsExpanded = statusDetailsExpanded,
-                onOpenFaults = {
-                    drawerTab = 2
-                    drawerOpen = true
-                    onMacroOpenChange(false)
-                },
-                onReconnect = onReconnect,
-                onForceTakeover = onForceTakeover
-            )
+            val isPhone = formFactor == CockpitFormFactor.ULTRA_WIDE_PHONE
+            val isTablet = formFactor == CockpitFormFactor.WIDE_TABLET
+            val baseDensity = LocalDensity.current
+            val cappedFontScale = (baseDensity.fontScale * fontScaleFor(formFactor)).coerceAtMost(1.42f)
 
-            // 2. 中间核心区（折叠屏上下分层，手机/平板三栏自适应）
-            if (form == CockpitFormFactor.SQUARE_FOLDABLE) {
-                Car3DViewport(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    palette = palette,
-                    telemetry = telemetry,
-                    activeMode = activeMode,
-                    gear = gear
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                        TouchControlStick(
-                            stickSize,
-                            palette,
-                            if (activeMode.isMecanum) "左右平移" else "左右打方向",
-                            if (activeMode.isMecanum) "左摇杆：控制左右平移" else "左摇杆：控制车轮左右打方向",
-                                enabled = !gamepadConnected
-                        ) { x, _ ->
-                            if (activeMode.isMecanum) {
-                                touchStrafe = (x * 1000).toInt()
-                            } else {
-                                touchSteer = (-x * 1000).toInt()
-                            }
-                            pushTouch()
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, cappedFontScale)
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // ===== 0. 全局 28dp 战术网格 + 3 处全息舞台环境光（1:1 `.screen::before`） =====
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val step = 28f * density
+                        val gridCol = palette.accent.copy(alpha = 0.042f)
+                        var x = 0f
+                        while (x < size.width) {
+                            drawLine(gridCol, Offset(x, 0f), Offset(x, size.height), 1f)
+                            x += step
                         }
-                        if (!activeMode.isMecanum) {
-                            HandbrakeHoldButton(palette = palette, active = touchHandbrake, enabled = !gamepadConnected) { pressed ->
-                                touchHandbrake = pressed
-                                pushTouch()
-                            }
+                        var y = 0f
+                        while (y < size.height) {
+                            drawLine(gridCol, Offset(0f, y), Offset(size.width, y), 1f)
+                            y += step
                         }
-                        TouchControlStick(
-                            stickSize,
-                            palette,
-                            when {
-                                activeMode.isMecanum -> "油门/原地转向"
-                                activeMode == DriveModePreset.DRIFT_AVCS -> "油门/刹车（AVCS）"
-                                else -> "油门/倒车"
-                            },
-                            "右摇杆：控制油门、刹车与倒车",
-                                enabled = !gamepadConnected
-                        ) { x, y ->
-                            if (activeMode.isMecanum) {
-                                touchThrottle = (y * 1000).toInt()
-                                touchSteer = (-x * 1000).toInt()
-                            } else if (activeMode == DriveModePreset.DRIFT_AVCS && y < 0f) {
-                                touchThrottle = 0
-                                touchBrake = (-y * 1000).toInt()
-                            } else {
-                                touchThrottle = (y * 1000).toInt()
-                                touchBrake = 0
-                            }
-                            pushTouch()
+                        if (!fxLite) {
+                            // 中心舞台泛光
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(palette.accent.copy(alpha = 0.11f), Color.Transparent),
+                                    center = Offset(size.width * 0.5f, size.height * 0.48f),
+                                    radius = size.minDimension * 0.65f,
+                                )
+                            )
+                            // 左上角泛光
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(palette.accent.copy(alpha = 0.08f), Color.Transparent),
+                                    center = Offset(size.width * 0.12f, size.height * 0.15f),
+                                    radius = size.minDimension * 0.42f,
+                                )
+                            )
+                            // 右下角 accent2 橙光
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(palette.accent2.copy(alpha = 0.09f), Color.Transparent),
+                                    center = Offset(size.width * 0.88f, size.height * 0.85f),
+                                    radius = size.minDimension * 0.46f,
+                                )
+                            )
                         }
-                }
-            } else {
-                Row(
-                    // [B-008] 右列贴屏缘太紧，两侧各留 8dp，摇杆与「按住手刹」不再顶到边
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                        TouchControlStick(
-                            stickSize,
-                            palette,
-                            if (activeMode.isMecanum) "左右平移" else "左右打方向",
-                            if (activeMode.isMecanum) "左摇杆：控制左右平移" else "左摇杆：控制车轮左右打方向",
-                                enabled = !gamepadConnected
-                        ) { x, _ ->
-                            if (activeMode.isMecanum) {
-                                touchStrafe = (x * 1000).toInt()
-                            } else {
-                                touchSteer = (-x * 1000).toInt()
-                            }
-                            pushTouch()
-                        }
-                    Car3DViewport(
-                        // [D5 评审] 视口原来只有 weight，矮屏下会被压到 0 且无守卫；
-                        // 加最小高度保证车模始终可见（超出时宁可轻微溢出）。
-                        modifier = Modifier.weight(1f).fillMaxHeight().requiredHeightIn(min = 140.dp),
-                        palette = palette,
-                        telemetry = telemetry,
-                        activeMode = activeMode,
-                        gear = gear
-                    )
-                    // [T-008] 平板宽屏余量改成右栏遥测，避免车模两侧空出 300dp
-                    if (form == CockpitFormFactor.WIDE_TABLET) {
-                        TabletTelemetryRail(
-                            modifier = Modifier.width(208.dp),
+                    }
+
+                    // ===== 1. 主界面纵向骨架（顶栏 + 中控区 + 底栏） =====
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        TopHudBar(
                             palette = palette,
                             telemetry = telemetry,
-                            activeMode = activeMode,
-                            gear = gear
+                            isPhone = isPhone,
+                            hasControlLease = hasControlLease,
+                            estopActive = estopActive,
+                            unlockGate = unlockGate,
+                            unlockBeaconActive = unlockBeaconActive,
+                            rimFlowProvider = { if (fxLite) 0f else rimFlowState.value },
+                            sheenProvider = { if (fxLite) -1f else sheenState.value },
+                            onFaultClick = {
+                                haptics?.click()
+                                drawerTab = 3
+                                drawerOpen = true
+                            },
+                            onConnectionClick = {
+                                haptics?.click()
+                                authDialogOpen = true
+                            },
+                            onDrawerToggle = {
+                                haptics?.click()
+                                drawerOpen = !drawerOpen
+                            },
+                            onUnlockHint = { hint ->
+                                haptics?.reject()
+                                onUnlockHint(hint)
+                                pushBanner("UNLOCK GATE", hint, "HOLD 1.5s", MechaSafetyColors.Warn)
+                            },
+                            onUnlockVisualCharge = { frac ->
+                                smoothHolder.unlockCharge = frac
+                                val activeNow = frac > 0.01f
+                                if (unlockChargingActive != activeNow) unlockChargingActive = activeNow
+                            },
+                            onUnlockProgressFraction = { frac ->
+                                val pct = if (frac <= 0f) -1 else (frac * 100f).roundToInt().coerceIn(0, 100)
+                                onUnlockProgress(pct)
+                                if (frac > 0.05f) haptics?.unlockPulse(frac)
+                            },
+                            onUnlockComplete = {
+                                unlockChargingActive = false
+                                smoothHolder.unlockCharge = 0f
+                                onUnlock()
+                            },
+                            onUserLock = {
+                                haptics?.click()
+                                onUserLock()
+                                pushBanner("STANDBY // LOCKED", "已切换至锁车安全态 (Q1 断开)", "Q1 OFF", MechaSafetyColors.Locked)
+                            },
+                            onEstop = {
+                                unlockChargingActive = false
+                                smoothHolder.unlockCharge = 0f
+                                smoothHolder.armedFlash = 0f
+                                smoothHolder.shockwave = 0f
+                                showArmedStamp = false
+                                smoothHolder.estopFlash = 1f
+                                haptics?.estopAlert()
+                                pushBanner("EMERGENCY // ESTOP", "ESTOP 急停锁存 · Q1 供电总线已切断", "FAULT LATCHED", MechaSafetyColors.Danger)
+                                onEstop()
+                            },
                         )
-                    }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (!activeMode.isMecanum) {
-                                HandbrakeHoldButton(palette = palette, active = touchHandbrake, enabled = !gamepadConnected) { pressed ->
-                                    touchHandbrake = pressed
-                                    pushTouch()
-                                }
-                            }
-                            TouchControlStick(
-                                stickSize,
-                                palette,
-                                when {
-                                    activeMode.isMecanum -> "油门/原地转向"
-                                    activeMode == DriveModePreset.DRIFT_AVCS -> "油门/刹车（AVCS）"
-                                    else -> "油门/倒车"
-                                },
-                                "右摇杆：控制油门、刹车与倒车",
-                                enabled = !gamepadConnected
-                            ) { x, y ->
-                                if (activeMode.isMecanum) {
-                                    touchThrottle = (y * 1000).toInt()
-                                    touchSteer = (-x * 1000).toInt()
-                                } else if (activeMode == DriveModePreset.DRIFT_AVCS && y < 0f) {
-                                    touchThrottle = 0
-                                    touchBrake = (-y * 1000).toInt()
-                                } else {
-                                    touchThrottle = (y * 1000).toInt()
-                                    touchBrake = 0
-                                }
-                                pushTouch()
+
+                        val middleMod = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isPhone) 10.dp else 16.dp, vertical = if (isPhone) 4.dp else 10.dp)
+
+                        val renderStateProvider = {
+                            val _tick = frameTickState.intValue
+                            MechaViewportRenderState(
+                                animTimeSec = smoothHolder.animTimeSec + (_tick * 0f),
+                                wheelRpm = smoothHolder.wheelRpm,
+                                yawRateDps = smoothHolder.yawRateDps,
+                                yawEstDeg = smoothHolder.yawEstDeg,
+                                slipEstDeg = smoothHolder.slipEstDeg,
+                                tiltDeg = smoothHolder.tiltDeg,
+                                fanDutyPct = telemetry.fanDutyPct,
+                                safetyState = telemetry.safetyState,
+                                lightMode = lightMode,
+                                lightBright = lightBright,
+                                carBgColor = carBgColor,
+                                carPrimaryColor = carPrimaryColor,
+                                carSecondaryColor = carSecondaryColor,
+                                turnMode = turnMode,
+                                brakeActive = touchBrake > 20,
+                                handbrakeActive = touchHandbrake,
+                                matrixEnabled = matrixEnabled,
+                                matrixRows = matrixRows,
+                                matrixColor = matrixColor,
+                                unlockChargeFraction = smoothHolder.unlockCharge,
+                                shockwaveProgress = smoothHolder.shockwave,
+                            )
+                        }
+
+                        val lockedTouchFeedback: () -> Unit = {
+                            haptics?.reject()
+                            pushBanner("LOCKED // 控车已锁定", "请按住右上角「长按 1.5s 解锁」上线 Q1 动力后再操作摇杆", "HOLD UNLOCK", MechaSafetyColors.Locked)
+                            scope.launch {
+                                unlockBeaconActive = true
+                                delay(1100)
+                                unlockBeaconActive = false
                             }
                         }
+
+                        val isDrivable = telemetry.connected && telemetry.safetyState == SafetyState.ARMED && !estopActive
+                        val ringSpinProvider: () -> Float = { if (fxLite) 0f else ringSpinState.value }
+
+                        if (formFactor == CockpitFormFactor.SQUARE_FOLDABLE) {
+                            Column(
+                                modifier = middleMod,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MechaChassisViewport(
+                                    palette = palette,
+                                    telemetry = telemetry,
+                                    driveMode = activeMode,
+                                    gear = gear,
+                                    compactOsd = true,
+                                    fxLite = fxLite,
+                                    renderStateProvider = renderStateProvider,
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(152.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    LeftControlZone(
+                                        palette = palette,
+                                        gamepadConnected = gamepadConnected,
+                                        isPhone = false,
+                                        stickSize = 132.dp,
+                                        drivable = isDrivable,
+                                        throttleValue = touchThrottle,
+                                        brakeValue = touchBrake,
+                                        ringSpinProvider = ringSpinProvider,
+                                        yawHistory = yawHistory,
+                                        slipHistory = slipHistory,
+                                        onLockedTouch = lockedTouchFeedback,
+                                        onThrottleBrake = { thr, brk ->
+                                            touchThrottle = thr; touchBrake = brk
+                                            onTouchAxes(thr, brk, touchSteer, 0, touchHandbrake)
+                                        },
+                                    )
+                                    HandbrakeHoldButton(
+                                        palette = palette,
+                                        active = touchHandbrake,
+                                        enabled = isDrivable,
+                                        streetBlocked = activeMode == DriveModePreset.DRIFT_STREET,
+                                        size = 60.dp,
+                                        onStreetBlockedTap = {
+                                            haptics?.reject()
+                                            pushBanner("STREET // 手刹互斥", "街道模式已禁用手刹，请切至「常规」或「AVCS」使用", "MODE MUTEX", MechaSafetyColors.Warn)
+                                        },
+                                        onLockedTap = lockedTouchFeedback,
+                                        onHoldChange = { held ->
+                                            touchHandbrake = held
+                                            if (held) haptics?.click()
+                                            onTouchAxes(touchThrottle, touchBrake, touchSteer, 0, held)
+                                        },
+                                    )
+                                    RightControlZone(
+                                        palette = palette,
+                                        telemetry = telemetry,
+                                        gamepadConnected = gamepadConnected,
+                                        isPhone = false,
+                                        stickSize = 132.dp,
+                                        drivable = isDrivable,
+                                        steerValue = touchSteer,
+                                        handbrakeActive = touchHandbrake,
+                                        streetMode = activeMode == DriveModePreset.DRIFT_STREET,
+                                        showInlineHandbrake = false,
+                                        ringSpinProvider = ringSpinProvider,
+                                        onLockedTouch = lockedTouchFeedback,
+                                        onStreetHandbrakeBlocked = {},
+                                        onHandbrakeChange = {},
+                                        onSteerChange = { st ->
+                                            touchSteer = st
+                                            onTouchAxes(touchThrottle, touchBrake, st, 0, touchHandbrake)
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = middleMod,
+                                horizontalArrangement = Arrangement.spacedBy(if (isPhone) 8.dp else 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LeftControlZone(
+                                    palette = palette,
+                                    gamepadConnected = gamepadConnected,
+                                    isPhone = isPhone,
+                                    stickSize = if (isPhone) 114.dp else 142.dp,
+                                    drivable = isDrivable,
+                                    throttleValue = touchThrottle,
+                                    brakeValue = touchBrake,
+                                    ringSpinProvider = ringSpinProvider,
+                                    yawHistory = yawHistory,
+                                    slipHistory = slipHistory,
+                                    onLockedTouch = lockedTouchFeedback,
+                                    onThrottleBrake = { thr, brk ->
+                                        touchThrottle = thr; touchBrake = brk
+                                        onTouchAxes(thr, brk, touchSteer, 0, touchHandbrake)
+                                    },
+                                )
+
+                                MechaChassisViewport(
+                                    palette = palette,
+                                    telemetry = telemetry,
+                                    driveMode = activeMode,
+                                    gear = gear,
+                                    compactOsd = isPhone,
+                                    fxLite = fxLite,
+                                    renderStateProvider = renderStateProvider,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                )
+
+                                RightControlZone(
+                                    palette = palette,
+                                    telemetry = telemetry,
+                                    gamepadConnected = gamepadConnected,
+                                    isPhone = isPhone,
+                                    stickSize = if (isPhone) 114.dp else 142.dp,
+                                    drivable = isDrivable,
+                                    steerValue = touchSteer,
+                                    handbrakeActive = touchHandbrake,
+                                    streetMode = activeMode == DriveModePreset.DRIFT_STREET,
+                                    showInlineHandbrake = true,
+                                    ringSpinProvider = ringSpinProvider,
+                                    onLockedTouch = lockedTouchFeedback,
+                                    onStreetHandbrakeBlocked = {
+                                        haptics?.reject()
+                                        pushBanner("STREET // 手刹互斥", "街道模式默认防抱死已禁用手刹，请切至「常规」或「AVCS」使用", "MODE MUTEX", MechaSafetyColors.Warn)
+                                    },
+                                    onHandbrakeChange = { held ->
+                                        touchHandbrake = held
+                                        if (held) haptics?.click()
+                                        onTouchAxes(touchThrottle, touchBrake, touchSteer, 0, held)
+                                    },
+                                    onSteerChange = { st ->
+                                        touchSteer = st
+                                        onTouchAxes(touchThrottle, touchBrake, st, 0, touchHandbrake)
+                                    },
+                                )
+
+                                if (isTablet) {
+                                    TabletTelemetryRail(
+                                        palette = palette,
+                                        telemetry = telemetry,
+                                        activeMode = activeMode,
+                                        gear = gear,
+                                        fanDuty = fanDuty,
+                                        torqueFrontPct = torqueFrontPct,
+                                        modifier = Modifier.width(236.dp).fillMaxHeight(),
+                                    )
+                                }
+                            }
+                        }
+
+                        BottomQuickBar(
+                            palette = palette,
+                            activeMode = activeMode,
+                            gear = gear,
+                            turnMode = turnMode,
+                            macroOpen = macroOpen,
+                            isPhone = isPhone,
+                            onSelectMode = { m ->
+                                haptics?.click()
+                                onSelectMode(m)
+                                pushBanner("MODE // ${m.mechaShortLabel()}", "驾驶模式已切换 · 车端自动同步绑定灯效", "G$gear", palette.accent)
+                            },
+                            onSelectGear = { g ->
+                                haptics?.click()
+                                onSelectGear(g)
+                                val sc = CarProtocolConfig.GEAR_SPEED_RATIOS.getOrElse(g - 1) { 1f }
+                                pushBanner("GEAR // G$g", "动力上限切换至 ${(sc * 100).toInt()}% (${String.format("%.2f×", sc)})", activeMode.mechaShortLabel(), palette.accent)
+                            },
+                            onSelectTurn = { t ->
+                                haptics?.click()
+                                onSelectTurn(t)
+                            },
+                            onHornShort = {
+                                haptics?.click()
+                                onHornShort()
+                            },
+                            onToggleMacro = {
+                                haptics?.click()
+                                onMacroOpenChange(!macroOpen)
+                            },
+                        )
+                    }
+
+                    // ===== 2. 动作预设居中上浮弹层 =====
+                    AnimatedVisibility(
+                        visible = macroOpen,
+                        enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.94f) + slideInVertically { it / 3 },
+                        exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.94f) + slideOutVertically { it / 3 },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = if (isPhone) 54.dp else 66.dp),
+                    ) {
+                        MacroPopoverPanel(
+                            palette = palette,
+                            onTrigger = { preset ->
+                                haptics?.click()
+                                onMacroTrigger(preset)
+                                onMacroOpenChange(false)
+                                pushBanner("MACRO EXEC", "已触发动作预设：${preset.title}", "50Hz UDP", palette.accent)
+                            },
+                            onClose = { onMacroOpenChange(false) },
+                        )
+                    }
+
+                    // ===== 3. 标志性斜纹机甲悬浮通知横幅（三段入场 + 2.4s 霓虹倒计时条） =====
+                    val persistentSafetyBanner = resolvePersistentBanner(
+                        telemetry = telemetry,
+                        hasControlLease = hasControlLease,
+                        leasePauseWarning = leasePauseWarning,
+                        inputsCentered = inputsCentered,
+                        unlockFeedback = unlockFeedback,
+                        unlockChargingActive = unlockChargingActive,
+                    )
+                    val activeBanner = transientBanner ?: persistentSafetyBanner
+                    val isPersistent = transientBanner == null && persistentSafetyBanner != null
+                    AnimatedVisibility(
+                        visible = activeBanner != null && !drawerOpen,
+                        enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.92f) + slideInVertically { -it / 2 },
+                        exit = fadeOut(tween(220)) + scaleOut(targetScale = 0.92f) + slideOutVertically { -it / 2 },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = if (isPhone) 54.dp else 72.dp),
+                    ) {
+                        activeBanner?.let { b ->
+                            FloatingMechaBanner(
+                                tag = b.tag,
+                                message = b.message,
+                                rightTag = b.rightTag,
+                                accent = b.accent,
+                                hazardProvider = { if (fxLite) 0f else hazardState.value },
+                                progressProvider = if (isPersistent) null else ({ bannerProgress.value }),
+                                isPhone = isPhone,
+                                onActionClick = if (telemetry.faultMask != 0 || estopActive) {
+                                    { drawerTab = 3; drawerOpen = true }
+                                } else null,
+                            )
+                        }
+                    }
+
+                    // ===== 4. 右侧 4-Tab 工作台抽屉（使用 lambda offset，滑入滑出 0 根重组） =====
+                    val drawerWidth = if (isPhone) (rootMaxWidth * 0.95f) else minOf(608.dp, rootMaxWidth * 0.86f)
+                    val drawerOffsetState = animateDpAsState(
+                        targetValue = if (drawerOpen) 0.dp else drawerWidth + 24.dp,
+                        animationSpec = MechaMotion.panelSpring(),
+                        label = "drawerSlide",
+                    )
+
+                    if (drawerOpen) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0x94030508))
+                                .clickable { drawerOpen = false }
+                        )
+                    }
+
+                    if (drawerOpen) {
+                        RightControlDrawer(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(drawerWidth)
+                                .fillMaxHeight()
+                                .offset { IntOffset(drawerOffsetState.value.roundToPx(), 0) },
+                            palette = palette,
+                            telemetry = telemetry,
+                            activeTab = drawerTab,
+                            simLayer = simLayer,
+                            lightMode = lightMode,
+                            lightBright = lightBright,
+                            customColorHex = customColorHex,
+                            customPattern = customPattern,
+                            customSpeed = customSpeed,
+                            matrixRows = matrixRows,
+                            matrixColorHex = matrixColorHex,
+                            matrixEnabled = matrixEnabled,
+                            pivotCenter = pivotCenter,
+                            fanDuty = fanDuty,
+                            tsmGain = tsmGain,
+                            torqueFrontPct = torqueFrontPct,
+                            onTabSelect = { t -> haptics?.click(); drawerTab = t },
+                            onSimLayerSelect = { simLayer = it },
+                            onLightChange = onLightChange,
+                            onApplyRecommendedLighting = onApplyRecommendedLighting,
+                            onSaveLightingAsDefault = onSaveLightingAsDefault,
+                            modeLightBinds = modeLightBinds,
+                            onBindModeLight = onBindModeLight,
+                            modePalettes = modePalettes,
+                            onModePalette = onModePalette,
+                            onMatrixPreset = onMatrixPreset,
+                            onMatrixToggleCell = onMatrixToggleCell,
+                            onMatrixApplyCustom = onMatrixApplyCustom,
+                            onSelectPivot = onSelectPivot,
+                            onHornShort = onHornShort,
+                            onHornLong = onHornLong,
+                            onHornWarn = onHornWarn,
+                            onPlaySong = onPlaySong,
+                            onPlayBuzzerSeq = onPlayBuzzerSeq,
+                            buzzerImport = buzzerImport,
+                            buzzerStream = buzzerStream,
+                            onImportMidi = onImportMidi,
+                            onPickMidiTrack = onPickMidiTrack,
+                            onPreviewBuzzer = onPreviewBuzzer,
+                            onStopBuzzerPreview = onStopBuzzerPreview,
+                            onSendBuzzerStream = onSendBuzzerStream,
+                            onSendBuzzerAbort = onSendBuzzerAbort,
+                            songList = songList,
+                            onSongSave = onSongSave,
+                            onSongPlay = onSongPlay,
+                            onSongDelete = onSongDelete,
+                            onSongRefresh = onSongRefresh,
+                            onFanChange = onFanChange,
+                            onTsmChange = onTsmChange,
+                            onTorqueChange = onTorqueChange,
+                            onHeadlessZero = onHeadlessZero,
+                            otaStatusText = otaStatusText,
+                            otaProgressPct = otaProgressPct,
+                            appUpdateStatusText = appUpdateStatusText,
+                            appUpdateProgressPct = appUpdateProgressPct,
+                            latestManifest = latestManifest,
+                            cachedFirmware = cachedFirmware,
+                            useUpdateMirror = useUpdateMirror,
+                            manifestUrl = manifestUrl,
+                            onManifestUrlChange = onManifestUrlChange,
+                            onToggleUpdateMirror = onToggleUpdateMirror,
+                            onGyroCal = onGyroCal,
+                            onUpdateCredentials = onUpdateCredentials,
+                            onSelectFirmwareBin = onSelectFirmwareBin,
+                            onSelectFirmwareMeta = onSelectFirmwareMeta,
+                            onStartFirmwareOta = onStartFirmwareOta,
+                            onCheckAppUpdate = onCheckAppUpdate,
+                            onInstallAppUpdate = onInstallAppUpdate,
+                            onCacheFirmware = onCacheFirmware,
+                            onStartCachedFirmwareOta = onStartCachedFirmwareOta,
+                            onOpenNetworkSettings = onOpenNetworkSettings,
+                            onUseCachedFirmware = onUseCachedFirmware,
+                            onClose = { drawerOpen = false },
+                            turnMode = turnMode,
+                            touchBrake = touchBrake > 20,
+                            touchHandbrake = touchHandbrake,
+                            estopActive = estopActive,
+                            isPhone = isPhone,
+                            mechaThemeId = mechaThemeId,
+                            onSelectMechaTheme = onSelectMechaTheme,
+                            fxLite = fxLite,
+                            onToggleFxLite = onToggleFxLite,
+                            safetyEvents = safetyEvents,
+                            haptics = haptics,
+                        )
+                    }
+
+                    // ===== 5. SoftAP / PIN 鉴权 / SESSION_BUSY 强制接管弹窗 =====
+                    if (authDialogOpen) {
+                        MechaConnectionAuthModal(
+                            palette = palette,
+                            telemetry = telemetry,
+                            sessionBusy = sessionBusy,
+                            onOpenNetworkSettings = onOpenNetworkSettings,
+                            onReconnect = {
+                                haptics?.click()
+                                onReconnect()
+                                authDialogOpen = false
+                            },
+                            onForceTakeover = {
+                                haptics?.click()
+                                onForceTakeover()
+                                authDialogOpen = false
+                            },
+                            onDismiss = { authDialogOpen = false },
+                        )
+                    }
+
+                    // ===== 6. 全屏非拦截视觉层（仅 Canvas 帧读，0 顶层重组，稳锁 60-120fps） =====
+                    FullScreenMechaFxOverlay(
+                        accent = palette.accent,
+                        showArmedStamp = showArmedStamp,
+                        fxLite = fxLite,
+                        fxTickProvider = { frameTickState.intValue },
+                        unlockChargeProvider = { smoothHolder.unlockCharge },
+                        armedFlashProvider = { smoothHolder.armedFlash },
+                        estopFlashProvider = { smoothHolder.estopFlash },
+                    )
                 }
             }
-
-            // 3. 手柄接入态紧凑按键提示条
-            if (gamepadConnected) {
-                GamepadHintStrip(palette = palette, mode = activeMode)
-            }
-
-            // 4. 底部高频快捷条（普通/漂移正常/AVCS 锁角 + 1-4挡 + 转向/双闪 + 喇叭 + 动作预设）
-            BottomQuickBar(
-                palette = palette,
-                // [D5] 方形内屏底栏最窄，三组标签要换短版（见 BottomQuickBar 注释）
-                // [D5 评审] 原来按形态判，1.35–1.44 的窄 WIDE_TABLET 仍会截断；
-                // 改成按可用宽度：820dp 以下一律换短标签（与形态无关）。
-                compact = compactLabels,
-                activeMode = activeMode,
-                gear = gear,
-                turnMode = turnMode,
-                macroOpen = macroOpen,
-                onSelectMode = onSelectMode,
-                onSelectGear = onSelectGear,
-                onSelectTurn = onSelectTurn,
-                onHornShort = onHornShort,
-                onToggleMacro = {
-                    val next = !macroOpen
-                    onMacroOpenChange(next)
-                    if (next) drawerOpen = false
-                }
-            )
-        }
-
-        // 动作预设浮层（UDP macroCtrl 1..8）
-        if (macroOpen) {
-            MacroPresetOverlay(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 58.dp),
-                palette = palette,
-                isMecanum = activeMode.isMecanum,
-                onTrigger = { onMacroTrigger(it); onMacroOpenChange(false) },
-                onClose = { onMacroOpenChange(false) }
-            )
-        }
-
-        // 全端可收起右侧三页抽屉（灯效/灯语 · 外设/调校 · 维护/OTA）
-        if (drawerOpen) {
-            // 抽屉打开时铺一层可点击遮罩：挡住主页摇杆/模式键/顶栏误触。
-            // 2026-12-12 用户要求抽屉盖住顶栏后，遮罩的 124dp 让位已无意义（会让故障横幅上的
-            // 「故障明细 / 重连 / 强制接管」仍可点），改为整屏覆盖。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    // [D0-1] 遮罩不再盖住顶栏：ESTOP 必须在抽屉打开时也能按到。
-                    // 2026-12-12 曾按用户要求整屏覆盖，2026-12-13 用户实测反馈「抽屉盖住
-                    // 遥测/等遥测/ESTOP」，恢复为顶栏以下才拦截。
-                    .padding(top = TopHudBarReserve)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { drawerOpen = false }
-                    .semantics { contentDescription = "关闭外设抽屉" }
-            )
-            RightControlDrawer(
-                // [P0-1] 原来用 CenterEnd + fillMaxHeight，抽屉整列覆盖到屏幕最上方，
-                // 把顶栏右段的「外设抽屉 / 锁车解锁 / ESTOP」整块压住——抽屉开着就按不到急停。
-                // 现在改为 BottomEnd + 顶部让出 TopHudBar 的高度，保证急停始终可见可点。
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    // 先让位再 fillMaxHeight：反过来写会按「满屏高 + 72dp 内距」测量，
-                    // 结果超出父约束、底部被裁，看起来像没占满整列。
-                    .fillMaxHeight()
-                    .shadow(24.dp, RoundedCornerShape(8.dp))
-                    // [C1] 原来用 0.88f 按屏幕高比例让位，小屏/分屏（heightDp < 600）时
-                    // 让出的 12% 不足 TopHudBar 高度，抽屉仍会压住 ESTOP。改成固定顶部内距，
-                    // 与屏幕高度无关。TopHudBar 内最高子项是 56dp 的 ESTOP，加外层 8dp
-                    // 纵向内距约 64dp，这里给 72dp 保留余量。
-                    // [D0-1] 抽屉从顶栏下沿开始：2026-12-12 曾按「调试时不需要急停」的要求
-                    // 让右侧竖列从顶到底占满，2026-12-13 用户实测否决——抽屉压住遥测/等遥测/ESTOP，
-                    // 锁车态下等于断了唯一急停入口。改为固定让出 TopHudBar 高度。
-                    .padding(top = TopHudBarReserve, end = 6.dp, bottom = 6.dp)
-                    .width(drawerWidth),
-                palette = palette,
-                telemetry = telemetry,
-                // D3.3 11 状态预览：根屏真实本机状态（touchBrake 是 0..1000 触控轴，>0 视为踩下）
-                turnMode = turnMode,
-                // 与固件 lighting_engine.cpp 的 realBrake 门槛一致（brakeRaw > 50），
-                // 否则 5% 行程内 App 显示刹车而实车不亮。
-                touchBrake = touchBrake > 50,
-                touchHandbrake = touchHandbrake,
-                estopActive = estopActive,
-                activeTab = drawerTab,
-                simLayer = simLayer,
-                lightMode = lightMode,
-                lightBright = lightBright,
-                customColorHex = customColorHex,
-                customPattern = customPattern,
-                customSpeed = customSpeed,
-                matrixRows = matrixRows,
-                matrixColorHex = matrixColorHex,
-                matrixEnabled = matrixEnabled,
-                pivotCenter = pivotCenter,
-                fanDuty = fanDuty,
-                tsmGain = tsmGain,
-                torqueFrontPct = torqueFrontPct,
-                onTabSelect = { drawerTab = it },
-                onSimLayerSelect = { simLayer = it },
-                onLightChange = onLightChange,
-                onApplyRecommendedLighting = onApplyRecommendedLighting,
-                onSaveLightingAsDefault = onSaveLightingAsDefault,
-                modeLightBinds = modeLightBinds,
-                onBindModeLight = onBindModeLight,
-                modePalettes = modePalettes,
-                onModePalette = onModePalette,
-                onOpenNetworkSettings = onOpenNetworkSettings,
-                onUseCachedFirmware = onUseCachedFirmware,
-                onMatrixPreset = onMatrixPreset,
-                onMatrixToggleCell = onMatrixToggleCell,
-                onMatrixApplyCustom = onMatrixApplyCustom,
-                onSelectPivot = onSelectPivot,
-                onHornShort = onHornShort,
-                onHornLong = onHornLong,
-                onHornWarn = onHornWarn,
-                onPlaySong = onPlaySong,
-                onPlayBuzzerSeq = onPlayBuzzerSeq,
-                buzzerImport = buzzerImport,
-                buzzerStream = buzzerStream,
-                onImportMidi = onImportMidi,
-                onPickMidiTrack = onPickMidiTrack,
-                onPreviewBuzzer = onPreviewBuzzer,
-                onStopBuzzerPreview = onStopBuzzerPreview,
-                onSendBuzzerStream = onSendBuzzerStream,
-                onSendBuzzerAbort = onSendBuzzerAbort,
-                songList = songList,
-                onSongSave = onSongSave,
-                onSongPlay = onSongPlay,
-                onSongDelete = onSongDelete,
-                onSongRefresh = onSongRefresh,
-                onFanChange = onFanChange,
-                onTsmChange = onTsmChange,
-                onTorqueChange = onTorqueChange,
-                onHeadlessZero = onHeadlessZero,
-                otaStatusText = otaStatusText,
-                otaProgressPct = otaProgressPct,
-                appUpdateStatusText = appUpdateStatusText,
-                appUpdateProgressPct = appUpdateProgressPct,
-                latestManifest = latestManifest,
-                cachedFirmware = cachedFirmware,
-                useUpdateMirror = useUpdateMirror,
-                manifestUrl = manifestUrl,
-                onManifestUrlChange = onManifestUrlChange,
-                onToggleUpdateMirror = onToggleUpdateMirror,
-                onGyroCal = onGyroCal,
-                onUpdateCredentials = onUpdateCredentials,
-                onSelectFirmwareBin = onSelectFirmwareBin,
-                onSelectFirmwareMeta = onSelectFirmwareMeta,
-                onStartFirmwareOta = onStartFirmwareOta,
-                onCheckAppUpdate = onCheckAppUpdate,
-                onInstallAppUpdate = onInstallAppUpdate,
-                onCacheFirmware = onCacheFirmware,
-                onStartCachedFirmwareOta = onStartCachedFirmwareOta,
-                // 与返回键分支一致：关抽屉时把本机触控轴清零并推一次，
-                // 否则摇杆残值会带着车继续走。
-                onClose = {
-                    clearLocalTouch()
-                    pushTouch()
-                    drawerOpen = false
-                }
-            )
-        }
-        }
-
-        // [B-016] 屏幕级解锁进度：左右两侧各 5dp 竖条从底边往上长。
-        // 画在根布局里而不是按钮里——按钮变形会推开「外设抽屉 / 等遥测」，这里不参与排版。
-        if (screenUnlockPct > 0.001f) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .width(5.dp)
-                    .fillMaxHeight(screenUnlockPct)
-                    .background(palette.warn)
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .width(5.dp)
-                    .fillMaxHeight(screenUnlockPct)
-                    .background(palette.warn)
-            )
         }
     }
 }
@@ -659,1250 +986,1500 @@ fun CockpitRootScreen(
 private fun TopHudBar(
     palette: CockpitPalette,
     telemetry: TelemetryState,
+    isPhone: Boolean,
     hasControlLease: Boolean,
-    leasePauseWarning: Boolean,
     estopActive: Boolean,
     unlockGate: UnlockGate,
-    statusDetailsExpanded: Boolean,
-    onToggleStatusDetails: () -> Unit,
-    onOpenFaults: () -> Unit,
-    onUnlock: () -> Unit,
-    onUserLock: () -> Unit,
+    unlockBeaconActive: Boolean,
+    rimFlowProvider: () -> Float,
+    sheenProvider: () -> Float,
+    onFaultClick: () -> Unit,
+    onConnectionClick: () -> Unit,
+    onDrawerToggle: () -> Unit,
     onUnlockHint: (String) -> Unit,
-    onUnlockProgress: (Int) -> Unit,
-    onToggleDrawer: () -> Unit,
+    onUnlockVisualCharge: (Float) -> Unit,
+    onUnlockProgressFraction: (Float) -> Unit,
+    onUnlockComplete: () -> Unit,
+    onUserLock: () -> Unit,
     onEstop: () -> Unit,
-    drawerOpen: Boolean = false,
-    // [B-016] 把本地长按进度回传给屏幕根布局：解锁动画画在屏幕左右两边，而不是按钮自己变形
-    onLocalUnlockProgress: (Float) -> Unit = {}
 ) {
-    val telFresh = telemetry.connected && !telemetry.telemetryStale
-    val batColor = when {
-        !telFresh -> palette.textMuted
-        !telemetry.inaOk -> palette.warn
-        telemetry.vbat < CarProtocolConfig.VBAT_FAULT_LOW -> palette.danger
-        telemetry.vbat < CarProtocolConfig.VBAT_WARN_TRIGGER -> palette.warn
-        else -> palette.ok
-    }
-    val activeFaultCount = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask).size else 0
-    // 门闩结论由 MainActivity 统一计算后传入，这里只消费，不再本地复制一份判断
-    val waitTelemetryForUnlock = unlockGate == UnlockGate.WAIT_TELEMETRY
-    val isDriving = telFresh && !estopActive &&
-        (telemetry.safetyState == SafetyState.ARMED || telemetry.safetyState == SafetyState.SOFT_BRAKE)
-
-    // 左段：纯状态显示（去掉 clickable 解锁，避免与右侧切换按钮重复入口）
-    val safetyText = when {
-        !telFresh -> "遥测过期"
-        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> "故障锁存"
-        telemetry.safetyState == SafetyState.LOCKED -> "已锁定"
-        telemetry.safetyState == SafetyState.ARMED -> "已解锁行驶"
-        telemetry.safetyState == SafetyState.SOFT_BRAKE -> "软刹"
-        else -> telemetry.safetyState.label
-    }
+    val barHeight = if (isPhone) 50.dp else 64.dp
+    val faultCount = Integer.bitCount(telemetry.faultMask)
+    val isArmed = telemetry.safetyState == SafetyState.ARMED && !estopActive
     val safetyColor = when {
-        !telFresh -> palette.warn
-        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger
-        telemetry.safetyState == SafetyState.ARMED -> palette.ok
-        telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn
-        // T-003：锁车态用钢蓝 #6E8BA8（面板上对比度 4.7:1，冷色，不与故障红/警告琥珀混淆），
-        // 不再借用 accent —— 旧版这里解析成亮黄，看起来像「警告」而不是「已上锁」。
-        else -> palette.lockedState
+        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> MechaSafetyColors.Danger
+        telemetry.safetyState == SafetyState.SOFT_BRAKE -> MechaSafetyColors.Warn
+        !telemetry.connected -> Color(0xFF94A3B8)
+        isArmed -> palette.accent
+        else -> MechaSafetyColors.Locked
     }
-    val safetyBg = when {
-        !telFresh -> palette.warn.copy(alpha = 0.16f)
-        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> palette.danger.copy(alpha = 0.22f)
-        telemetry.safetyState == SafetyState.ARMED -> palette.ok.copy(alpha = 0.16f)
-        telemetry.safetyState == SafetyState.SOFT_BRAKE -> palette.warn.copy(alpha = 0.18f)
-        else -> palette.lockedState.copy(alpha = 0.16f)
+    val safetyLabel = when {
+        estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED -> if (isPhone) "故障" else "FAULT 故障"
+        !telemetry.connected -> if (isPhone) "断连" else "OFFLINE 断连"
+        telemetry.safetyState == SafetyState.SOFT_BRAKE -> if (isPhone) "软刹" else "SOFT_BRAKE 软刹"
+        isArmed -> if (isPhone) "布防" else "ARMED 布防"
+        else -> if (isPhone) "锁车" else "LOCKED 锁车"
     }
 
-    val connText = when {
-        telFresh -> "已连"
-        telemetry.connected && telemetry.telemetryStale -> "等遥测"
-        telemetry.reconnecting -> "重连#${telemetry.reconnectAttempt}"
-        else -> "断连"
-    }
-    val leaseText = when {
-        leasePauseWarning -> "将失权"
-        hasControlLease -> "有租约"
-        else -> "无租约"
-    }
-    val linkSummaryColor = when {
-        !telFresh || !hasControlLease -> palette.danger
-        leasePauseWarning -> palette.warn
-        else -> palette.ok
-    }
-
-    // 右侧统一切换按钮的长按 1.5s 计时状态（纯 UI 计时，满 1.5s 才触发 onUnlock）
-    val scope = rememberCoroutineScope()
-    var holdingUnlockProgress by remember { mutableFloatStateOf(0f) }
-    // v2.3.1：松手后保留已积累的解锁进度，下次长按从这里续上（复位：解锁成功）
-    var unlockedHoldingPct by remember { mutableFloatStateOf(0f) }
-    // 车端回显的灯效/解锁进度（-1 = 无进度层）：HUD 与灯效用同一个数
-    val carLightProgress = telemetry.lightProgress
-    val latestIsDriving by rememberUpdatedState(isDriving)
-    val latestWaitTelemetry by rememberUpdatedState(waitTelemetryForUnlock)
-    val latestOnUnlock by rememberUpdatedState(onUnlock)
-    val latestOnUserLock by rememberUpdatedState(onUserLock)
-    val latestOnUnlockHint by rememberUpdatedState(onUnlockHint)
-    val latestOnUnlockProgress by rememberUpdatedState(onUnlockProgress)
-    val latestOnLocalProgress by rememberUpdatedState(onLocalUnlockProgress)
-
-    val toggleColor = when {
-        waitTelemetryForUnlock -> palette.textMuted
-        isDriving -> palette.accent
-        holdingUnlockProgress > 0f -> palette.warn
-        else -> palette.ok
-    }
-    // 进度以车端回显（lp）为准，本地计时只负责「按下瞬间」的即时反馈
-    val shownProgress = when {
-        holdingUnlockProgress > 0f && carLightProgress >= 0 ->
-            maxOf(holdingUnlockProgress * 100f, carLightProgress.toFloat())
-        holdingUnlockProgress > 0f -> holdingUnlockProgress * 100f
-        carLightProgress > 0 -> carLightProgress.toFloat()
-        else -> unlockedHoldingPct * 100f
-    }
-    val toggleLabel = when {
-        waitTelemetryForUnlock -> "等遥测"
-        isDriving -> "锁车"
-        shownProgress > 1f -> "长按 ${shownProgress.toInt().coerceIn(1, 100)}%"
-        else -> "长按解锁"
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(barHeight)
+            .background(Color(0xFF0A0D12))
     ) {
-        // 1) 左段：纯中文安全态显示（不可点击解锁）
-        Box(
-            modifier = Modifier
-                // [C1] 与另外两个胶囊同一 48dp 基线，行内不再参差
-                .heightIn(min = MinTouchTarget)
-                .clip(RoundedCornerShape(palette.cornerRadius))
-                .background(safetyBg)
-                .border(CockpitTokens.strokeEmphasis, safetyColor, RoundedCornerShape(palette.cornerRadius))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = safetyText,
-                color = safetyColor,
-                fontSize = CockpitTokens.typeHud,
-                fontWeight = FontWeight.ExtraBold
-            )
+        // 3dp 流光霓虹顶边（1:1 `.top-hud::before` + `rimFlow`）
+        Canvas(modifier = Modifier.fillMaxWidth().height(3.dp)) {
+            when {
+                estopActive || telemetry.safetyState == SafetyState.FAULT_LATCHED ->
+                    drawRect(MechaSafetyColors.Danger)
+                telemetry.safetyState == SafetyState.SOFT_BRAKE ->
+                    drawRect(MechaSafetyColors.Warn)
+                telemetry.safetyState == SafetyState.LOCKED ->
+                    drawRect(MechaSafetyColors.Locked)
+                else -> {
+                    val shift = rimFlowProvider() * size.width
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                palette.accent,
+                                palette.accent2,
+                                palette.accent.copy(alpha = 0.25f),
+                                palette.accent,
+                                palette.accent2,
+                            ),
+                            startX = -size.width + shift,
+                            endX = size.width + shift,
+                        )
+                    )
+                }
+            }
         }
 
-        // 2) 中段：电量 + 连接 + 租约紧凑显示（点击展开/收起次要详情）
         Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 8.dp)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxWidth()
+                .padding(horizontal = if (isPhone) 10.dp else 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            BatteryHudPill(
-                percent = telemetry.batteryPercent,
-                vbat = telemetry.vbat,
-                inaOk = telemetry.inaOk,
-                color = batColor,
-                palette = palette
-            )
-            Spacer(Modifier.width(6.dp))
-            HudPill(
-                text = "$connText · $leaseText ${if (statusDetailsExpanded) "▲" else "▾"}",
-                borderColor = linkSummaryColor,
-                textColor = linkSummaryColor,
-                palette = palette,
-                onClick = onToggleStatusDetails
-            )
-            if (activeFaultCount > 0) {
-                Spacer(Modifier.width(6.dp))
-                HudPill(
-                    text = "故障×$activeFaultCount",
-                    borderColor = palette.danger,
-                    textColor = palette.danger,
+            // 左侧常驻：安全态 + 故障 ×n（永远可见，绝不进滚动区）
+            Row(horizontalArrangement = Arrangement.spacedBy(if (isPhone) 5.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                HudMechaPill(
+                    text = safetyLabel,
+                    borderColor = safetyColor,
+                    bgColor = if (isArmed) palette.accent else safetyColor.copy(alpha = 0.22f),
+                    textColor = if (isArmed) palette.onAccent else safetyColor,
+                    compact = isPhone,
+                )
+                HudMechaPill(
+                    text = "故障 ×$faultCount",
+                    borderColor = if (faultCount > 0) MechaSafetyColors.Danger else MechaSurfaces.BorderDim,
+                    bgColor = if (faultCount > 0) MechaSafetyColors.Danger.copy(alpha = 0.20f) else MechaSurfaces.Well,
+                    textColor = if (faultCount > 0) Color(0xFFFF6B81) else MechaSurfaces.TextMuted,
+                    compact = isPhone,
+                    onClick = onFaultClick,
+                )
+            }
+
+            // 中段居中：电量 + AP 连接与延迟/租约
+            Row(horizontalArrangement = Arrangement.spacedBy(if (isPhone) 5.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                BatteryHudPill(
+                    vbat = telemetry.vbat,
+                    percent = telemetry.batteryPercent,
+                    showVoltage = !isPhone,
+                    compact = isPhone,
+                )
+
+                val connColor = when {
+                    !telemetry.connected -> Color(0xFF94A3B8)
+                    telemetry.telemetryStale -> MechaSafetyColors.Warn
+                    else -> MechaSafetyColors.Ok
+                }
+                val connText = when {
+                    !telemetry.connected && telemetry.reconnecting -> "● 重连#${telemetry.reconnectAttempt}"
+                    !telemetry.connected -> "● 未连AP"
+                    telemetry.telemetryStale -> "● 链路抖动"
+                    isPhone -> "● AP已连"
+                    else -> "● AP已连  ${telemetry.latUs / 1000}ms // ${if (hasControlLease) "有租约" else "无租约"}"
+                }
+                HudMechaPill(
+                    text = connText,
+                    borderColor = if (!telemetry.connected) Color(0xFF475569) else MechaSurfaces.BorderMid,
+                    bgColor = MechaSurfaces.Panel,
+                    textColor = connColor,
+                    compact = isPhone,
+                    onClick = onConnectionClick,
+                )
+            }
+
+            // 右侧常驻：工作台 + 1.5s 长按解锁 + ESTOP 急停
+            Row(horizontalArrangement = Arrangement.spacedBy(if (isPhone) 5.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                HudMechaPill(
+                    text = if (isPhone) "▦" else "▦ 工作台",
+                    borderColor = palette.accent.copy(alpha = 0.75f),
+                    bgColor = MechaSurfaces.Elevated,
+                    textColor = palette.accent,
+                    compact = isPhone,
+                    onClick = onDrawerToggle,
+                )
+
+                UnlockHoldButton(
                     palette = palette,
-                    onClick = onOpenFaults
+                    isPhone = isPhone,
+                    armed = isArmed,
+                    unlockGate = unlockGate,
+                    beaconActive = unlockBeaconActive,
+                    sheenProvider = sheenProvider,
+                    onHint = onUnlockHint,
+                    onVisualCharge = onUnlockVisualCharge,
+                    onProgress = onUnlockProgressFraction,
+                    onComplete = onUnlockComplete,
+                    onUserLock = onUserLock,
+                )
+
+                val estopShape = MechaChamferShape(9.dp)
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = if (isPhone) 96.dp else 104.dp)
+                        .height(if (isPhone) 42.dp else 50.dp)
+                        .clip(estopShape)
+                        .background(MechaSafetyColors.Estop)
+                        .border(1.5.dp, Color(0xFFFF7082), estopShape)
+                        .clickable(onClick = onEstop),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "ESTOP",
+                        color = Color.White,
+                        fontSize = if (isPhone) 13.sp else 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.2.sp,
+                    )
+                }
+            }
+        }
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(MechaSurfaces.BorderDim))
+    }
+}
+
+@Composable
+fun BatteryHudPill(
+    vbat: Float,
+    percent: Int,
+    showVoltage: Boolean = true,
+    compact: Boolean = false,
+) {
+    val color = when {
+        vbat <= CarProtocolConfig.VBAT_WARN_TRIGGER -> MechaSafetyColors.Danger
+        vbat <= 10.8f -> MechaSafetyColors.Warn
+        else -> MechaSafetyColors.Ok
+    }
+    val bars = when {
+        percent >= 78 -> 4
+        percent >= 52 -> 3
+        percent >= 26 -> 2
+        percent >= 8 -> 1
+        else -> 0
+    }
+    val shape = MechaChamferShape(6.dp)
+    Row(
+        modifier = Modifier
+            .heightIn(min = if (compact) 32.dp else 36.dp)
+            .clip(shape)
+            .background(MechaSurfaces.Panel)
+            .border(1.dp, MechaSurfaces.BorderMid, shape)
+            .padding(horizontal = if (compact) 7.dp else 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(1.5.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (i in 1..4) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(10.dp)
+                        .background(if (i <= bars) color else MechaSurfaces.BorderDim)
                 )
             }
         }
-
-        // 3) 右段：外设抽屉 + 同一位置「锁车 / 解锁 / 长按解锁」切换按钮 + 独立红底「ESTOP」
-        // [P0-2] 这三个控件原来只有约 26–28dp 高、彼此仅隔 6dp，解锁定/ESTOP 连在一起：
-        // 「长按解锁」滑偏 6dp 就会摸到 ESTOP，反过来急停时也可能扫到解锁块。
-        // 现在统一抬到 MinCriticalTouchTarget(56dp)、间距分两档（普通 10dp、ESTOP 前 16dp），
-        // 并把 ESTOP 单独加宽到 96dp 下限，让它在余光里就是一个明显更宽的红色块。
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            HudPill(
-                text = "外设抽屉",
-                // [B-013][C3] 抽屉开着时按钮自己也要亮：底、描边、字色三层同时抬，
-                // 否则在整屏金色元素里看不出「当前正处于抽屉页」
-                borderColor = if (drawerOpen) palette.panelBorderStrong else palette.panelBorder,
-                textColor = if (drawerOpen) palette.accent else palette.textPrimary,
-                bgColor = if (drawerOpen) palette.accentSoft else palette.panelBg,
-                palette = palette,
-                onClick = onToggleDrawer
+        Text(
+            text = "BAT $percent%",
+            color = color,
+            fontSize = if (compact) 11.sp else 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+        )
+        if (showVoltage) {
+            Text(
+                text = String.format("%.2fV", vbat),
+                color = MechaSurfaces.TextSub,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
             )
-            Box(
-                modifier = Modifier
-                    // [B-016] 固定宽度：文案在「长按解锁 / 长按 45% / 锁车 / 等遥测」之间切换时，
-                    // 按钮宽度一变就在 Row 里往左挤，把「外设抽屉」推走。锁定 112dp 后不再重排。
-                    .width(112.dp)
-                    .height(MinCriticalTouchTarget)
-                    .clip(RoundedCornerShape(palette.cornerRadius))
-                    .background(toggleColor.copy(alpha = if (holdingUnlockProgress > 0f) 0.30f else 0.16f))
-                    .border(1.5.dp, toggleColor, RoundedCornerShape(palette.cornerRadius))
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            when {
-                                // 遥测过期且本地无 ESTOP 锁存：只提示等待，绝不发 FLAG_UNLOCK_REQ
-                                latestWaitTelemetry -> {
-                                    waitForUpOrCancellation()
-                                    latestOnUnlockHint("等待实时遥测：暂不解锁，请确认车端在线后重试")
-                                }
+        }
+    }
+}
 
-                                // 行驶中：点一下即安静锁车（锁车不是解锁，保持短按）
-                                latestIsDriving -> {
-                                    val up = waitForUpOrCancellation()
-                                    if (up != null) latestOnUserLock()
-                                }
+@Composable
+private fun HudMechaPill(
+    text: String,
+    borderColor: Color,
+    bgColor: Color,
+    textColor: Color,
+    compact: Boolean,
+    onClick: (() -> Unit)? = null,
+) {
+    val shape = MechaChamferShape(6.dp)
+    Box(
+        modifier = Modifier
+            .heightIn(min = if (compact) 32.dp else 36.dp)
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, borderColor, shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = if (compact) 8.dp else 11.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = textColor,
+            fontSize = if (compact) 11.sp else 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
 
-                                // v2.3.1：所有解锁统一 1.5s 长按，并把进度实时下发给车灯
-                                else -> {
-                                    var completed = false
-                                    // 续接：上次松手时已积累的比例作为起点
-                                    val resumeMs =
-                                        (unlockedHoldingPct * UNLOCK_LONG_PRESS_MS.toFloat()).toLong()
-                                    val holdJob = scope.launch {
-                                        val totalMs = UNLOCK_LONG_PRESS_MS
-                                        val stepMs = 50L
-                                        var elapsed = resumeMs
-                                        // v2.3.2：达成之后不能停发——固件对「满格」只留 800ms 超时，
-                                        // 若按住不放却不再续值，白灯会在 0.8s 后自己灭掉。
-                                        // 所以达成后继续每 200ms 续一次 100，直到松手（松手发 -1）。
-                                        while (isActive) {
-                                            if (elapsed < totalMs) {
-                                                holdingUnlockProgress =
-                                                    (elapsed.toFloat() / totalMs)
-                                                        .coerceIn(0.02f, 1f)
-                                                latestOnLocalProgress(holdingUnlockProgress)
-                                                latestOnUnlockProgress(
-                                                    (holdingUnlockProgress * 100).toInt()
-                                                        .coerceIn(1, 99)
-                                                )
-                                                delay(stepMs)
-                                                elapsed += stepMs
-                                            } else if (!completed) {
-                                                holdingUnlockProgress = 1f
-                                                latestOnLocalProgress(1f)
-                                                latestOnUnlockProgress(100)
-                                                completed = true
-                                                unlockedHoldingPct = 0f
-                                                latestOnUnlock()
-                                                delay(200)
-                                            } else {
-                                                latestOnUnlockProgress(100)
-                                                delay(200)
-                                            }
-                                        }
-                                    }
-                                    waitForUpOrCancellation()
-                                    holdJob.cancel()
-                                    // 未完成则保留进度供下次续接（已完成就清零）
-                                    if (!completed) unlockedHoldingPct = holdingUnlockProgress
-                                    holdingUnlockProgress = 0f
-                                    latestOnLocalProgress(0f)
-                                    // 松手一律清层：达成后若 requestUnlock 失败（未回中/无租约/车端拒绝），
-                                    // 进度层也不该停满格等 2s 超时。固件的 -1 只关灯效层，不影响解锁脉冲。
-                                    latestOnUnlockProgress(-1)
-                                    if (!completed) {
-                                        latestOnUnlockHint("解锁需长按 1.5s：松手已取消")
-                                    }
+@Composable
+private fun UnlockHoldButton(
+    palette: CockpitPalette,
+    isPhone: Boolean,
+    armed: Boolean,
+    unlockGate: UnlockGate,
+    beaconActive: Boolean,
+    sheenProvider: () -> Float,
+    onHint: (String) -> Unit,
+    onVisualCharge: (Float) -> Unit,
+    onProgress: (Float) -> Unit,
+    onComplete: () -> Unit,
+    onUserLock: () -> Unit,
+) {
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+    val unlockScope = rememberCoroutineScope()
+    val shape = MechaChamferShape(6.dp)
+    val borderCol = when {
+        beaconActive -> MechaSafetyColors.Warn
+        armed -> MechaSafetyColors.Ok
+        unlockGate == UnlockGate.WAIT_TELEMETRY -> MechaSurfaces.BorderDim
+        else -> palette.accent
+    }
+
+    Box(
+        modifier = Modifier
+            .width(if (isPhone) 112.dp else 134.dp)
+            .height(if (isPhone) 40.dp else 48.dp)
+            .clip(shape)
+            .background(if (armed) MechaSafetyColors.Ok.copy(alpha = 0.12f) else MechaSurfaces.Elevated)
+            .border(if (beaconActive) 2.dp else 1.5.dp, borderCol, shape)
+            .pointerInput(unlockGate, armed) {
+                detectTapGestures(
+                    onPress = {
+                        if (armed) {
+                            onUserLock()
+                            return@detectTapGestures
+                        }
+                        if (unlockGate == UnlockGate.WAIT_TELEMETRY) {
+                            onHint("未收到车端遥测，暂不可解锁")
+                            return@detectTapGestures
+                        }
+                        val start = System.currentTimeMillis()
+                        var completed = false
+                        var released = false
+                        val job = unlockScope.launch {
+                            var lastPulseAt = -200L
+                            while (!released) {
+                                withFrameNanos { }
+                                if (released) break
+                                val elapsed = System.currentTimeMillis() - start
+                                val frac = (elapsed.toFloat() / UNLOCK_LONG_PRESS_MS.toFloat()).coerceIn(0f, 1f)
+                                holdProgress = frac
+                                // 60-120fps 每帧直推视觉扫描弧（0 网络 / 0 根重组）
+                                onVisualCharge(frac)
+                                // 150ms 节流推送 WS unlock_progress 与渐强微震
+                                if (elapsed - lastPulseAt >= 150L) {
+                                    lastPulseAt = elapsed
+                                    onProgress(frac)
+                                }
+                                if (elapsed >= UNLOCK_LONG_PRESS_MS) {
+                                    completed = true
+                                    holdProgress = 0f
+                                    onVisualCharge(0f)
+                                    onProgress(0f)
+                                    onComplete()
+                                    break
                                 }
                             }
                         }
+                        tryAwaitRelease()
+                        released = true
+                        job.cancel()
+                        if (!completed) {
+                            holdProgress = 0f
+                            onVisualCharge(0f)
+                            onProgress(0f)
+                            onHint("需长按 1.5s 完成解锁")
+                        }
                     }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(toggleLabel, color = toggleColor, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        // 使用 matchParentSize() 纯视觉绘制蓄能进度条与斜扫光，绝不影响按钮测量尺寸
+        Canvas(modifier = Modifier.matchParentSize()) {
+            if (holdProgress > 0f) {
+                drawRect(
+                    color = palette.accent.copy(alpha = 0.42f),
+                    size = Size(size.width * holdProgress.coerceIn(0f, 1f), size.height),
+                )
             }
-            Spacer(Modifier.width(6.dp))
-            Box(
-                modifier = Modifier
-                    .heightIn(min = MinCriticalTouchTarget)
-                    .widthIn(min = 96.dp)
-                    .clip(RoundedCornerShape(palette.cornerRadius))
-                    .background(palette.dangerSolid)
-                    .clickable(onClick = onEstop)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("ESTOP", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            val sheen = sheenProvider()
+            if (!armed && unlockGate != UnlockGate.WAIT_TELEMETRY && sheen in 0f..1.2f) {
+                val sx = sheen * size.width
+                val sw = size.width * 0.42f
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, Color(0x36FFFFFF), Color.Transparent),
+                        startX = sx - sw,
+                        endX = sx,
+                    )
+                )
             }
+        }
+        Text(
+            text = when {
+                holdProgress > 0f -> "蓄能 ${String.format("%.1fs", holdProgress * 1.5f)}"
+                armed -> if (isPhone) "已布防" else "已布防 · 锁车"
+                unlockGate == UnlockGate.WAIT_TELEMETRY -> "等遥测"
+                else -> if (isPhone) "长按解锁" else "长按 1.5s 解锁"
+            },
+            color = if (armed) MechaSafetyColors.Ok else if (unlockGate == UnlockGate.WAIT_TELEMETRY) MechaSurfaces.TextMuted else palette.accent,
+            fontSize = if (isPhone) 11.sp else 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun HandbrakeHoldButton(
+    palette: CockpitPalette,
+    active: Boolean,
+    enabled: Boolean,
+    streetBlocked: Boolean = false,
+    size: Dp = 64.dp,
+    onStreetBlockedTap: () -> Unit = {},
+    onLockedTap: () -> Unit = {},
+    onHoldChange: (Boolean) -> Unit,
+) {
+    val shake = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val shape = MechaChamferShape(6.dp)
+    val effectiveSize = size.coerceAtLeast(MinTouchTarget)
+    val mutexWeak = streetBlocked || !enabled
+
+    Box(
+        modifier = Modifier
+            .size(effectiveSize)
+            .offset { IntOffset(shake.value.roundToInt(), 0) }
+            .clip(shape)
+            .background(
+                when {
+                    active -> palette.accent2
+                    mutexWeak -> palette.accent2.copy(alpha = 0.06f)
+                    else -> palette.accent2.copy(alpha = 0.15f)
+                }
+            )
+            .border(
+                width = if (active) 2.dp else 1.5.dp,
+                color = if (mutexWeak) palette.accent2.copy(alpha = 0.36f) else palette.accent2,
+                shape = shape,
+            )
+            .pointerInput(enabled, streetBlocked) {
+                detectTapGestures(
+                    onPress = {
+                        if (streetBlocked) {
+                            scope.launch {
+                                listOf(-8f, 8f, -5f, 5f, 0f).forEach { shake.animateTo(it, tween(34)) }
+                            }
+                            onStreetBlockedTap()
+                            return@detectTapGestures
+                        }
+                        if (!enabled) {
+                            scope.launch {
+                                listOf(-8f, 8f, -5f, 5f, 0f).forEach { shake.animateTo(it, tween(34)) }
+                            }
+                            onLockedTap()
+                            return@detectTapGestures
+                        }
+                        onHoldChange(true)
+                        tryAwaitRelease()
+                        onHoldChange(false)
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "[P]",
+                color = if (active) Color(0xFF060709) else palette.accent2.copy(alpha = if (mutexWeak) 0.45f else 1f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace,
+            )
+            Text(
+                text = "手刹",
+                color = if (active) Color(0xFF060709) else palette.accent2.copy(alpha = if (mutexWeak) 0.45f else 1f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace,
+            )
         }
     }
 }
 
 @Composable
-private fun CockpitStatusBanner(
+private fun LeftControlZone(
+    palette: CockpitPalette,
+    gamepadConnected: Boolean,
+    isPhone: Boolean,
+    stickSize: Dp,
+    drivable: Boolean,
+    throttleValue: Int,
+    brakeValue: Int,
+    ringSpinProvider: () -> Float,
+    yawHistory: List<Float>,
+    slipHistory: List<Float>,
+    onLockedTouch: () -> Unit,
+    onThrottleBrake: (Int, Int) -> Unit,
+) {
+    if (gamepadConnected) {
+        Column(
+            modifier = Modifier.width(if (isPhone) 168.dp else 210.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MechaTelemetryCard(title = "GAMEPAD INPUT", rightText = "LS-Y 禁用", primaryHeader = true, palette = palette) {
+                MiniEnergyBar("RT 油门 ${(throttleValue / 10)}%", (throttleValue / 1000f).coerceIn(0f, 1f), palette.accent)
+                MiniEnergyBar("LT 刹车 ${(brakeValue / 10)}%", (brakeValue / 1000f).coerceIn(0f, 1f), MechaSafetyColors.Danger)
+            }
+            MechaTelemetryCard(title = "YAW / SLIP 示波器", rightText = "LIVE", primaryHeader = false, palette = palette) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isPhone) 48.dp else 68.dp)
+                        .background(Color(0xFF07090D))
+                        .border(1.dp, MechaSurfaces.BorderDim)
+                ) {
+                    val midY = size.height * 0.5f
+                    drawLine(Color(0x18FFFFFF), Offset(0f, midY), Offset(size.width, midY), 1f)
+                    drawOscTrace(yawHistory, palette.accent)
+                    drawOscTrace(slipHistory, palette.accent2)
+                }
+            }
+        }
+    } else {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxHeight().width(if (isPhone) 144.dp else 188.dp),
+        ) {
+            if (!isPhone) {
+                val pct = if (throttleValue > 0) "+${throttleValue / 10}%" else if (brakeValue > 0) "-${brakeValue / 10}%" else "0%"
+                Text(
+                    text = "THROTTLE // $pct",
+                    color = palette.accent,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+            MechaTouchJoystick(
+                palette = palette,
+                size = stickSize,
+                verticalAxis = true,
+                drivable = drivable,
+                arcColor = palette.accent,
+                arcFraction = maxOf(throttleValue, brakeValue) / 1000f,
+                ringSpinProvider = ringSpinProvider,
+                onLockedTouch = onLockedTouch,
+                onAxisNorm = { norm ->
+                    val thr = if (norm > 0f) (norm * 1000f).roundToInt() else 0
+                    val brk = if (norm < 0f) (-norm * 1000f).roundToInt() else 0
+                    onThrottleBrake(thr, brk)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RightControlZone(
     palette: CockpitPalette,
     telemetry: TelemetryState,
     gamepadConnected: Boolean,
-    hasControlLease: Boolean,
-    leasePauseWarning: Boolean,
-    inputsCentered: Boolean,
-    estopActive: Boolean,
-    unlockFeedback: String?,
-    statusDetailsExpanded: Boolean,
-    onOpenFaults: () -> Unit,
-    onReconnect: () -> Unit,
-    onForceTakeover: () -> Unit
+    isPhone: Boolean,
+    stickSize: Dp,
+    drivable: Boolean,
+    steerValue: Int,
+    handbrakeActive: Boolean,
+    streetMode: Boolean,
+    showInlineHandbrake: Boolean,
+    ringSpinProvider: () -> Float,
+    onLockedTouch: () -> Unit,
+    onStreetHandbrakeBlocked: () -> Unit,
+    onHandbrakeChange: (Boolean) -> Unit,
+    onSteerChange: (Int) -> Unit,
 ) {
-    val telFresh = telemetry.connected && !telemetry.telemetryStale
-    val activeFaults = if (telFresh) CarProtocolConfig.decodeFaults(telemetry.faultMask) else emptyList()
-    val hasCarFault = estopActive || (telFresh && (telemetry.safetyState == SafetyState.FAULT_LATCHED || activeFaults.isNotEmpty()))
-    val hasLeaseIssue = leasePauseWarning || (
-        !hasControlLease && (
-            telemetry.safetyState == SafetyState.ARMED ||
-                telemetry.safetyState == SafetyState.SOFT_BRAKE ||
-                (telFresh && (telemetry.faultMask and 0x0100) != 0)
-            )
-        )
-    val hasUnlockMsg = !unlockFeedback.isNullOrBlank()
-    val showNotCenteredAlert = !inputsCentered && (
-        !telFresh ||
-            telemetry.safetyState == SafetyState.LOCKED ||
-            telemetry.safetyState == SafetyState.FAULT_LATCHED ||
-            hasUnlockMsg
-        )
-
-    // 1) 单告警优先级全宽条（EdgeTX 单告警：遥测丢失/断连 > 车端故障 > 租约异常 > 解锁反馈 > 输入未回中）
-    val bannerColor: Color?
-    val bannerText: String?
-    val showReconnectActions: Boolean
-    val showFaultDetailAction: Boolean
-
-    when {
-        !telFresh -> {
-            val errDetail = telemetry.lastAuthError?.let { " ($it)" } ?: ""
-            bannerColor = palette.danger
-            bannerText = when {
-                telemetry.connected && telemetry.telemetryStale -> "已认证，等待首帧实时遥测..."
-                telemetry.reconnecting -> "连接已断开，正在第 ${telemetry.reconnectAttempt} 次自动重连$errDetail"
-                else -> "连接已断开，遥测已过期（已停发 UDP）$errDetail"
-            }
-            showReconnectActions = !telemetry.connected
-            showFaultDetailAction = false
-        }
-        hasCarFault -> {
-            bannerColor = palette.danger
-            bannerText = if (activeFaults.isNotEmpty()) {
-                "车端故障：${activeFaults.joinToString(" · ")}（请长按右侧「长按解锁」1.5s）"
-            } else {
-                "故障/ESTOP 锁存，请检查后长按右侧「长按解锁」1.5s"
-            }
-            showReconnectActions = false
-            showFaultDetailAction = true
-        }
-        hasLeaseIssue -> {
-            bannerColor = if (leasePauseWarning) palette.warn else palette.danger
-            bannerText = if (leasePauseWarning) {
-                "即将释放控制权（失焦/弹窗，退后台后撤销租约）"
-            } else {
-                "控制租约已撤销，请回中后使用右侧按钮解锁"
-            }
-            showReconnectActions = false
-            showFaultDetailAction = false
-        }
-        hasUnlockMsg -> {
-            bannerColor = palette.warn
-            bannerText = unlockFeedback!!
-            showReconnectActions = false
-            showFaultDetailAction = false
-        }
-        showNotCenteredAlert -> {
-            bannerColor = palette.warn
-            bannerText = "输入未回中：请松开摇杆/扳机后再按右侧按钮解锁"
-            showReconnectActions = false
-            showFaultDetailAction = false
-        }
-        else -> {
-            bannerColor = null
-            bannerText = null
-            showReconnectActions = false
-            showFaultDetailAction = false
-        }
-    }
-
-    // 2) 次要信息（电流/功率/延迟、输入态）：只有用户点顶栏「▾」展开时才出现，默认不占版面
-    if (bannerText == null && !statusDetailsExpanded) return
-
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (statusDetailsExpanded) {
-            val metrics = if (telFresh) {
-                "${String.format(Locale.US, "%.1f", telemetry.curr)}A · ${String.format(Locale.US, "%.1f", telemetry.pwr)}W · ${telemetry.latUs}µs"
-            } else {
-                "--A · --W · 过期"
-            }
-            val inputLabel = if (inputsCentered) "输入回中" else "输入未回中"
-            val gpLabel = if (gamepadConnected) "手柄在线(400ms)" else "触控模式 · 锁车=安静断电 / ESTOP=故障红闪"
-            Text(
-                text = "$metrics  |  $inputLabel  |  $gpLabel",
-                color = if (telFresh && telemetry.currSat) palette.danger else palette.textMuted,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-        }
-        if (bannerText != null && bannerColor != null) {
-            val shape = RoundedCornerShape(palette.cornerRadius)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(palette.panelBgElevated)
-                    // [C6] 抬升底之上再叠一层淡色：整条仍是「有色」的，
-                    // 余光里一眼能认出是告警，而不是一块普通面板。
-                    .background(bannerColor.copy(alpha = 0.12f))
-                    .border(CockpitTokens.hairline, bannerColor.copy(alpha = 0.55f), shape)
-                    // [C6] 左侧 3dp 竖色条用 drawBehind 画，不再依赖 IntrinsicSize：
-                    // IntrinsicSize 下的是精确高度，Row 估少一行就会把多行文案直接裁掉（没有省略号）。
-                    .drawBehind {
-                        drawRoundRect(
-                            color = bannerColor,
-                            topLeft = Offset.Zero,
-                            size = Size(3.dp.toPx(), size.height),
-                            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                        )
-                    }
-                    .padding(start = 13.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                // 10dp：两个相邻的 48dp 药丸之间留出可辨识的间隙（原来 8dp，配合 25dp 高度极易误触）
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+    if (gamepadConnected) {
+        Column(
+            modifier = Modifier.width(if (isPhone) 168.dp else 210.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MechaTelemetryCard(title = "RS 差速转向", rightText = "${steerValue / 10}%", primaryHeader = false, palette = palette) {
+                MiniEnergyBar("差速舵", (abs(steerValue) / 1000f).coerceIn(0f, 1f), palette.accent2)
                 Text(
-                    text = bannerText,
-                    // [C6] 正文不再用告警色：danger #FF2A4B 在抬升底上只有 4.31:1，
-                    // 颜色语义交给 3dp 色条 + 描边 + 淡底，正文用主文字色保证可读。
-                    color = palette.textPrimary,
-                    fontSize = 11.sp,
+                    text = if (handbrakeActive) "B 键手刹：拉起 LOCK" else "B 键手刹：松开",
+                    color = if (handbrakeActive) palette.accent2 else MechaSurfaces.TextMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
                 )
-                if (showReconnectActions) {
-                    HudPill(
-                        text = "立即重连",
-                        borderColor = palette.accent,
-                        textColor = palette.accent,
-                        palette = palette,
-                        onClick = onReconnect
-                    )
-                    // [P1-4] "强制接管"是危险动作（抢别人的控制权），原来和"立即重连"一样只是 warn 黄，
-                    // 且在 8dp 间距下两个 25dp 药丸容易误触。现在改 danger 红 + 加宽间距（见下方 Row 间距）。
-                    HudPill(
-                        text = "强制接管",
-                        borderColor = palette.danger,
-                        textColor = palette.danger,
-                        palette = palette,
-                        onClick = onForceTakeover
-                    )
+            }
+            if (isPhone) {
+                MechaTelemetryCard(title = "4WD RPM 四轮", rightText = "LIVE", primaryHeader = true, palette = palette) {
+                    listOf("FL", "FR", "RL", "RR").forEachIndexed { idx, lbl ->
+                        val rpm = telemetry.wheelRpm.getOrElse(idx) { 0 }
+                        SegmentedRpmRow(lbl, rpm, 360f, if (rpm < -15) Color(0xFF00E5FF) else palette.accent)
+                    }
                 }
-                if (showFaultDetailAction) {
-                    HudPill(
-                        text = "故障明细",
-                        borderColor = palette.danger,
-                        textColor = palette.danger,
-                        palette = palette,
-                        onClick = onOpenFaults
+            } else {
+                MechaTelemetryCard(title = "手柄键位速查", rightText = "HID 400ms", primaryHeader = false, palette = palette) {
+                    Text(
+                        text = "LB/RB 换挡 · B 手刹\nA 鸣笛 · X/Y 切模式\nSTART 锁/解锁 · BACK 双闪",
+                        color = MechaSurfaces.TextSub,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        fontFamily = FontFamily.Monospace,
                     )
                 }
             }
         }
-
-    }
-}
-
-@Composable
-private fun BatteryHudPill(
-    percent: Int,
-    vbat: Float,
-    inaOk: Boolean,
-    color: Color,
-    palette: CockpitPalette
-) {
-    val shape = RoundedCornerShape(palette.cornerRadius)
-    val bars = if (!inaOk) 0 else ((percent + 24) / 25).coerceIn(0, 4)
-    Row(
-        modifier = Modifier
-            .heightIn(min = MinTouchTarget)
-            .clip(shape)
-            .background(palette.panelBg)
-            .border(CockpitTokens.strokeEmphasis, color, shape)
-            .padding(horizontal = 9.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // 4 格电池图标
-        Row(horizontalArrangement = Arrangement.spacedBy(1.5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                modifier = Modifier
-                    .border(1.dp, color, RoundedCornerShape(2.dp))
-                    .padding(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(1.5.dp)
-            ) {
-                for (i in 1..4) {
-                    Box(
-                        modifier = Modifier
-                            .width(4.dp)
-                            .height(9.dp)
-                            .background(if (i <= bars) color else palette.disabled)
-                    )
-                }
+    } else if (isPhone && showInlineHandbrake) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxHeight(),
+        ) {
+            Box(modifier = Modifier.padding(top = 26.dp)) {
+                HandbrakeHoldButton(
+                    palette = palette,
+                    active = handbrakeActive,
+                    enabled = drivable,
+                    streetBlocked = streetMode,
+                    size = 56.dp,
+                    onStreetBlockedTap = onStreetHandbrakeBlocked,
+                    onLockedTap = onLockedTouch,
+                    onHoldChange = onHandbrakeChange,
+                )
             }
-            Box(
-                modifier = Modifier
-                    .width(2.dp)
-                    .height(5.dp)
-                    .background(color)
+            MechaTouchJoystick(
+                palette = palette,
+                size = stickSize,
+                verticalAxis = false,
+                drivable = drivable,
+                arcColor = palette.accent2,
+                arcFraction = abs(steerValue) / 1000f,
+                ringSpinProvider = ringSpinProvider,
+                onLockedTouch = onLockedTouch,
+                onAxisNorm = { norm -> onSteerChange((norm * 1000f).roundToInt()) },
             )
         }
-        Text(
-            text = if (!inaOk) "--% · INA离线" else "$percent% · ${String.format(Locale.US, "%.1f", vbat)}V",
-            color = color,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
-@Composable
-private fun HandbrakeHoldButton(
-    palette: CockpitPalette,
-    active: Boolean,
-    enabled: Boolean = true,
-    onHoldChange: (Boolean) -> Unit
-) {
-    val shape = RoundedCornerShape(palette.cornerRadius)
-    Box(
-        modifier = Modifier
-            .alpha(if (enabled) 1f else 0.42f)
-            .clip(shape)
-            .background(if (active) palette.danger else palette.panelBg)
-            .border(1.5.dp, if (active) Color.White else palette.danger, shape)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    onHoldChange(true)
-                    waitForUpOrCancellation()
-                    onHoldChange(false)
-                }
+    } else {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxHeight().width(188.dp),
+        ) {
+            if (showInlineHandbrake) {
+                HandbrakeHoldButton(
+                    palette = palette,
+                    active = handbrakeActive,
+                    enabled = drivable,
+                    streetBlocked = streetMode,
+                    size = 64.dp,
+                    onStreetBlockedTap = onStreetHandbrakeBlocked,
+                    onLockedTap = onLockedTouch,
+                    onHoldChange = onHandbrakeChange,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
             }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = if (active) "手刹抱死中" else "按住手刹",
-            color = if (active) Color.White else palette.danger,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
+            Text(
+                text = "DIFF YAW // ${steerValue / 10}%",
+                color = palette.accent,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.8.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            MechaTouchJoystick(
+                palette = palette,
+                size = stickSize,
+                verticalAxis = false,
+                drivable = drivable,
+                arcColor = palette.accent2,
+                arcFraction = abs(steerValue) / 1000f,
+                ringSpinProvider = ringSpinProvider,
+                onLockedTouch = onLockedTouch,
+                onAxisNorm = { norm -> onSteerChange((norm * 1000f).roundToInt()) },
+            )
+        }
     }
 }
 
+/**
+ * 1:1 视觉还原 HTML `.joy-ring-wrap` + `.joy-pad` + `.joy-knob`：
+ * - 外圈 24s 慢速旋转虚线环 + 实时进度弧（左 accent / 右 accent2）
+ * - 内盘径向发光芯 + 十字准星 + 机加工金属渐变摇杆球 + 45° 旋转橙色菱形芯
+ */
 @Composable
-private fun HudPill(
-    text: String,
-    borderColor: Color,
-    textColor: Color,
+private fun MechaTouchJoystick(
     palette: CockpitPalette,
-    // [C2] 底色可注入：默认面板底，抽屉打开态传 accentSoft
-    bgColor: Color = palette.panelBg,
-    onClick: (() -> Unit)? = null
+    size: Dp,
+    verticalAxis: Boolean,
+    drivable: Boolean,
+    arcColor: Color,
+    arcFraction: Float,
+    ringSpinProvider: () -> Float,
+    onLockedTouch: () -> Unit,
+    onAxisNorm: (Float) -> Unit,
 ) {
-    val shape = RoundedCornerShape(palette.cornerRadius)
-    // [P1-2] 原来 vertical padding 6dp + 11sp ≈ 25dp 高，远低于 48dp 触摸基线。
-    // 这里只兜底最小高度并用 contentAlignment 居中，视觉密度基本不变。
+    val thumbX = remember { Animatable(0f) }
+    val thumbY = remember { Animatable(0f) }
+    val shake = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var active by remember { mutableStateOf(false) }
+    var rejectFlash by remember { mutableStateOf(false) }
+    val outerWrapSize = size + 26.dp
+
     Box(
         modifier = Modifier
-            .heightIn(min = MinTouchTarget)
-            .clip(shape)
-            .background(bgColor)
-            .border(CockpitTokens.strokeEmphasis, borderColor, shape)
-            .let { if (onClick != null) it.clickable(role = Role.Button, onClick = onClick) else it }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
+            .size(outerWrapSize)
+            .offset { IntOffset(shake.value.roundToInt(), 0) }
+            .pointerInput(drivable, verticalAxis) {
+                val radiusPx = this.size.width * 0.30f
+                detectDragGestures(
+                    onDragStart = {
+                        if (!drivable) {
+                            onLockedTouch()
+                            scope.launch {
+                                rejectFlash = true
+                                listOf(-8f, 8f, -5f, 5f, 0f).forEach { shake.animateTo(it, tween(34)) }
+                                rejectFlash = false
+                            }
+                            return@detectDragGestures
+                        }
+                        active = true
+                    },
+                    onDragEnd = {
+                        active = false
+                        onAxisNorm(0f)
+                        scope.launch { thumbX.animateTo(0f, MechaMotion.tactileOvershoot()) }
+                        scope.launch { thumbY.animateTo(0f, MechaMotion.tactileOvershoot()) }
+                    },
+                    onDragCancel = {
+                        active = false
+                        onAxisNorm(0f)
+                        scope.launch { thumbX.animateTo(0f, MechaMotion.tactileOvershoot()) }
+                        scope.launch { thumbY.animateTo(0f, MechaMotion.tactileOvershoot()) }
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        if (!drivable) return@detectDragGestures
+                        val nx = if (verticalAxis) 0f else (thumbX.value + dragAmount.x).coerceIn(-radiusPx, radiusPx)
+                        val ny = if (verticalAxis) (thumbY.value + dragAmount.y).coerceIn(-radiusPx, radiusPx) else 0f
+                        val dist = hypot(nx, ny)
+                        val scale = if (dist > radiusPx && dist > 0f) radiusPx / dist else 1f
+                        val fx = nx * scale
+                        val fy = ny * scale
+                        scope.launch { thumbX.snapTo(fx); thumbY.snapTo(fy) }
+                        val raw = if (verticalAxis) (-fy / radiusPx) else (fx / radiusPx)
+                        val dead = if (abs(raw) < CarProtocolConfig.STICK_DEADZONE) 0f else raw.coerceIn(-1f, 1f)
+                        onAxisNorm(dead)
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = textColor, fontSize = CockpitTokens.typeBody, fontWeight = FontWeight.Bold)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
+            val outerR = this.size.minDimension * 0.47f
+            val padR = this.size.minDimension * 0.39f
+
+            // 外圈旋转虚线 SVG 环（在 draw 阶段读值，0 重组）
+            rotate(degrees = ringSpinProvider(), pivot = c) {
+                drawCircle(
+                    color = Color(0x22FFFFFF),
+                    radius = outerR,
+                    center = c,
+                    style = Stroke(width = 3.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))),
+                )
+            }
+            // 外圈实时推力进度弧
+            if (arcFraction > 0.01f) {
+                drawArc(
+                    color = arcColor,
+                    startAngle = -90f,
+                    sweepAngle = 180f * arcFraction.coerceIn(0f, 1f),
+                    useCenter = false,
+                    topLeft = Offset(c.x - outerR, c.y - outerR),
+                    size = Size(outerR * 2f, outerR * 2f),
+                    style = Stroke(width = 4f, cap = StrokeCap.Round),
+                )
+            }
+
+            // 摇杆底盘径向发光芯
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to palette.accent.copy(alpha = 0.12f),
+                    0.50f to Color(0xEB101620),
+                    0.88f to Color(0xFF07090D),
+                    center = c,
+                    radius = padR,
+                ),
+                radius = padR,
+                center = c,
+            )
+            // 摇杆底盘发光边框
+            drawCircle(
+                color = when {
+                    rejectFlash -> MechaSafetyColors.Danger
+                    active -> palette.accent
+                    else -> palette.accent.copy(alpha = 0.48f)
+                },
+                radius = padR,
+                center = c,
+                style = Stroke(width = if (active || rejectFlash) 2.6f else 1.8f),
+            )
+            // 十字准星线
+            val crossCol = palette.accent.copy(alpha = 0.22f)
+            drawLine(crossCol, Offset(c.x, c.y - padR * 0.72f), Offset(c.x, c.y + padR * 0.72f), 1.4f)
+            drawLine(crossCol, Offset(c.x - padR * 0.72f, c.y), Offset(c.x + padR * 0.72f, c.y), 1.4f)
+
+            // 机加工金属渐变摇杆球 + 45° 旋转 accent2 菱形芯
+            val puckCenter = Offset(c.x + thumbX.value, c.y + thumbY.value)
+            val puckR = padR * 0.36f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0xFF2B364A),
+                    0.65f to Color(0xFF10151E),
+                    1.0f to Color(0xFF070A0E),
+                    center = Offset(puckCenter.x - puckR * 0.25f, puckCenter.y - puckR * 0.25f),
+                    radius = puckR * 1.4f,
+                ),
+                radius = puckR,
+                center = puckCenter,
+            )
+            drawCircle(
+                color = palette.accent,
+                radius = puckR,
+                center = puckCenter,
+                style = Stroke(width = 2.4f),
+            )
+            // 45° 橙色菱形芯
+            val d = puckR * 0.28f
+            val diamond = Path().apply {
+                moveTo(puckCenter.x, puckCenter.y - d)
+                lineTo(puckCenter.x + d, puckCenter.y)
+                lineTo(puckCenter.x, puckCenter.y + d)
+                lineTo(puckCenter.x - d, puckCenter.y)
+                close()
+            }
+            drawPath(diamond, color = palette.accent2)
+        }
     }
 }
 
+/**
+ * 1:1 视觉还原 HTML `.tel-rail` 4 张独立机甲遥测卡：
+ * - 01 // 4WD RPM（实心酸柠斜纹顶栏 + 分段虚线转速柱）
+ * - 02 // INA226 POWER（3 格嵌入式数值槽）
+ * - 03 // IMU ATTITUDE（3 格嵌入式数值槽）
+ * - 04 // SYS STATUS（3 行状态读数）
+ */
 @Composable
-private fun Car3DViewport(
-    modifier: Modifier,
+private fun TabletTelemetryRail(
     palette: CockpitPalette,
     telemetry: TelemetryState,
     activeMode: DriveModePreset,
-    gear: Int
+    gear: Int,
+    fanDuty: Int,
+    torqueFrontPct: Int,
+    modifier: Modifier = Modifier,
 ) {
-    // 120fps VSYNC 实车遥测驱动动画（含 20Hz -> 120fps 指数平滑插值，避免阶梯顿挫）
-    val wheelPhases = remember { floatArrayOf(0f, 0f, 0f, 0f) }
-    val smoothRpm = remember { floatArrayOf(0f, 0f, 0f, 0f) }
-    var smoothFanDuty by remember { mutableFloatStateOf(0f) }
-    var smoothSlipDeg by remember { mutableFloatStateOf(0f) }
-    var prevConnected by remember { mutableStateOf(false) }
-    var prevSafetyState by remember { mutableStateOf(SafetyState.LOCKED) }
-    var yawOriginDeg by remember { mutableFloatStateOf(0f) }
-    var smoothDeltaYawDeg by remember { mutableFloatStateOf(0f) }
-    var fanAngleDeg by remember { mutableFloatStateOf(0f) }
-    var animTick by remember { mutableIntStateOf(0) }
-    var pulseTimeSec by remember { mutableFloatStateOf(0f) }
-    val latestTel by rememberUpdatedState(telemetry)
-
-    LaunchedEffect(telemetry.connected, telemetry.safetyState) {
-        if (!prevConnected && telemetry.connected) {
-            yawOriginDeg = telemetry.yawEstDeg
-            smoothDeltaYawDeg = 0f
-        } else if (prevSafetyState != SafetyState.ARMED && telemetry.safetyState == SafetyState.ARMED) {
-            yawOriginDeg = telemetry.yawEstDeg
-            smoothDeltaYawDeg = 0f
-        } else if (!telemetry.connected) {
-            smoothDeltaYawDeg = 0f
-        }
-        prevConnected = telemetry.connected
-        prevSafetyState = telemetry.safetyState
-    }
-
-    LaunchedEffect(Unit) {
-        var lastNs = 0L
-        while (true) {
-            withFrameNanos { nowNs ->
-                if (lastNs != 0L) {
-                    val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.025f)
-                    pulseTimeSec += dt
-                    val t = latestTel
-                    val alpha = 1f - exp(-CarProtocolConfig.TELEMETRY_SMOOTH_RATE * dt)
-
-                    for (i in 0..3) {
-                        val targetRpm = t.wheelRpm.getOrElse(i) { 0 }.toFloat()
-                        smoothRpm[i] += (targetRpm - smoothRpm[i]) * alpha
-                        wheelPhases[i] = (wheelPhases[i] + smoothRpm[i] * 0.06f * dt) % 10f
-                        if (wheelPhases[i] < 0f) wheelPhases[i] += 10f
-                    }
-                    smoothFanDuty += (t.fanDutyPct.toFloat() - smoothFanDuty) * alpha
-                    if (smoothFanDuty > 0.5f) {
-                        fanAngleDeg = (fanAngleDeg + (smoothFanDuty / 100f) * 720f * dt) % 360f
-                    }
-                    smoothSlipDeg += (t.slipEstDeg - smoothSlipDeg) * alpha
-                    val targetDeltaYaw = if (t.connected) (t.yawEstDeg - yawOriginDeg) else 0f
-                    smoothDeltaYawDeg += (targetDeltaYaw - smoothDeltaYawDeg) * alpha
-                    animTick++
-                }
-                lastNs = nowNs
-            }
-        }
-    }
-
-    val shape = RoundedCornerShape(palette.cornerRadius)
-    val tiltWarn = abs(telemetry.tiltDeg) >= 40f
-    val drivingNow = telemetry.connected && telemetry.safetyState == SafetyState.ARMED
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(palette.panelBg)
-            // [C9] 非告警态用 panelBorderStrong：行驶 0.7 / 静止 0.4，
-            // 余光里也能看出「车在动」，又不抢车模主体。
-            .border(
-                CockpitTokens.strokeEmphasis,
-                if (tiltWarn) palette.danger
-                else palette.panelBorderStrong.copy(alpha = if (drivingNow) 0.7f else 0.4f),
-                shape
-            )
-            .padding(10.dp)
+    val gearScale = CarProtocolConfig.GEAR_SPEED_RATIOS.getOrElse(gear - 1) { 1f }
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                // [C9] 标签不再直接浮在车模上，加一层半透明面板底衬
-                .clip(RoundedCornerShape(palette.cornerRadius))
-                .background(palette.panelBgElevated.copy(alpha = 0.55f))
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+        // Card 01: 实心酸柠斜纹顶栏
+        MechaTelemetryCard(
+            title = "01 // 4WD RPM",
+            rightText = "G$gear · ${String.format("%.2f×", gearScale)}",
+            primaryHeader = true,
+            palette = palette,
         ) {
-            Text(
-                "${activeMode.displayName} · G$gear · FAN ${telemetry.fanDutyPct}%",
-                color = palette.textPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                "YAW ${String.format(Locale.US, "%.1f", telemetry.yawRateDps)}°/s · 偏航误差 ${String.format(Locale.US, "%.1f", telemetry.slipEstDeg)}° · TILT ${String.format(Locale.US, "%.1f", telemetry.tiltDeg)}°",
-                color = if (tiltWarn) palette.danger else palette.textMuted,
-                fontSize = 10.sp,
-                // [C9] 限一行 + 省略：底衬是 fillMaxWidth，标签一旦换行会把底衬撑高、
-                // 直接压住下面的车模画布（Canvas 只让出 18dp）。
-                modifier = Modifier.weight(1f, fill = false),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        // 等比缩放 195×128mm 双层亚克力车模（标准俯视：车头向上，四轮独立 RPM + 风扇 PWM + 真实偏航角）
-        Canvas(modifier = Modifier.fillMaxSize().padding(vertical = 18.dp)) {
-            @Suppress("UNUSED_EXPRESSION")
-            animTick
-            val s = min(size.width / 170f, size.height / 195f)
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val bodyW = 72f * s
-            val bodyH = 152f * s
-
-            val telFresh = telemetry.connected && !telemetry.telemetryStale
-            val isFault = telFresh && telemetry.safetyState == SafetyState.FAULT_LATCHED
-            val isSoftBrake = telFresh && telemetry.safetyState == SafetyState.SOFT_BRAKE
-            val faultBlinkOn = ((pulseTimeSec * 4f).toInt() % 2) == 0
-            val frontLedColor = when {
-                isFault -> if (faultBlinkOn) palette.danger else Color(0xFF2A0C12)
-                else -> palette.accent
-            }
-            val rearLedColor = when {
-                isFault -> if (faultBlinkOn) palette.danger else Color(0xFF2A0C12)
-                isSoftBrake -> palette.danger
-                else -> palette.accent
-            }
-
-            // [D-007] 固件已在采样处统一翻转 Z 轴（IMU_GZ_SIGN=-1），
-            // yawEstDeg 现在是「逆时针为正」，而 Compose rotate 顺时针为正，
-            // 所以恢复取负；[B-026] 的符号问题由这次固件翻转一并解决。
-            rotate(degrees = -smoothDeltaYawDeg, pivot = Offset(cx, cy)) {
-                val wheelCenters = listOf(
-                    Offset(cx - bodyW * 0.68f, cy - bodyH * 0.34f), // FL (左上)
-                    Offset(cx + bodyW * 0.68f, cy - bodyH * 0.34f), // FR (右上)
-                    Offset(cx - bodyW * 0.68f, cy + bodyH * 0.34f), // RL (左下)
-                    Offset(cx + bodyW * 0.68f, cy + bodyH * 0.34f)  // RR (右下)
-                )
-                val rollerDirs = floatArrayOf(-1f, 1f, 1f, -1f)
-                val wheelW = 22f * s
-                val wheelH = 44f * s
-
-                wheelCenters.forEachIndexed { idx, wc ->
-                    val left = wc.x - wheelW / 2f
-                    val top = wc.y - wheelH / 2f
-                    drawRoundRect(
-                        color = Color(0xFF141820),
-                        topLeft = Offset(left, top),
-                        size = Size(wheelW, wheelH),
-                        cornerRadius = CornerRadius(5f * s, 5f * s)
-                    )
-                    drawRoundRect(
-                        color = if (activeMode.isMecanum) palette.accent.copy(alpha = 0.65f) else Color.White,
-                        topLeft = Offset(left, top),
-                        size = Size(wheelW, wheelH),
-                        cornerRadius = CornerRadius(5f * s, 5f * s),
-                        style = Stroke(width = 1.4f * s)
-                    )
-                    // 正转速 wheelPhases 递增 -> ty 递减（纹路向上=车头前进方向滚动）
-                    val shift = (wheelPhases[idx] / 10f) * (9f * s)
-                    var ty = wheelH * 0.42f - shift
-                    while (ty > -wheelH * 0.44f) {
-                        val y1 = wc.y + ty
-                        val y2 = if (activeMode.isMecanum) y1 - rollerDirs[idx] * 5f * s else y1
-                        drawLine(
-                            color = if (activeMode.isMecanum) palette.accent.copy(alpha = 0.78f) else Color(0xAAFFD600),
-                            start = Offset(left + 3f * s, y1.coerceIn(top + 2f * s, top + wheelH - 2f * s)),
-                            end = Offset(left + wheelW - 3f * s, y2.coerceIn(top + 2f * s, top + wheelH - 2f * s)),
-                            strokeWidth = if (activeMode.isMecanum) 1.6f * s else 2.0f * s
-                        )
-                        ty -= 9f * s
-                    }
-                }
-
-                // 下层黑亚克力底板
-                drawRoundRect(
-                    color = Color(0xFF0C1018),
-                    topLeft = Offset(cx - bodyW / 2f, cy - bodyH / 2f),
-                    size = Size(bodyW, bodyH),
-                    cornerRadius = CornerRadius(12f * s, 12f * s)
-                )
-                drawRoundRect(
-                    color = frontLedColor,
-                    topLeft = Offset(cx - bodyW / 2f, cy - bodyH / 2f),
-                    size = Size(bodyW, bodyH),
-                    cornerRadius = CornerRadius(12f * s, 12f * s),
-                    style = Stroke(width = 2f * s)
-                )
-
-                // 上层烟熏亚克力顶板
-                drawRoundRect(
-                    color = Color(0x33FFFFFF),
-                    topLeft = Offset(cx - bodyW * 0.44f, cy - bodyH * 0.46f),
-                    size = Size(bodyW * 0.88f, bodyH * 0.92f),
-                    cornerRadius = CornerRadius(10f * s, 10f * s),
-                    style = Stroke(width = 1.4f * s)
-                )
-
-                // 4 颗铜柱
-                listOf(-0.32f to -0.38f, 0.32f to -0.38f, -0.32f to 0.38f, 0.32f to 0.38f).forEach { (fx, fy) ->
-                    drawCircle(Color(0xFFD4A13E), radius = 3.2f * s, center = Offset(cx + bodyW * fx, cy + bodyH * fy))
-                }
-
-                // 偏后部 3010 散热风扇
-                val fanCenter = Offset(cx, cy + bodyH * 0.16f)
-                val fanR = 15.5f * s
-                drawCircle(Color(0xAA000000), radius = fanR, center = fanCenter)
-                drawCircle(
-                    color = if (telemetry.fanDutyPct > 0) palette.accent else palette.textMuted.copy(alpha = 0.4f),
-                    radius = fanR,
-                    center = fanCenter,
-                    style = Stroke(width = 1.5f * s)
-                )
-                for (b in 0 until 5) {
-                    val rad = Math.toRadians((fanAngleDeg + b * 72f).toDouble())
-                    val ex = fanCenter.x + (cos(rad) * fanR * 0.78f).toFloat()
-                    val ey = fanCenter.y + (sin(rad) * fanR * 0.78f).toFloat()
-                    drawLine(
-                        color = if (telemetry.fanDutyPct > 0) palette.accent else palette.textMuted,
-                        start = fanCenter,
-                        end = Offset(ex, ey),
-                        strokeWidth = 2.2f * s
-                    )
-                }
-                drawCircle(Color(0xFF1F2633), radius = 4.2f * s, center = fanCenter)
-
-                // 偏前部 ESP32-S3 核心板 + 状态灯
-                val mcuW = 26f * s
-                val mcuH = 34f * s
-                val mcuLeft = cx - mcuW / 2f
-                val mcuTop = cy - bodyH * 0.28f
-                drawRoundRect(
-                    color = Color(0xFF142030),
-                    topLeft = Offset(mcuLeft, mcuTop),
-                    size = Size(mcuW, mcuH),
-                    cornerRadius = CornerRadius(3f * s, 3f * s)
-                )
-                drawRoundRect(
-                    color = palette.accent,
-                    topLeft = Offset(mcuLeft, mcuTop),
-                    size = Size(mcuW, mcuH),
-                    cornerRadius = CornerRadius(3f * s, 3f * s),
-                    style = Stroke(width = 1.1f * s)
-                )
-                drawCircle(
-                    color = if (telemetry.safetyState == SafetyState.ARMED) palette.ok else palette.danger,
-                    radius = 2.6f * s,
-                    center = Offset(mcuLeft + mcuW / 2f, mcuTop + 7f * s)
-                )
-
-                // 前灯 1×16（车头上方）与 尾灯 4×18（车尾下方）
-                drawRoundRect(
-                    color = frontLedColor,
-                    topLeft = Offset(cx - bodyW * 0.34f, cy - bodyH * 0.50f),
-                    size = Size(bodyW * 0.68f, 5.5f * s),
-                    cornerRadius = CornerRadius(2.5f * s, 2.5f * s)
-                )
-                drawRoundRect(
-                    color = rearLedColor,
-                    topLeft = Offset(cx - bodyW * 0.35f, cy + bodyH * 0.50f - 7f * s),
-                    size = Size(bodyW * 0.70f, 7f * s),
-                    cornerRadius = CornerRadius(2.5f * s, 2.5f * s)
+            listOf("FL", "FR", "RL", "RR").forEachIndexed { idx, name ->
+                val rpm = telemetry.wheelRpm.getOrElse(idx) { 0 }
+                SegmentedRpmRow(
+                    label = name,
+                    rpm = rpm,
+                    maxRpm = (440f * gearScale).coerceAtLeast(120f),
+                    color = if (rpm < -15) Color(0xFF00E5FF) else palette.accent,
                 )
             }
         }
 
-        // [P2-9] 原来直接下标取 wheelRpm[0..3]：当 telemetry 是首次默认构造或异常帧
-        // （数组未填充/长度不足）时会 IndexOutOfBounds 崩在绘制里。同文件 :1109 已用 getOrElse，
-        // 这四处漏了，统一兜住。
-        Text("FL ${telemetry.wheelRpm.getOrElse(0) { 0 }}", color = palette.accent, fontSize = 13.sp, modifier = Modifier.align(Alignment.TopStart).padding(top = 24.dp))
-        Text("FR ${telemetry.wheelRpm.getOrElse(1) { 0 }}", color = palette.accent, fontSize = 13.sp, modifier = Modifier.align(Alignment.TopEnd).padding(top = 24.dp))
-        Text("RL ${telemetry.wheelRpm.getOrElse(2) { 0 }}", color = palette.accent, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart))
-        Text("RR ${telemetry.wheelRpm.getOrElse(3) { 0 }}", color = palette.accent, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomEnd))
+        // Card 02: INA226 POWER
+        MechaTelemetryCard(
+            title = "02 // INA226 POWER",
+            rightText = if (telemetry.inaOk) "OK" else "ERR",
+            rightColor = if (telemetry.inaOk) MechaSafetyColors.Ok else MechaSafetyColors.Danger,
+            primaryHeader = false,
+            palette = palette,
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                MetricCell("VBAT", String.format("%.2fV", telemetry.vbat), MechaSurfaces.TextMain, Modifier.weight(1f))
+                MetricCell("CURR", String.format("%.2fA", telemetry.curr), if (telemetry.currSat) MechaSafetyColors.Danger else MechaSurfaces.TextMain, Modifier.weight(1f))
+                MetricCell("PWR", String.format("%.1fW", telemetry.pwr), MechaSurfaces.TextMain, Modifier.weight(1f))
+            }
+        }
+
+        // Card 03: IMU ATTITUDE
+        MechaTelemetryCard(
+            title = "03 // IMU ATTITUDE",
+            rightText = "100Hz",
+            primaryHeader = false,
+            palette = palette,
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                MetricCell("YAW", "${telemetry.yawRateDps.toInt()}°/s", MechaSurfaces.TextMain, Modifier.weight(1f))
+                MetricCell("SLIP", String.format("%.1f°", telemetry.slipEstDeg), palette.accent2, Modifier.weight(1f))
+                MetricCell("TILT", String.format("%.1f°", telemetry.tiltDeg), if (telemetry.tiltDeg > 35f) MechaSafetyColors.Warn else MechaSurfaces.TextMain, Modifier.weight(1f))
+            }
+        }
+
+        // Card 04: SYS STATUS
+        MechaTelemetryCard(
+            title = "04 // SYS STATUS",
+            rightText = "50Hz",
+            primaryHeader = false,
+            palette = palette,
+        ) {
+            StatusKvRow("散热风扇 PWM", "$fanDuty%", MechaSurfaces.TextMain)
+            StatusKvRow("前后扭矩分配", "$torqueFrontPct : ${100 - torqueFrontPct}", MechaSurfaces.TextMain)
+            StatusKvRow("模式 / 档位", "${activeMode.mechaShortLabel()} · G$gear", palette.accent)
+        }
     }
 }
 
 @Composable
-private fun TouchControlStick(
-    size: Dp,
+private fun MechaTelemetryCard(
+    title: String,
+    rightText: String,
+    primaryHeader: Boolean,
     palette: CockpitPalette,
-    label: String,
-    contentDesc: String,
-    enabled: Boolean = true,
-    onMove: (Float, Float) -> Unit
+    rightColor: Color? = null,
+    content: @Composable () -> Unit,
 ) {
-    var knob by remember { mutableStateOf(Offset.Zero) }
-    val shape = if (palette.isArcade) RoundedCornerShape(10.dp) else CircleShape
-    // [P0-3] pointerInput(Unit) 会把创建时的 onMove lambda 永久捕获，切驾驶模式后
-    // （MECANUM 的横移轴 vs DRIFT 的转向轴语义不同）这里仍在调旧回调。
-    // rememberUpdatedState 让 pointerInput 内部永远读最新值，key 也不需要再挂 Unit。
-    val latestOnMove by rememberUpdatedState(onMove)
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                // 手柄在线时触控摇杆不参与控制（MainActivity 优先取手柄轴），视觉上压暗，
-                // 避免「看得见、推得动、车不动」的误导。
-                .alpha(if (enabled) 1f else 0.42f)
-                .clip(shape)
-                .background(palette.panelBg)
-                .border(2.dp, palette.panelBorderStrong, shape)
-                .semantics {
-                    // Role 枚举里没有 Adjustable（只有 Button/Checkbox/Switch/...），
-                    // 摇杆用 Button 语义 + 描述即可，避免编译期 Unresolved reference。
-                    role = Role.Button
-                    contentDescription = contentDesc
-                }
-                .pointerInput(size) {
-                    // [P1-6] 原来 maxR 是 px、旋钮 offset 却把 px 当 dp 用（/2.5f 后再 .dp），
-                    // density=3.0 的平板上旋钮早就越界贴边，density=1.0 上几乎推不动。
-                    // 且 0.34 行程 + 0.18 半径 = 0.52 > 0.5，几何上必然溢出。
-                    // 现在统一在 px 空间算：行程 0.32R、旋钮半径 0.18R，最大外沿恰好 0.50R。
-                    val maxR = size.toPx() * StickTravelRatio
-                    detectDragGestures(
-                        // [P1-7] 原来只累加 dragAmount、初值恒为 Offset.Zero，且首帧要吃掉
-                        // touch slop —— 按在摇杆边缘 70% 处推，车却要等手指移动一段才开始动。
-                        // onDragStart 用按下点直接锚定旋钮，松手位置即输出量，符合实体摇杆手感。
-                        onDragStart = { start ->
-                            val cx = size.toPx() / 2f
-                            val raw = Offset(start.x - cx, start.y - cx)
-                            val d = hypot(raw.x, raw.y)
-                            knob = if (d > maxR && d > 0f) Offset(raw.x / d * maxR, raw.y / d * maxR) else raw
-                            latestOnMove(
-                                (knob.x / maxR).coerceIn(-1f, 1f),
-                                (-knob.y / maxR).coerceIn(-1f, 1f)
-                            )
-                        },
-                        onDragEnd = { knob = Offset.Zero; latestOnMove(0f, 0f) },
-                        onDragCancel = { knob = Offset.Zero; latestOnMove(0f, 0f) }
-                    ) { change, dragAmount ->
-                        change.consume()
-                        val nx = knob.x + dragAmount.x
-                        val ny = knob.y + dragAmount.y
-                        val dist = hypot(nx, ny)
-                        knob = if (dist > maxR) Offset(nx / dist * maxR, ny / dist * maxR) else Offset(nx, ny)
-                        latestOnMove(
-                            (knob.x / maxR).coerceIn(-1f, 1f),
-                            (-knob.y / maxR).coerceIn(-1f, 1f)
-                        )
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    // px 直接用 IntOffset，不再经 dp 中转（原写法把 px 当 dp，density≠2.5 时比例失真）
-                    .offset { IntOffset(knob.x.roundToInt(), knob.y.roundToInt()) }
-                    .size(size * KnobDiameterRatio)
-                    .clip(shape)
-                    .background(palette.accent)
-            )
-        }
-        Text(label, color = palette.textMuted, fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun GamepadHintStrip(palette: CockpitPalette, mode: DriveModePreset) {
-    val hintText = when (mode) {
-        DriveModePreset.MECANUM_HEADED, DriveModePreset.MECANUM_HEADLESS ->
-            "[LS←→ 平移]  [RS←→ 转向]  [LT/RT 倒车/前进]  [SELECT 旋转中心]  [A 手刹]  [B 锁车/解锁]  [Y 解锁]  (故障后长按1.5s)"
-        DriveModePreset.DRIFT_AVCS ->
-            "[AVCS 锁角]  [LS←→ 转向]  [RT 油门 / LT 刹车]  [A 按住手刹]  [LB/RB 挡位]  [B 锁车/解锁]  [Y 解锁]  (故障/ESTOP后长按1.5s)"
-        DriveModePreset.DRIFT_STREET, DriveModePreset.DRIFT_NORMAL ->
-            "[LS←→ 转向]  [LT/RT 倒车/前进]  [A 按住手刹]  [LB/RB 挡位]  [B 锁车/解锁]  [Y 解锁]  (故障/ESTOP后长按1.5s)"
-    }
-    Box(
+    val shape = MechaChamferShape(8.dp)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(palette.cornerRadius))
-            .background(palette.panelBgElevated)
-            // [C10] 原来是整圈强调色描边，在满屏金色里太抢；降成常规面板描边
-            .border(CockpitTokens.hairline, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xF0141922), Color(0xF50B0E14))
+                )
+            )
+            .border(1.dp, Color(0x16FFFFFF), shape)
     ) {
-        Text(hintText, color = palette.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(if (primaryHeader) palette.accent else MechaSurfaces.Elevated)
+        ) {
+            if (primaryHeader) {
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val startX = size.width - 42f * density
+                    var x = startX
+                    while (x < size.width + size.height) {
+                        drawLine(Color(0x2E000000), Offset(x, 0f), Offset(x - size.height, size.height), 4f)
+                        x += 10f
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    color = if (primaryHeader) palette.onAccent else palette.accent,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.6.sp,
+                )
+                Text(
+                    text = rightText,
+                    color = rightColor ?: if (primaryHeader) palette.onAccent else MechaSurfaces.TextSub,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SegmentedRpmRow(label: String, rpm: Int, maxRpm: Float, color: Color) {
+    val frac = (abs(rpm) / maxRpm).coerceIn(0f, 1f)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(label, color = MechaSurfaces.TextSub, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, modifier = Modifier.width(20.dp))
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .height(8.dp)
+                .background(MechaSurfaces.Well)
+                .border(1.dp, MechaSurfaces.BorderDim)
+        ) {
+            val fillW = size.width * frac
+            if (fillW > 1f) {
+                drawRect(color, Offset.Zero, Size(fillW, size.height))
+            }
+            // 分段刻度切槽（1:1 `.rpm-track` repeating-linear-gradient）
+            var gx = 10f * density
+            while (gx < size.width) {
+                drawLine(Color(0xFF060709), Offset(gx, 0f), Offset(gx, size.height), 2f)
+                gx += 10f * density
+            }
+        }
+        Text(
+            text = "$rpm",
+            color = MechaSurfaces.TextMain,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(32.dp),
+        )
+    }
+}
+
+@Composable
+private fun MetricCell(k: String, v: String, vColor: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .background(MechaSurfaces.Well)
+            .border(1.dp, MechaSurfaces.BorderDim)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+    ) {
+        Text(k, color = MechaSurfaces.TextMuted, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+        Text(v, color = vColor, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun StatusKvRow(k: String, v: String, vColor: Color) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(k, color = MechaSurfaces.TextSub, fontSize = 10.5.sp)
+        Text(v, color = vColor, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold)
     }
 }
 
 @Composable
 private fun BottomQuickBar(
     palette: CockpitPalette,
-    // [D5] 方形内屏（762dp 宽）：三组并排只剩 ~760dp，「漂移正常」被挤成两行，
-    // compact = true 时模式组与动作预设换短标签，保证每组单行且点击目标不变。
-    compact: Boolean,
     activeMode: DriveModePreset,
     gear: Int,
     turnMode: Int,
     macroOpen: Boolean,
+    isPhone: Boolean,
     onSelectMode: (DriveModePreset) -> Unit,
     onSelectGear: (Int) -> Unit,
     onSelectTurn: (Int) -> Unit,
     onHornShort: () -> Unit,
-    onToggleMacro: () -> Unit
+    onToggleMacro: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(palette.cornerRadius))
-            .background(palette.panelBgElevated)
-            .border(CockpitTokens.hairline, palette.panelBorder, RoundedCornerShape(palette.cornerRadius))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        // [P1-8 / P2-15] 原来 SpaceBetween 把三组均匀散布到 1432dp 全宽，
-        // 挡位组被推到屏幕正中，手指要走很远才能换挡；fontScale 抬高后第三组还会被裁。
-        // 现在按内容量分配权重（模式组更长），并给第三组兜住不被裁。
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            DriveModePreset.VISIBLE_MODES.forEach { preset ->
-                val label = if (compact) shortModeLabel(preset) else preset.displayName
-                QuickChip(label, activeMode == preset, palette, emphasize = true) { onSelectMode(preset) }
-            }
-        }
-        // [B-010] 三组之间加 1dp 竖分隔，demo 里靠这条线把「模式 | 挡位 | 灯光」切开
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(22.dp)
-                .background(palette.panelBorder)
-        )
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            (1..4).forEach { g -> QuickChip("${g}挡", gear == g, palette) { onSelectGear(g) } }
-        }
-        // [B-010] 三组之间加 1dp 竖分隔，demo 里靠这条线把「模式 | 挡位 | 灯光」切开
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(22.dp)
-                .background(palette.panelBorder)
-        )
-        Row(
-            modifier = Modifier.weight(1.6f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            QuickChip("左转", turnMode == 1, palette) { onSelectTurn(if (turnMode == 1) 0 else 1) }
-            QuickChip("右转", turnMode == 2, palette) { onSelectTurn(if (turnMode == 2) 0 else 2) }
-            QuickChip("双闪", turnMode == 3, palette) { onSelectTurn(if (turnMode == 3) 0 else 3) }
-            QuickChip("喇叭", false, palette, onClick = onHornShort)
-            QuickChip(if (compact) "预设" else "动作预设", macroOpen, palette, onClick = onToggleMacro)
-        }
-    }
-}
-
-/** [D5] 方形内屏用的模式短标签：只裁文案，不裁点击目标。 */
-private fun shortModeLabel(preset: DriveModePreset): String = when (preset) {
-    DriveModePreset.MECANUM_HEADED -> "轴轮设定"
-    DriveModePreset.MECANUM_HEADLESS -> "轴轮车身"
-    DriveModePreset.DRIFT_NORMAL -> "漂移"
-    DriveModePreset.DRIFT_STREET -> "街道"
-    DriveModePreset.DRIFT_AVCS -> "锁角"
-}
-
-@Composable
-private fun QuickChip(
-    text: String,
-    active: Boolean,
-    palette: CockpitPalette,
-    // [C11] 只有「模式」组传 solid 样式；挡位/转向/动作预设同时点亮会让底栏变成一排金块
-    emphasize: Boolean = false,
-    onClick: () -> Unit
-) {
-    val shape = RoundedCornerShape(palette.cornerRadius)
-    // T-003 第 2 批：与抽屉 DrawerChip 统一为「透底 + 描边 + 强调字」，
-    // 不再用实心 accent 底（底部快捷条会退化成一片亮金）。
-    // [C11] 选中态：模式组实心强调 + onAccent 深字（一眼可辨当前模式）；
-    // 其余组用 accentSoft 底 + accent 字，保留色语义但不吃亮度预算。
-    val solid = active && emphasize
-    val bg = when {
-        solid -> palette.accent
-        active -> palette.accentSoft
-        else -> palette.chipIdleBg
-    }
-    val fg = when {
-        solid -> palette.onAccent
-        active -> palette.accent
-        else -> palette.textMuted
-    }
+    val shape = MechaChamferShape(9.dp)
     Box(
         modifier = Modifier
-            .heightIn(min = MinTouchTarget)
+            .fillMaxWidth()
+            .padding(horizontal = if (isPhone) 10.dp else 16.dp, vertical = if (isPhone) 4.dp else 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(Color(0xEB12161E), Color(0xF50A0C11))))
+                .border(1.5.dp, palette.accent.copy(alpha = 0.38f), shape)
+                .padding(horizontal = if (isPhone) 6.dp else 10.dp, vertical = if (isPhone) 3.dp else 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (isPhone) 4.dp else 6.dp),
+        ) {
+            DriveModePreset.VISIBLE_MODES.forEach { preset ->
+                DockChip(preset.mechaShortLabel(), preset == activeMode, palette, compact = isPhone) { onSelectMode(preset) }
+            }
+            DockDivider()
+            (1..4).forEach { g ->
+                DockChip("G$g", g == gear, palette, compact = isPhone) { onSelectGear(g) }
+            }
+            DockDivider()
+            DockChip("◀", turnMode == 1 || turnMode == 3, palette, LightingStateColors.turn, isPhone) { onSelectTurn(if (turnMode == 1) 0 else 1) }
+            DockChip("▶", turnMode == 2 || turnMode == 3, palette, LightingStateColors.turn, isPhone) { onSelectTurn(if (turnMode == 2) 0 else 2) }
+            DockChip("⚠", turnMode == 3, palette, LightingStateColors.turn, isPhone) { onSelectTurn(if (turnMode == 3) 0 else 3) }
+            DockChip("🔊", false, palette, compact = isPhone, onClick = onHornShort)
+            DockChip(if (isPhone) "⚡" else "⚡ 预设", macroOpen, palette, palette.accent2, isPhone, onClick = onToggleMacro)
+        }
+    }
+}
+
+@Composable
+private fun DockChip(
+    label: String,
+    selected: Boolean,
+    palette: CockpitPalette,
+    accentOverride: Color? = null,
+    compact: Boolean,
+    onClick: () -> Unit,
+) {
+    val activeCol = accentOverride ?: palette.accent
+    val shape = MechaChamferShape(5.dp)
+    Box(
+        modifier = Modifier
+            .heightIn(min = if (compact) 36.dp else 38.dp)
             .clip(shape)
-            .background(bg)
-            .then(
-                if (active && !solid) Modifier.border(CockpitTokens.hairline, palette.accent.copy(alpha = 0.45f), shape)
-                else Modifier
-            )
-            // [C11] 选中态除了颜色再给一条读屏通道
-            .semantics { selected = active }
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        // [P1-3] 原来只有 heightIn 没有居中，加上最小高度后文字会顶在上边
-        contentAlignment = Alignment.Center
+            .background(if (selected) activeCol else MechaSurfaces.Panel)
+            .border(1.dp, if (selected) activeCol else MechaSurfaces.BorderDim, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (compact) 8.dp else 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = text,
-            color = fg,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            // [D5] 底衬是固定高度胶囊，文字换行会把胶囊撑高、相邻按钮高度不一致，
-            // 方形内屏实测「漂移正常」被拆成两行；单行 + 省略兜底。
+            text = label,
+            color = if (selected) palette.onAccent else MechaSurfaces.TextSub,
+            fontSize = if (compact) 11.sp else 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-private fun MacroPresetOverlay(
-    modifier: Modifier,
+private fun DockDivider() {
+    Box(modifier = Modifier.width(1.dp).height(22.dp).background(MechaSurfaces.BorderMid))
+}
+
+@Composable
+private fun MacroPopoverPanel(
     palette: CockpitPalette,
-    isMecanum: Boolean,
     onTrigger: (MacroPreset) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
 ) {
-    val items = MacroPreset.entries.filter { it.isMecanum == isMecanum }
+    val presets = remember { MacroPreset.entries.filter { !it.isMecanum } }
+    val shape = MechaChamferShape(9.dp)
     Column(
-        modifier = modifier
-            .width(260.dp)
-            // [C11] 浮层脱离背景：24dp 阴影 + 抬升底色 + 常规面板描边
-            .shadow(24.dp, RoundedCornerShape(palette.cornerRadius))
-            .clip(RoundedCornerShape(palette.cornerRadius))
-            .background(palette.panelBgElevated)
-            .border(CockpitTokens.hairline, palette.panelEdgeFloating, RoundedCornerShape(palette.cornerRadius))
+        modifier = Modifier
+            .widthIn(min = 320.dp, max = 420.dp)
+            .clip(shape)
+            .background(Color(0xF50B0E14))
+            .border(1.5.dp, palette.accent, shape)
             .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (isMecanum) "麦轮动作预设" else "漂移动作预设",
-                color = palette.accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-            // [P1-9] 原来是裸露的 14sp "×" 无 padding，实际可点区约 16dp。
-            // 现在装进 48dp 的 Box 并居中，视觉仍是小叉，手指有得按。
-            Box(
-                modifier = Modifier
-                    .size(MinTouchTarget)
-                    .clip(RoundedCornerShape(palette.cornerRadius))
-                    .clickable(role = Role.Button, onClick = onClose)
-                    .semantics { contentDescription = "关闭动作预设" },
-                contentAlignment = Alignment.Center
-            ) {
-                Text("×", color = palette.textPrimary, fontSize = 20.sp)
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("⚡ MACRO PRESETS // 动作预设", color = palette.accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black)
+            Text("收起", color = MechaSurfaces.TextSub, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onClose).padding(horizontal = 4.dp))
         }
-        items.forEach { macro ->
-            // [P1-10] 原来直接显示 "macroId=3" 这种内部协议字段，属于调试信息泄漏给用户。
-            // 改成用户能理解的动作说明。
-            QuickChip(macro.title, false, palette) { onTrigger(macro) }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            presets.forEach { preset ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(MechaChamferShape(5.dp))
+                        .background(MechaSurfaces.Panel)
+                        .border(1.dp, MechaSurfaces.BorderMid, MechaChamferShape(5.dp))
+                        .clickable { onTrigger(preset) }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(preset.title, color = palette.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                }
+            }
         }
     }
 }
 
 /**
- * [T-008] 平板右栏遥测：宽屏下把车模两侧的空白换成常读数据。
- * 只读展示：四轮 RPM、电池、姿态、风扇与舵机偏置。不引入新协议字段。
+ * 1:1 视觉还原 HTML `.mecha-banner`：斜纹滚动警示背景 + 实心机甲标签 + 2px 霓虹倒计时条
  */
 @Composable
-private fun TabletTelemetryRail(
-    modifier: Modifier = Modifier,
-    palette: CockpitPalette,
-    telemetry: TelemetryState,
-    activeMode: DriveModePreset,
-    gear: Int
+private fun FloatingMechaBanner(
+    tag: String,
+    message: String,
+    rightTag: String,
+    accent: Color,
+    hazardProvider: () -> Float,
+    progressProvider: (() -> Float)?,
+    isPhone: Boolean,
+    onActionClick: (() -> Unit)? = null,
 ) {
-    val fresh = telemetry.connected && !telemetry.telemetryStale
-    val rpm = telemetry.wheelRpm
-    // [T-008] 基准改成「档位标称转速」而非每帧最大值，避免条长抖动、跨时刻不可比
-    val gearRatios = CarProtocolConfig.GEAR_SPEED_RATIOS
-    val rpmRef = 407f * gearRatios[(gear - 1).coerceIn(0, gearRatios.size - 1)]
-    Column(
-        modifier = modifier
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.panelBg)
-            .border(1.dp, palette.panelBorder, RoundedCornerShape(10.dp))
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    val shape = MechaChamferShape(6.dp)
+    Box(
+        modifier = Modifier
+            .widthIn(min = if (isPhone) 260.dp else 440.dp, max = if (isPhone) 440.dp else 640.dp)
+            .clip(shape)
+            .background(Color(0xEB090C12))
+            .border(1.5.dp, accent, shape)
+            .then(if (onActionClick != null) Modifier.clickable(onClick = onActionClick) else Modifier),
     ) {
-        Text("遥测", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-
-        // 四轮 RPM：条宽按最大值归一，负值（倒车）用 danger 色
-        listOf("FL", "FR", "RL", "RR").forEachIndexed { idx, name ->
-            val v = rpm.getOrElse(idx) { 0 }
-            val frac = kotlin.math.abs(v).toFloat() / rpmRef
+        // 滚动斜纹背景（仅 Canvas draw 阶段读值，0 重组）
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val stripeStep = 24f * density
+            val off = hazardProvider() * stripeStep
+            var x = -size.height + off
+            while (x < size.width + size.height) {
+                drawLine(accent.copy(alpha = 0.16f), Offset(x, 0f), Offset(x - size.height, size.height), 8f)
+                x += stripeStep
+            }
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = if (isPhone) 4.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.semantics(mergeDescendants = true) {
-                    contentDescription = if (fresh) {
-                        "$name 转速 ${kotlin.math.abs(v)}，${if (v < 0) "倒车" else "前进"}"
-                    } else {
-                        "$name 无遥测"
-                    }
-                }
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(name, color = palette.textMuted, fontSize = 10.sp, modifier = Modifier.width(22.dp))
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(palette.panelBorder)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(if (fresh) frac.coerceIn(0f, 1f) else 0f)
-                            .fillMaxHeight()
-                            .background(if (v < 0) palette.danger else palette.accent)
+                            .background(accent)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = tag,
+                            color = Color(0xFF060709),
+                            fontSize = if (isPhone) 8.5.sp else 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                    Text(
+                        text = message,
+                        color = MechaSurfaces.TextMain,
+                        fontSize = if (isPhone) 10.sp else 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (onActionClick != null) {
+                    Text(
+                        text = "直达诊断 ›",
+                        color = accent,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                } else if (!isPhone && rightTag.isNotBlank()) {
+                    Text(
+                        text = rightTag,
+                        color = MechaSurfaces.TextSub,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+            if (progressProvider != null) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                ) {
+                    val frac = progressProvider().coerceIn(0f, 1f)
+                    if (frac > 0f) {
+                        drawRect(accent, size = Size(size.width * frac, size.height))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 全屏非拦截视觉特效层（仅 Canvas draw 阶段帧读，0 重组，去掉 800 条逐行扫描线，稳锁 60-120fps）
+ */
+@Composable
+private fun FullScreenMechaFxOverlay(
+    accent: Color,
+    showArmedStamp: Boolean,
+    fxLite: Boolean,
+    fxTickProvider: () -> Int,
+    unlockChargeProvider: () -> Float,
+    armedFlashProvider: () -> Float,
+    estopFlashProvider: () -> Float,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val _t = fxTickProvider()
+            val unlockCharge = unlockChargeProvider() + (_t * 0f)
+            val armedFlash = armedFlashProvider()
+            val estopFlash = estopFlashProvider()
+
+            if (unlockCharge > 0.01f) {
+                val stroke = (4f + unlockCharge * 10f) * density
+                drawRect(color = accent.copy(alpha = 0.25f + 0.65f * unlockCharge), style = Stroke(width = stroke))
+            }
+            if (armedFlash > 0.01f && armedFlash < 0.99f) {
+                val alpha = (1f - armedFlash).coerceIn(0f, 1f)
+                val doubleBlink = if (((armedFlash * 5f).toInt() % 2) == 0) 1f else 0.35f
+                drawRect(color = accent.copy(alpha = alpha * doubleBlink * 0.9f), style = Stroke(width = 6f * density))
+                if (!fxLite) {
+                    val scanH = 110f * density
+                    val scanTop = (size.height + scanH) * armedFlash - scanH
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.55f to accent.copy(alpha = 0.35f * alpha),
+                            0.95f to accent.copy(alpha = 0.95f * alpha),
+                            1.0f to Color.Transparent,
+                            startY = scanTop,
+                            endY = scanTop + scanH,
+                        ),
+                        topLeft = Offset(0f, scanTop),
+                        size = Size(size.width, scanH),
+                    )
+                }
+            }
+            if (estopFlash > 0.01f) {
+                val blink = if (((estopFlash * 4f).toInt() % 2) == 0) 1f else 0.35f
+                drawRect(color = MechaSafetyColors.Danger.copy(alpha = estopFlash * blink), style = Stroke(width = 8f * density))
+            }
+        }
+        AnimatedVisibility(
+            visible = showArmedStamp,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.88f),
+            exit = fadeOut(tween(220)) + scaleOut(targetScale = 1.05f),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            Column(
+                modifier = Modifier
+                    .clip(MechaChamferShape(10.dp))
+                    .background(Color(0xE0060709))
+                    .border(2.dp, accent, MechaChamferShape(10.dp))
+                    .padding(horizontal = 26.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
-                    if (fresh) "$v" else "--",
-                    color = palette.textPrimary,
-                    fontSize = 10.sp,
-                    modifier = Modifier.width(38.dp).padding(start = 6.dp)
+                    text = "SYSTEM ARMED // Q1 ONLINE",
+                    color = accent,
+                    fontSize = 18.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 2.sp,
+                )
+                Text(
+                    text = "50Hz UDP LEASE LOCKED · MOTOR POWER READY",
+                    color = MechaSurfaces.TextSub,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(top = 3.dp),
                 )
             }
         }
+    }
+}
 
-        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.panelBorder))
-
-        listOf(
-            "电压" to if (fresh) "%.2f V".format(telemetry.vbat) else "--",
-            "电流" to if (fresh) "%.2f A".format(telemetry.curr) else "--",
-            "功率" to if (fresh) "%.1f W".format(telemetry.pwr) else "--",
-            "偏航率" to if (fresh) "%.1f °/s".format(telemetry.yawRateDps) else "--",
-            "侧滑" to if (fresh) "%.1f °".format(telemetry.slipEstDeg) else "--",
-            "倾角" to if (fresh) "%.1f °".format(telemetry.tiltDeg) else "--",
-            "风扇" to "${telemetry.fanDutyPct}%",
-            "舵机" to "${telemetry.torqueBias}%",
-            "模式" to activeMode.displayName,
-            "档位" to "G$gear"
-        ).forEach { (k, v) ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(k, color = palette.textMuted, fontSize = 10.sp)
-                Text(v, color = palette.textPrimary, fontSize = 10.sp)
+@Composable
+private fun MechaConnectionAuthModal(
+    palette: CockpitPalette,
+    telemetry: TelemetryState,
+    sessionBusy: Boolean,
+    onOpenNetworkSettings: () -> Unit,
+    onReconnect: () -> Unit,
+    onForceTakeover: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val canTakeover = telemetry.safetyState == SafetyState.LOCKED || telemetry.safetyState == SafetyState.FAULT_LATCHED
+    val shape = MechaChamferShape(10.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xC804060A))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 340.dp, max = 440.dp)
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(Color(0xFA10151E), Color(0xFC080B10))))
+                .border(1.5.dp, palette.accent, shape)
+                .clickable(enabled = false) {},
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(palette.accent).padding(horizontal = 14.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = when {
+                        sessionBusy -> "SESSION_BUSY // 控制权占用"
+                        telemetry.authLockSec > 0 -> "LOCKED_OUT // PIN 冷却"
+                        else -> "LINK & AUTH // ESP32-S3 SOFT-AP"
+                    },
+                    color = palette.onAccent,
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Black,
+                )
+                Text("✕ 关闭", color = palette.onAccent, fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.clickable(onClick = onDismiss))
+            }
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = when {
+                        telemetry.authLockSec > 0 -> "PIN 连错触发防爆破冷却，剩余 ${telemetry.authLockSec} 秒。"
+                        sessionBusy -> "另一设备正在持有控制权。协议规定仅在 LOCKED 或 FAULT_LATCHED 态允许 force:true 强制接管。"
+                        !telemetry.connected -> "请连接车端 WiFi SoftAP (192.168.4.1/24)，仅支持 WiFi AP 直连（无蓝牙 / 无 STA）。"
+                        else -> "已连车端 AP · 固件 ${telemetry.fw} (code ${telemetry.fwCode}) · 延迟 ${telemetry.latUs / 1000}ms"
+                    },
+                    color = MechaSurfaces.TextSub,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+                telemetry.lastAuthError?.takeIf { it.isNotBlank() }?.let { err ->
+                    Text("鉴权状态：$err", color = MechaSafetyColors.Warn, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ModalActionBtn("系统 WiFi", MechaSurfaces.Elevated, palette.textPrimary, Modifier.weight(1f), onOpenNetworkSettings)
+                    ModalActionBtn("立即重连", palette.accent, palette.onAccent, Modifier.weight(1f), onReconnect)
+                    if (sessionBusy) {
+                        ModalActionBtn(
+                            label = if (canTakeover) "强制接管" else "行驶中禁抢",
+                            bg = if (canTakeover) palette.accent2 else MechaSurfaces.Well,
+                            fg = if (canTakeover) Color(0xFF060709) else MechaSurfaces.TextMuted,
+                            modifier = Modifier.weight(1f),
+                            onClick = { if (canTakeover) onForceTakeover() },
+                        )
+                    }
+                }
             }
         }
+    }
+}
 
-        if (!fresh) {
-            Text(
-                if (telemetry.connected) "遥测过期" else "未连接",
-                color = palette.danger, fontSize = 10.sp
-            )
+@Composable
+private fun ModalActionBtn(label: String, bg: Color, fg: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = MechaChamferShape(6.dp)
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, MechaSurfaces.BorderMid, shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = fg, fontSize = 11.5.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+private fun MiniEnergyBar(label: String, fraction: Float, color: Color) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, color = MechaSurfaces.TextSub, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1)
+        Box(modifier = Modifier.fillMaxWidth().height(8.dp).background(MechaSurfaces.Well).border(1.dp, MechaSurfaces.BorderMid)) {
+            Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(color))
         }
     }
+}
+
+private fun DrawScope.drawOscTrace(samples: List<Float>, color: Color) {
+    if (samples.size < 2) return
+    val path = Path()
+    val stepX = size.width / (samples.size - 1).coerceAtLeast(1)
+    val midY = size.height * 0.5f
+    samples.forEachIndexed { idx, v ->
+        val x = idx * stepX
+        val y = midY - v * (size.height * 0.42f)
+        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    drawPath(path, color = color, style = Stroke(width = 1.8f))
+}
+
+private fun resolvePersistentBanner(
+    telemetry: TelemetryState,
+    hasControlLease: Boolean,
+    leasePauseWarning: Boolean,
+    inputsCentered: Boolean,
+    unlockFeedback: String?,
+    unlockChargingActive: Boolean,
+): MechaToastBanner? = when {
+    unlockChargingActive ->
+        MechaToastBanner(1L, "IGNITION // CHARGING", "长按蓄能解锁中 · Q1 供电总线自检 · 保持按住 1.5s", "HOLD 1.5s", MechaSafetyColors.Ok)
+    !telemetry.connected ->
+        MechaToastBanner(2L, "LINK LOST // OFFLINE", "未连接车端 WiFi AP (192.168.4.1) · 点击顶栏 AP 胶囊引导重连", "NO LEASE", MechaSafetyColors.Danger)
+    telemetry.faultMask != 0 || telemetry.safetyState == SafetyState.FAULT_LATCHED ->
+        MechaToastBanner(3L, "EMERGENCY // FAULT", "存在 ${Integer.bitCount(telemetry.faultMask)} 项车端故障 · 动力受限或已锁存", "FAULT LATCHED", MechaSafetyColors.Danger)
+    !hasControlLease || leasePauseWarning ->
+        MechaToastBanner(4L, "CAUTION // LEASE", "控制租约告警 · 请确认前台连接或手柄在线", "UDP JITTER", MechaSafetyColors.Warn)
+    !unlockFeedback.isNullOrBlank() ->
+        MechaToastBanner(5L, "UNLOCK GATE", unlockFeedback, "HOLD 1.5s", MechaSafetyColors.Warn)
+    !inputsCentered && telemetry.safetyState != SafetyState.ARMED ->
+        MechaToastBanner(6L, "CENTERING", "请将油门/转向摇杆回中后再解锁", "CHECK STICK", MechaSafetyColors.Warn)
+    else -> null
 }

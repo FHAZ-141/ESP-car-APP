@@ -25,9 +25,15 @@ import com.esp32s3.car.input.GamepadController
 import com.esp32s3.car.protocol.*
 import com.esp32s3.car.ui.CockpitRootScreen
 import com.esp32s3.car.ui.CockpitThemes
+import com.esp32s3.car.ui.MechaHaptics
+import com.esp32s3.car.ui.SafetyEventEntry
+import com.esp32s3.car.ui.SafetyEventSeverity
 import com.esp32s3.car.ui.UnlockGate
 import com.esp32s3.car.ui.UNLOCK_LONG_PRESS_MS
 import com.esp32s3.car.ui.computeUnlockGate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -107,6 +113,11 @@ class MainActivity : ComponentActivity() {
     private val uiInputsCenteredState = mutableStateOf(true)
     private val uiEstopLatchState = mutableStateOf(false)
     private val uiUnlockFeedbackState = mutableStateOf<String?>(null)
+    // Neo-Tokyo Mecha UI preferences & 10-entry safety blackbox
+    private val uiMechaThemeIdState = mutableStateOf("acid")
+    private val uiFxLiteState = mutableStateOf(false)
+    private val uiSafetyEventsState = mutableStateListOf<SafetyEventEntry>()
+    private lateinit var mechaHaptics: MechaHaptics
 
     // Car Firmware OTA states
     private val otaStatusState = mutableStateOf("待机：锁车后点击按钮选择签名 .bin 固件")
@@ -157,6 +168,11 @@ class MainActivity : ComponentActivity() {
 
         network = CarNetworkClient(applicationContext)
         appUpdater = AppUpdateManager(applicationContext)
+        mechaHaptics = MechaHaptics(applicationContext)
+        val uiPrefs = getSharedPreferences("car_ui_prefs", MODE_PRIVATE)
+        uiMechaThemeIdState.value = uiPrefs.getString("mecha_theme_id", "acid") ?: "acid"
+        uiFxLiteState.value = uiPrefs.getBoolean("mecha_fx_lite", false)
+        recordSafetyEvent("BOOT", "新东京机甲座舱已启动", SafetyEventSeverity.INFO)
         cachedFirmwareState.value = appUpdater.loadCachedFirmware()
         uiModeLightBindsState.value = loadModeLightBinds()
         network.bindSoftApWifi()
@@ -222,7 +238,7 @@ class MainActivity : ComponentActivity() {
                 prevGamepadConnected = gpConnected
 
                 val rawAxes = if (gpConnected) gamepad.toControlAxes(activeMode) else touchAxes
-                val rawHb = if (gpConnected) gamepad.axes.handbrake else touchHandbrake
+                val rawHb = if (activeMode == DriveModePreset.DRIFT_STREET) false else if (gpConnected) gamepad.axes.handbrake else touchHandbrake
                 val centered = areAxesCentered(rawAxes, rawHb)
 
                 // Compose 状态写入统一投递至主线程（非阻塞，不影响 50Hz UDP 节拍）
@@ -539,9 +555,32 @@ class MainActivity : ComponentActivity() {
                 onUseCachedFirmware = { useCachedFirmwareFromDrawer() },
                 onTouchAxes = { th, br, st, sf, hb ->
                     touchAxes = intArrayOf(th, br, st, sf)
-                    touchHandbrake = hb
-                }
+                    touchHandbrake = if (activeMode == DriveModePreset.DRIFT_STREET) false else hb
+                },
+                mechaThemeId = uiMechaThemeIdState.value,
+                onSelectMechaTheme = { id ->
+                    uiMechaThemeIdState.value = id
+                    getSharedPreferences("car_ui_prefs", MODE_PRIVATE).edit().putString("mecha_theme_id", id).apply()
+                    recordSafetyEvent("THEME", "切换机甲配色：$id", SafetyEventSeverity.INFO)
+                },
+                fxLite = uiFxLiteState.value,
+                onToggleFxLite = { lite ->
+                    uiFxLiteState.value = lite
+                    getSharedPreferences("car_ui_prefs", MODE_PRIVATE).edit().putBoolean("mecha_fx_lite", lite).apply()
+                },
+                safetyEvents = uiSafetyEventsState,
+                haptics = mechaHaptics,
             )
+            }
+        }
+    }
+
+    private fun recordSafetyEvent(tag: String, message: String, severity: SafetyEventSeverity) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        runOnUiThread {
+            uiSafetyEventsState.add(0, SafetyEventEntry(ts, tag, message, severity))
+            while (uiSafetyEventsState.size > 10) {
+                uiSafetyEventsState.removeAt(uiSafetyEventsState.lastIndex)
             }
         }
     }
