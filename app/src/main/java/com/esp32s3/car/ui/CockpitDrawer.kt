@@ -736,12 +736,6 @@ private fun LightingModeDetail(
             panel = palettePanelMarkSaved(panel)
             resetHint = "已保存灯效 $mode 的三色到车端 NVS（重启保留）。"
         }
-        DrawerChip("恢复默认", false, palette, minWidth = MinTouchTarget) {
-            // reset=true 只重置这一套；persist=true 让它真正写回 NVS
-            onModePalette(mode, null, null, null, true, true)
-            panel = palettePanelReset(panel, mode)
-            resetHint = "已恢复灯效 $mode 的出厂三色（已下发车端并写入 NVS）。"
-        }
     }
     if (panel.dirty) {
         Text("有未保存的改动（草稿 ≠ 车端）", color = palette.warn, fontSize = 9.sp)
@@ -769,14 +763,6 @@ private fun LightingModeDetail(
         )
     }
 
-    Text("亮度: $lightBright / 255", color = palette.textPrimary, fontSize = 11.sp)
-    // 亮度对所有灯效都生效（D2）；下发一律带「4 自定义」主色，防止覆盖车端自定义色
-    ThrottledSlider(
-        value = lightBright.toFloat(),
-        valueRange = 0f..255f,
-        onChange = { onLightChange(null, it.toInt(), customColorHex, customPattern, customSpeed) }
-    )
-
     if (mode == 4) {
         Text("速度: $customSpeed / 10", color = palette.textPrimary, fontSize = 11.sp)
         ThrottledSlider(
@@ -800,8 +786,23 @@ private fun LightingModeDetail(
         Text("速度：此灯效速度由固件决定", color = palette.textMuted, fontSize = 10.sp)
     }
 
+    // D6：亮度是全局参数，放在「本灯效专属」的图案/速度之后，避免打断专属设置。
+    Text("亮度: $lightBright / 255", color = palette.textPrimary, fontSize = 11.sp)
+    // 亮度对所有灯效都生效（D2）；下发一律带「4 自定义」主色，防止覆盖车端自定义色
+    ThrottledSlider(
+        value = lightBright.toFloat(),
+        valueRange = 0f..255f,
+        onChange = { onLightChange(null, it.toInt(), customColorHex, customPattern, customSpeed) }
+    )
+
+    // D6：恢复默认属于「本灯效」的重置，放在页尾与其它保存动作同区，不再夹在预览/保存中间。
     DrawerSectionTitle("保存 / 恢复", palette)
-    DrawerChip("保存为默认灯效", false, palette, onClick = onSaveLightingAsDefault)
+    DrawerChip("恢复默认", false, palette) {
+        // reset=true 只重置这一套；persist=true 让它真正写回 NVS
+        onModePalette(mode, null, null, null, true, true)
+        panel = palettePanelReset(panel, mode)
+        resetHint = "已恢复灯效 $mode 的出厂三色（已下发车端并写入 NVS）。"
+    }
     if (mode == 4) {
         // 只重置模式 4 的「主色 / 图案 / 速度」参数；三色板的重置在上面的「恢复默认」里
         DrawerChip("恢复自定义参数", false, palette) {
@@ -893,6 +894,33 @@ private fun LightingDrawerTab(
     // 覆盖层绝不回写车端 NVS，也不会被这里的改动改写。二级页复用同一段文案。
     LightingSafetyOverrideNotice(safetyState, palette)
 
+    // D6：规格里的「当前灯效」卡——编号 + 名称 + 三色点 + 亮度，一眼看清车端在用哪套。
+    val (curNum, curText) = splitLightModeLabel(
+        CarProtocolConfig.LIGHT_MODE_NAMES.getOrElse(lightMode) { "" }
+    )
+    val currentModeNum = curNum ?: lightMode
+    val currentModeLabel = curText.ifEmpty { "灯效 $lightMode" }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "#$currentModeNum",
+            color = palette.accent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = currentModeLabel,
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            maxLines = 1,
+            modifier = Modifier.weight(1f)
+        )
+        Text("亮度 $lightBright", color = palette.textMuted, fontSize = 10.sp)
+    }
+
     // 批次 8 / 用户 2026-12-12：只读说明压成两行小字——纵向空间优先留给设置项。
     // 细节（软刹≠脚刹、手刹优先级、切模式不覆盖）挪到 docs/UI-T003-A-抽屉重排方案.md。
     Text(
@@ -902,16 +930,6 @@ private fun LightingDrawerTab(
         fontSize = 9.sp,
         lineHeight = 11.sp
     )
-    // 用户 2026-12-12：窄卡片里两个 chip 各占一行太吃高度，改成并排各占一半。
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        // 卡片内宽 184dp：88×2+6=182 刚好放下且两枚等宽（108 会把第二枚压到 70dp）。
-        DrawerChip("应用推荐", false, palette, minWidth = 88.dp, onClick = onApplyRecommendedLighting)
-        DrawerChip("保存默认", false, palette, minWidth = 88.dp, onClick = onSaveLightingAsDefault)
-    }
-
     // v2.3.1：三个模式的灯效绑定（点一下在 0..11 里循环，同时写入 App 本地与车端 NVS）
     DrawerSectionTitle("模式灯效绑定（点一下在灯效 0..11 里循环，App 与小车各存一份）", palette)
     DriveModePreset.VISIBLE_MODES.forEach { preset ->
@@ -939,10 +957,20 @@ private fun LightingDrawerTab(
     // simLayer / onSimLayerSelect 保留兼容根屏调用，但不再参与这里的预览判定。
     var manualPreview by remember { mutableStateOf<LightPreviewState?>(null) }
     var manualSeq by remember { mutableIntStateOf(0) }
+    // T-002：低电迟滞（10.2V 触发 / 10.6V 恢复），避免电压在阈值附近抖动导致预览闪红灯。
+    var lowBatteryLatched by remember { mutableStateOf(false) }
+    LaunchedEffect(vbat) {
+        lowBatteryLatched = when {
+            vbat <= 1.0f -> false          // 台架 0V：固件同样忽略
+            vbat < 10.2f -> true
+            vbat >= 10.6f -> false
+            else -> lowBatteryLatched
+        }
+    }
     val autoPreview = resolveLightPreviewState(
         safetyState = safetyState,
         estopActive = estopActive,
-        vbat = vbat,
+        lowBatteryLatched = lowBatteryLatched,
         turnMode = turnMode,
         touchBrake = touchBrake,
         touchHandbrake = touchHandbrake,
@@ -1034,7 +1062,7 @@ private fun LightingDrawerTab(
         }
     }
 
-    Text("亮度: $lightBright / 255", color = palette.textPrimary, fontSize = 11.sp)
+    DrawerSectionTitle("全局亮度 $lightBright / 255（所有灯效共用）", palette)
     // [P1-7] 原来 onValueChange 每一帧（120Hz）都发一次 cfg 到车端，拖一次亮度≈上百个 UDP 包。
     ThrottledSlider(
         value = lightBright.toFloat(),
@@ -1048,6 +1076,16 @@ private fun LightingDrawerTab(
 
     if (showMatrix) {
     // 4. 尾灯 4×18 像素灯语（预设 + 可点击手绘画板）
+    // 用户 2026-12-12：窄卡片里两个 chip 各占一行太吃高度，并排各占一半；
+    // D6 顺序修正：这两个动作属于「全局」，放在亮度之后而非模式绑定之前。
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        DrawerChip("应用推荐", false, palette, minWidth = 88.dp, onClick = onApplyRecommendedLighting)
+        DrawerChip("保存默认", false, palette, minWidth = 88.dp, onClick = onSaveLightingAsDefault)
+    }
+
     DrawerSectionTitle("尾灯 4×18 像素灯语（预设 + 点击格点手绘）", palette)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         MatrixPresets.PRESETS.keys.forEach { sign ->
@@ -1118,7 +1156,7 @@ private enum class LightPreviewState(val label: String, val color: Color, val no
 private fun resolveLightPreviewState(
     safetyState: SafetyState,
     estopActive: Boolean,
-    vbat: Float,
+    lowBatteryLatched: Boolean,
     turnMode: Int,
     touchBrake: Boolean,
     touchHandbrake: Boolean,
@@ -1129,13 +1167,15 @@ private fun resolveLightPreviewState(
 ): LightPreviewState = when {
     safetyState == SafetyState.FAULT_LATCHED || estopActive -> LightPreviewState.FAULT
     safetyState == SafetyState.LOCKED -> LightPreviewState.LOCKED
-    // 与 CarProtocolConfig.VBAT_WARN_TRIGGER 对齐（10.20 触发 / 10.60 恢复）
-    // 固件 :938 用 vbatV > 1.0f 忽略台架 0V；预览同门槛，否则车端不上 L6 时这里误报低电。
-    vbat > 1.0f && vbat < 10.2f -> LightPreviewState.LOW_BATTERY
-    turnMode == 3 || turnMode == 1 || turnMode == 2 -> LightPreviewState.TURN
-    safetyState == SafetyState.SOFT_BRAKE -> LightPreviewState.SOFT_BRAKE
+    // 低电用锁存值传入（10.2 触发 / 10.6 恢复），与固件 L6 迟滞一致；
+    // 固件用 vbatV > 1.0f 忽略台架 0V，迟滞状态机在调用点同样带这个门槛。
+    lowBatteryLatched -> LightPreviewState.LOW_BATTERY
+    // T-002 优先级按固件叠层 L4b（刹车/手刹）> L4（软刹）> L3（转向）：
+    // 转向层在固件里要给刹车让位，预览不能再让 TURN 盖住刹车。
     touchBrake -> LightPreviewState.BRAKE
     touchHandbrake -> LightPreviewState.HANDBRAKE
+    safetyState == SafetyState.SOFT_BRAKE -> LightPreviewState.SOFT_BRAKE
+    turnMode == 3 || turnMode == 1 || turnMode == 2 -> LightPreviewState.TURN
     avgWheelRpm < -20f -> LightPreviewState.REVERSE
     abs(yawRate) > 25f || abs(slipAngle) > 8f -> LightPreviewState.SLIP
     avgWheelRpm > 20f -> LightPreviewState.FORWARD

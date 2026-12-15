@@ -26,3 +26,7 @@ _lab/
 # å‡­æ®æ–‡ä»¶ï¼ˆæœ¬åœ° secrets.h ä¸ CI ç”Ÿæˆçš„ car_secrets.h ä¸€å¾‹ä¸å…¥åº“ï¼‰
 esp32s3_car_fw/include/secrets.h
 esp32s3_car_fw/include/car_secrets.h
+
+# ±¾µØ App ¹¹½¨ÈÕÖ¾£¨scripts/build_app_local.ps1£©
+build-logs/
+
