@@ -1072,10 +1072,7 @@ private fun LightingDrawerTab(
 
     // 规格 D3：自定义参数、每模式配色已搬到二级页，列表页只保留全局亮度；
     // 开关/滑块下发统一带 customColorHex，避免覆盖车端保存的自定义色。
-    }
 
-    if (showMatrix) {
-    // 4. 尾灯 4×18 像素灯语（预设 + 可点击手绘画板）
     // 用户 2026-12-12：窄卡片里两个 chip 各占一行太吃高度，并排各占一半；
     // D6 顺序修正：这两个动作属于「全局」，放在亮度之后而非模式绑定之前。
     Row(
@@ -1086,6 +1083,10 @@ private fun LightingDrawerTab(
         DrawerChip("保存默认", false, palette, minWidth = 88.dp, onClick = onSaveLightingAsDefault)
     }
 
+    }
+
+    if (showMatrix) {
+    // 4. 尾灯 4×18 像素灯语（预设 + 可点击手绘画板）
     DrawerSectionTitle("尾灯 4×18 像素灯语（预设 + 点击格点手绘）", palette)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         MatrixPresets.PRESETS.keys.forEach { sign ->
