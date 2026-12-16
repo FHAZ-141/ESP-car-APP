@@ -37,7 +37,7 @@ jobs:
           g++ -std=c++17 -O2 -DCAR_TEST_THREADS -pthread -Iinclude \
               test/test_firmware_host.cpp src/motion_control.cpp \
               src/lighting_engine.cpp src/lighting_matrix.cpp \
-              src/macro_controller.cpp src/udp_crypto.cpp \
+              src/macro_controller.cpp src/udp_crypto.cpp src/street_tuning.cpp \
               -o /tmp/test_firmware_host
           /tmp/test_firmware_host
       - name: Set up JDK 17
