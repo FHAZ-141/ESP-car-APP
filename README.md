@@ -100,7 +100,6 @@ ESP-car-APP/
 │   └── assets/              # v3.0.0 实机界面截图
 ├── scripts/                 # 仓库规则门禁、App/固件契约测试、本地构建与 MIDI 夹具生成脚本
 ├── .github/workflows/       # CI 编译/单测校验与 Release 一体化签名发版流水线
-├── archive/                 # 历史版本过程交付物、阶段断点与旧版刷机脚本归档
 ├── 开发规范.md              # 仓库开发红线与 CI 门禁说明
 └── README.md                # 项目展示首页（本文件）
 ```
@@ -136,3 +135,9 @@ pio run -d esp32s3_car_fw -e esp32s3_car_rollback -t upload
 - [App 界面重设计规范（双端适配版）](docs/App界面重设计规范-双端适配版.md) — `v3.0.0` 新东京机甲 UI 视觉、动效与平板/手机双端布局规范
 - [动力系统技术文档](docs/动力系统技术文档.md) — 4WD 差速底盘动力模型、PID 参数与编码器标定说明
 - [开发规范](开发规范.md) — 仓库规则门禁（R1–R9）、测试夹具生成与防回归约束
+
+---
+
+## License
+
+[MIT](LICENSE)
